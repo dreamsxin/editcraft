@@ -82,8 +82,8 @@
     X(EC_EDIT_DELETE_TO_END_WORD, "Delete to End of Word", E, "Ctrl+Delete", 1) \
     X(EC_EDIT_DELETE_TO_END_LINE, "Delete to End of Line", E, "Ctrl+Shift+Delete", 1) \
     X(EC_EDIT_DELETE_WORD_BACK, "Delete Word Back", E, "Ctrl+Backspace", 1) \
-    X(EC_EDIT_DELETE_MARKED_LINES, "Delete Marked Lines", E, NULL, 0) \
-    X(EC_EDIT_DELETE_UNMARKED_LINES, "Delete Unmarked Lines", E, NULL, 0) \
+    X(EC_EDIT_DELETE_MARKED_LINES, "Delete Marked Lines", E, NULL, 1) \
+    X(EC_EDIT_DELETE_UNMARKED_LINES, "Delete Unmarked Lines", E, NULL, 1) \
     X(EC_EDIT_DELETE_DUPLICATED_LINES, "Delete Duplicated Lines", E, NULL, 1) \
     X(EC_EDIT_DELETE_BLANK_LINES, "Delete Blank Lines", E, NULL, 1) \
     X(EC_EDIT_SELECT_WORD, "Select Word", E, "Ctrl+W", 1) \
@@ -97,7 +97,7 @@
     X(EC_EDIT_COPY_APPEND, "Copy Append", E, "Ctrl+Shift+X", 0) \
     X(EC_EDIT_CUT_MARKED_LINES, "Cut Marked Lines", E, NULL, 0) \
     X(EC_EDIT_COPY_MARKED_LINES, "Copy Marked Lines", E, NULL, 0) \
-    X(EC_EDIT_PASTE_AS_COLUMN, "Paste as Column", E, NULL, 0) \
+    X(EC_EDIT_PASTE_AS_COLUMN, "Paste as Column", E, NULL, 1) \
     X(EC_EDIT_COPY_AS_HTML, "Copy as HTML", E, NULL, 0) \
     X(EC_EDIT_COPY_URL, "Copy URL", E, NULL, 0) \
     X(EC_EDIT_UNDO_ALL, "Undo All", E, NULL, 1) \
@@ -116,27 +116,27 @@
     X(EC_EDIT_REMOVE_LEADING, "Remove Leading Spaces", E, NULL, 1) \
     X(EC_EDIT_JOIN_LINES, "Join Lines", E, "Ctrl+Shift+J", 1) \
     X(EC_EDIT_JOIN_LINES_SPACES, "Join Lines with Spaces", E, NULL, 0) \
-    X(EC_EDIT_SPLIT_LINES, "Split Lines", E, "Ctrl+Shift+K", 0) \
-    X(EC_EDIT_REFORMAT, "Reformat", E, "Ctrl+Shift+R", 0) \
+    X(EC_EDIT_SPLIT_LINES, "Split Lines", E, "Ctrl+Shift+K", 1) \
+    X(EC_EDIT_REFORMAT, "Reformat", E, "Ctrl+Shift+R", 1) \
     X(EC_EDIT_INCREASE_INDENT, "Increase Indent", E, "Ctrl+I", 1) \
     X(EC_EDIT_DECREASE_INDENT, "Decrease Indent", E, "Ctrl+Shift+I", 1) \
-    X(EC_EDIT_LINE_COMMENT, "Line Comment", E, NULL, 0) \
-    X(EC_EDIT_LINE_COMMENT_INDENT, "Line Comment Indent", E, NULL, 0) \
-    X(EC_EDIT_LINE_UNCOMMENT, "Line Uncomment", E, NULL, 0) \
+    X(EC_EDIT_LINE_COMMENT, "Line Comment", E, NULL, 1) \
+    X(EC_EDIT_LINE_COMMENT_INDENT, "Line Comment Indent", E, NULL, 1) \
+    X(EC_EDIT_LINE_UNCOMMENT, "Line Uncomment", E, NULL, 1) \
     X(EC_EDIT_FILL_SELECTION, "Fill Selection", E, NULL, 0) \
-    X(EC_EDIT_ALIGN_LEFT, "Align Left", E, NULL, 0) \
-    X(EC_EDIT_ALIGN_CENTER, "Align Center", E, NULL, 0) \
-    X(EC_EDIT_ALIGN_RIGHT, "Align Right", E, NULL, 0) \
-    X(EC_EDIT_ALIGN_EQUAL_SIGNS, "Align Equal Signs", E, NULL, 0) \
+    X(EC_EDIT_ALIGN_LEFT, "Align Left", E, NULL, 1) \
+    X(EC_EDIT_ALIGN_CENTER, "Align Center", E, NULL, 1) \
+    X(EC_EDIT_ALIGN_RIGHT, "Align Right", E, NULL, 1) \
+    X(EC_EDIT_ALIGN_EQUAL_SIGNS, "Align Equal Signs", E, NULL, 1) \
     X(EC_EDIT_TABS_TO_SPACES_IN_FILES, "Tabs to Spaces in Files", E, NULL, 0) \
     X(EC_EDIT_UPPER, "Upper Case", E, "Ctrl+U", 1) \
     X(EC_EDIT_LOWER, "Lower Case", E, "Ctrl+L", 1) \
     X(EC_EDIT_INVERT_CASE, "Invert Case", E, "Ctrl+K", 1) \
     X(EC_EDIT_CAPITALIZE, "Capitalize", E, "Ctrl+Shift+U", 1) \
-    X(EC_EDIT_BASE64_ENCODE, "Base64 Encode", E, NULL, 0) \
-    X(EC_EDIT_BASE64_DECODE, "Base64 Decode", E, NULL, 0) \
-    X(EC_EDIT_URL_ENCODE, "URL Encode", E, NULL, 0) \
-    X(EC_EDIT_URL_DECODE, "URL Decode", E, NULL, 0) \
+    X(EC_EDIT_BASE64_ENCODE, "Base64 Encode", E, NULL, 1) \
+    X(EC_EDIT_BASE64_DECODE, "Base64 Decode", E, NULL, 1) \
+    X(EC_EDIT_URL_ENCODE, "URL Encode", E, NULL, 1) \
+    X(EC_EDIT_URL_DECODE, "URL Decode", E, NULL, 1) \
     X(EC_EDIT_SUGGEST_DOCUMENT, "Suggest from Document", E, "F2", 0) \
     X(EC_EDIT_SUGGEST_OPEN_FILES, "Suggest from All Open Files", E, "Ctrl+F2", 0) \
     X(EC_EDIT_SUGGEST_CLIPTEXT, "Suggest from Cliptext", E, "Shift+F2", 0) \
@@ -158,13 +158,13 @@
     X(EC_EDIT_JSON_UNESCAPE, "JSON Unescape", E, NULL, 0) \
     X(EC_EDIT_TRANSPOSE, "Transpose", E, "Ctrl+T", 1) \
     X(EC_EDIT_DUPLICATE_LINE, "Duplicate Line", E, "Ctrl+J", 1) \
-    X(EC_EDIT_DUPLICATE_CHAR, "Duplicate Char", E, "Ctrl+-", 0) \
-    X(EC_EDIT_DUPLICATE_SELECTION, "Duplicate Sel", E, "Ctrl+=", 0) \
-    X(EC_EDIT_SET_MARKER_DUP_LINES, "Set Marker Dup Lines", E, NULL, 0) \
+    X(EC_EDIT_DUPLICATE_CHAR, "Duplicate Char", E, "Ctrl+-", 1) \
+    X(EC_EDIT_DUPLICATE_SELECTION, "Duplicate Sel", E, "Ctrl+=", 1) \
+    X(EC_EDIT_SET_MARKER_DUP_LINES, "Set Marker Dup Lines", E, NULL, 1) \
     X(EC_EDIT_MOVE_UP, "Move Up", E, "Alt+Shift+Up", 1) \
     X(EC_EDIT_MOVE_DOWN, "Move Down", E, "Alt+Shift+Down", 1) \
     X(EC_EDIT_REVERSE_LINES, "Reverse Lines", E, NULL, 0) \
-    X(EC_EDIT_CHAR_CODE, "Char Code", E, NULL, 0) \
+    X(EC_EDIT_CHAR_CODE, "Char Code", E, NULL, 1) \
     X(EC_EDIT_LOCK_INSERT_MODE, "Lock Insert Mode", E, NULL, 0) \
     X(EC_EDIT_ALLOW_DRAG_DROP, "Allow Drag & Drop", E, NULL, 0) \
     X(EC_EDIT_QUICK_INSERT, "Enable Quick Insert", E, NULL, 0) \
@@ -195,9 +195,9 @@
     X(EC_VIEW_PRINTER_MIRROR, "Mirror Screen Font", V, NULL, 0) \
     X(EC_VIEW_PRINTER_FONT, "Set Printer Font", V, NULL, 0) \
     X(EC_VIEW_URL_HIGHLIGHTING, "URL Highlighting", V, "Alt+Shift+U", 0) \
-    X(EC_VIEW_SYNTAX_HIGHLIGHTING, "Syntax Highlighting", V, "Alt+Shift+S", 0) \
+    X(EC_VIEW_SYNTAX_HIGHLIGHTING, "Syntax Highlighting", V, "Alt+Shift+S", 1) \
     X(EC_VIEW_WORD_HIGHLIGHTING, "Word Highlighting", V, NULL, 0) \
-    X(EC_VIEW_BRACE_HIGHLIGHTING, "Brace Highlighting", V, NULL, 0) \
+    X(EC_VIEW_BRACE_HIGHLIGHTING, "Brace Highlighting", V, NULL, 1) \
     X(EC_VIEW_CURSOR_INDICATOR, "Cursor Indicator", V, "Alt+Shift+C", 0) \
     X(EC_VIEW_RULER, "Ruler", V, "Alt+Shift+R", 1) \
     X(EC_VIEW_LINE_NUMBER, "Line Number", V, "Ctrl+Shift+L", 1) \
@@ -217,12 +217,12 @@
     X(EC_VIEW_FULL_SCREEN, "Full Screen", V, "Alt+Shift+0", 0) \
     X(EC_VIEW_IN_BROWSER, "Browser 1", V, "Ctrl+B", 0) \
     /* Search */ \
-    X(EC_SEARCH_FIND, "Find", E, "Ctrl+F", 0) \
-    X(EC_SEARCH_REPLACE, "Replace", E, "Ctrl+H", 0) \
-    X(EC_SEARCH_FIND_NEXT, "Find Next", E, "F3", 0) \
-    X(EC_SEARCH_FIND_PREVIOUS, "Find Previous", E, "Shift+F3", 0) \
-    X(EC_SEARCH_FIND_NEXT_WORD, "Find Next Word", E, "Ctrl+F3", 0) \
-    X(EC_SEARCH_FIND_PREVIOUS_WORD, "Find Previous Word", E, "Ctrl+Shift+F3", 0) \
+    X(EC_SEARCH_FIND, "Find", E, "Ctrl+F", 1) \
+    X(EC_SEARCH_REPLACE, "Replace", E, "Ctrl+H", 1) \
+    X(EC_SEARCH_FIND_NEXT, "Find Next", E, "F3", 1) \
+    X(EC_SEARCH_FIND_PREVIOUS, "Find Previous", E, "Shift+F3", 1) \
+    X(EC_SEARCH_FIND_NEXT_WORD, "Find Next Word", E, "Ctrl+F3", 1) \
+    X(EC_SEARCH_FIND_PREVIOUS_WORD, "Find Previous Word", E, "Ctrl+Shift+F3", 1) \
     X(EC_SEARCH_FIND_IN_FILES, "Find in Files", E, "Ctrl+Shift+F", 0) \
     X(EC_SEARCH_WEB, "Search Web", E, "Shift+F8", 0) \
     X(EC_SEARCH_GO_LINE, "Go to Line/Offset", E, "Ctrl+G", 0) \
@@ -231,16 +231,16 @@
     X(EC_SEARCH_GO_BACK_ENABLE, "Enable Go Back/Forward", E, NULL, 0) \
     X(EC_SEARCH_GO_BACK, "Go Back", E, "Alt+,", 0) \
     X(EC_SEARCH_GO_FORWARD, "Go Forward", E, "Alt+.", 0) \
-    X(EC_SEARCH_MARKER_TOGGLE, "Toggle Marker", E, "F9", 0) \
-    X(EC_SEARCH_MARKER_CLEAR_ALL, "Clear All Marker", E, "Ctrl+Shift+F9", 0) \
-    X(EC_SEARCH_MARKER_INVERT, "Invert Markers", E, NULL, 0) \
-    X(EC_SEARCH_MARKER_NEXT, "Next Marker", E, "F4", 0) \
-    X(EC_SEARCH_MARKER_PREV, "Previous Marker", E, "Shift+F4", 0) \
-    X(EC_SEARCH_MARKER_LIST, "Marker List", E, "Ctrl+Shift+F11", 0) \
-    X(EC_SEARCH_MATCH_BRACE, "Match Brace", E, "Ctrl+]", 0) \
-    X(EC_SEARCH_SELECT_BRACE, "Select Brace", E, "Ctrl+Shift+]", 0) \
-    X(EC_SEARCH_MATCH_TAG, "Match Tag", E, "Ctrl+[", 0) \
-    X(EC_SEARCH_SELECT_TAG, "Select Tag", E, "Ctrl+Shift+[", 0) \
+    X(EC_SEARCH_MARKER_TOGGLE, "Toggle Marker", E, "F9", 1) \
+    X(EC_SEARCH_MARKER_CLEAR_ALL, "Clear All Marker", E, "Ctrl+Shift+F9", 1) \
+    X(EC_SEARCH_MARKER_INVERT, "Invert Markers", E, NULL, 1) \
+    X(EC_SEARCH_MARKER_NEXT, "Next Marker", E, "F4", 1) \
+    X(EC_SEARCH_MARKER_PREV, "Previous Marker", E, "Shift+F4", 1) \
+    X(EC_SEARCH_MARKER_LIST, "Marker List", E, "Ctrl+Shift+F11", 1) \
+    X(EC_SEARCH_MATCH_BRACE, "Match Brace", E, "Ctrl+]", 1) \
+    X(EC_SEARCH_SELECT_BRACE, "Select Brace", E, "Ctrl+Shift+]", 1) \
+    X(EC_SEARCH_MATCH_TAG, "Match Tag", E, "Ctrl+[", 1) \
+    X(EC_SEARCH_SELECT_TAG, "Select Tag", E, "Ctrl+Shift+[", 1) \
     X(EC_SEARCH_CTAGS_DEFINITION, "Go to Definition", E, "Shift+F9", 0) \
     X(EC_SEARCH_CTAGS_RUN, "Run Ctags", E, NULL, 0) \
     X(EC_SEARCH_CTAGS_CONFIGURE, "Configure Tag Files", E, NULL, 0) \
@@ -261,8 +261,8 @@
     X(EC_DOC_COLUMN_MARKER_PREV, "Prev Column Marker", V, NULL, 0) \
     X(EC_DOC_FORMAT_CHANGE, "Change File Format", V, NULL, 0) \
     X(EC_DOC_FORMAT_MULTIPLE, "File Format Multiple", V, NULL, 0) \
-    X(EC_DOC_TYPE_CHANGE, "Change File Type", V, NULL, 0) \
-    X(EC_DOC_TYPE_REFRESH, "Refresh STX/ACP", V, NULL, 0) \
+    X(EC_DOC_TYPE_CHANGE, "Change File Type", V, NULL, 1) \
+    X(EC_DOC_TYPE_REFRESH, "Refresh STX/ACP", V, NULL, 1) \
     X(EC_DOC_TYPE_MULTIPLE, "File Type Multiple", V, NULL, 0) \
     X(EC_DOC_ENCODING_CONVERT, "Convert Encoding", V, NULL, 0) \
     X(EC_DOC_ENCODING_CONVERT_MULTIPLE, "Convert Encoding Multiple", V, NULL, 0) \
@@ -577,7 +577,7 @@ static const ec_menu_row ec_document_rows[] = {
         SEP,
         ITEM(EC_DOC_EOL_PC), ITEM(EC_DOC_EOL_UNIX), ITEM(EC_DOC_EOL_MAC),
     END,
-    BEGIN("File Type"), ITEM(EC_DOC_TYPE_CHANGE), ITEM(EC_DOC_TYPE_REFRESH), ITEM(EC_DOC_TYPE_MULTIPLE), END,
+    BEGIN("File Type"), BEGIN_DYNAMIC("Change File Type", EC_DOC_TYPE_CHANGE), END, ITEM(EC_DOC_TYPE_REFRESH), ITEM(EC_DOC_TYPE_MULTIPLE), END,
     BEGIN("File Encoding"),
         ITEM(EC_DOC_ENCODING_CONVERT), ITEM(EC_DOC_ENCODING_CONVERT_MULTIPLE),
         SEP,

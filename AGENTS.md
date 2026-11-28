@@ -1,14 +1,15 @@
 # AGENTS.md — EditCraft 工作区说明
 
-EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态：**M0 骨架已完成并验收**（2026-11-28，见 `docs/07-实施路线.md` §6）；M1（查找替换、语法高亮、面板）未开工。
+EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态：M0 骨架已验收；**M1 进行中**（2026-11-28，见 `docs/07-实施路线.md` §3 与 §6）——编辑命令集、行标记、括号/标签配对、`.stx` 语法高亮、Find/Replace 非模态面板已落地，127 条命令就绪；Find in Files、目录窗口、首选项未开工。
 
 ## 构建与测试（Git Bash / Win32）
 
 ```bash
-cmake -S . -B build && cmake --build build --config Debug   # MSVC /W4 零警告是门禁
-ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、selftest 三套
-build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 12 张界面 PNG
+cmake -S . -B build && cmake --build build --config Debug   # MSVC /W4 零警告是门禁；assets/ 会复制到 build/Debug/
+ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、ec_syntax、ec_search、selftest 五套
+build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 17 张界面 PNG
 build/Debug/editcraft.exe [文件...]                           # 真实窗口；程序旁有 config/ 即便携模式
+build/Debug/test_ec_syntax.exe <某个.stx>                     # 打印一个语法文件的解析结果
 ```
 
 改了 `third_party/cui/` 之后必须跑 CUI 回归：
@@ -27,6 +28,11 @@ cmake --build build-cui --config Debug && ctest --test-dir build-cui -C Debug   
 - **编辑器收键的判定是"没东西占键盘"**（`!menu_open && !dialog_open && !field_focused`），不是"编辑器有焦点"——焦点标记滞后一两帧，按后者判定会丢键（自检抓到过）。
 - **命令表是唯一事实源**（`src/app/commands.c` 的 X 宏）：菜单树、默认键位、就绪标志、右键菜单都从它渲染。加命令 = 加一行 X 宏 + （如需）加菜单行 + 实现分支 + 设 ready。
 - **CUI 修改规则**：只做加法或修缺陷，不改既有 API 行为；每项登记 `third_party/README.md`（C-1..C-4）并带 CUI 套件内的新测试；配套脚本 `tools/cui_local_changes.sh` 生成对上游的差异补丁。
+- **核心层 API 的语义以测试为准**：发现调用方用错了，改调用方，不要改语义（例：`ec_doc_copy` 返回的是**整个区间的长度**而不是已拷贝的字节数，`test_ec_doc` 锁定了这一点）。
+- **语法高亮**：`.stx` 解析与词法在 `src/core/ec_syntax*.c`（纯 C99，`test_ec_syntax` 用"逐字节着色图"断言）；文件类型表与语法文件查找在 `src/app/filetype.c`；`assets/syntax/*.stx` 是**本项目自写**的关键字表——ES-Computing 的 `.stx` 版权不属我们，不得拷入仓库。语法颜色一律映射到 CUI 主题色槽，不写死 RGB。
+- **`ec_document` 按值搬动**（页签重排/关闭时的 memmove），里面的指针字段（`view.doc`、`lex.doc`）靠 `ec_relink` 重新接上；给它加指针字段时要同步改 `ec_relink`，并在关闭/替换/重载文档时释放。
+- **查找替换的分层**：匹配与替换逻辑在核心层 `src/core/ec_search.c`（正则引擎由应用层 `ec_find_init()` 注入）；面板 UI 在 `src/app/find.c`，叠放在主窗口的 `CUI_STACK` 上（`ec_app_frame`）；Replace All 必须保持在**一个复合撤销步**里（`ec_doc_begin_step/end_step`），且从最后一行往前替换。
+- **期望值不要手数**（见下）；改 `ec_doc_line_end` 相关代码先确认它**含**终止符（`ec_doc_line_term` 是 0/1/2 字节）。
 
 ## 文档集（docs/，中文）
 
@@ -36,7 +42,9 @@ cmake --build build-cui --config Debug && ctest --test-dir build-cui -C Debug   
 
 - 本机 `git clone` 连 GitHub 超时；用 `curl -L https://codeload.github.com/<owner>/<repo>/zip/refs/heads/<branch>`。
 - Shell 是 Git Bash；临时目录用 `/c/Users/admin/AppData/Local/Temp/...` 形式。
-- 编辑工具偶发"缺 file_path 参数"或把草稿残句写进文件——**写完大文件后自查**（`grep` 残句、跑编译），不要信任一次写入。
+- 编辑工具偶发"缺 file_path 参数"或把草稿残句写进文件——**写完大文件后自查**（`grep` 残句、跑编译），不要信任一次写入。用 Edit/perl 改过文件后要重新 Read 才能 Edit。
+- 写测试期望值时**不要手数字符数**（反复出错）：位置一律用 `strstr(文本, 片段)` 取，多字符重复的期望串用 `printf | grep -bo` 之类的工具核对；断言失败时把"原文/期望/实际"上下对齐打印。
+- 临时插桩用 Edit 工具写；perl 单行里的 `\\n` 会被写成真换行，弄坏 C 字符串。
 - 用户偏好前台轻量的调研；EditPlus/CUI 的调研材料已固化为 docs/附录，不要重新调研。
 
 ## CUI 关键结论（已核实，勿重复调研）

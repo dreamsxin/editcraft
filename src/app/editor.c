@@ -52,31 +52,78 @@ static float ec_snap(cui_ctx *ui, float x) {       /* on a pixel edge, so text d
 }
 
 /* ------------------------------------------------------------- drawing ---- */
-typedef struct { ec_app *a; ec_view *v; ec_doc *d; bool focused; } ec_paint;
+typedef struct {
+    ec_app *a;
+    ec_view *v;
+    ec_doc *d;
+    bool focused;
+    bool has_lx;               /* the document is coloured by a syntax */
+    ec_lexer lx;
+    ec_lex_cache *lex;         /* what the lexer remembers of the document's lines */
+    bool brace;                /* the bracket at the caret and its partner were both found */
+    size_t brace_from, brace_to;
+    const ec_matcher *hl;      /* what Find is looking for: every match of it gets a colour of its own */
+} ec_paint;
 
-static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, float x, float y, cui_color color) {
+static ec_matcher ec__hl;      /* the painter runs after the frame is built: what it points at must outlive this function */
+
+/* The colours of the theme stand in for a syntax colour scheme (one of the
+ * program's own comes with milestone 2): keywords blue, the second group
+ * red, comments muted, strings green, numbers amber. */
+static cui_color ec_kind_color(int kind) {
+    if (kind < 0) return CUI_COLOR_FOREGROUND;            /* plain text */
+    if (kind < EC_SYNTAX_GROUPS) {                        /* the keyword groups */
+        switch (kind) {
+        case 0: return CUI_COLOR_ACCENT;
+        case 1: return CUI_COLOR_DANGER;
+        case 2: return CUI_COLOR_WARNING;
+        case 3: return CUI_COLOR_SUCCESS;
+        case 4: return CUI_COLOR_INFO;
+        case 5: return CUI_COLOR_ACCENT_STRONG;
+        default: return CUI_COLOR_TEXT_SECONDARY;
+        }
+    }
+    switch ((ec_token_kind)kind) {
+    case EC_TOKEN_COMMENT: return CUI_COLOR_TEXT_MUTED;
+    case EC_TOKEN_STRING: return CUI_COLOR_SUCCESS;
+    case EC_TOKEN_NUMBER: return CUI_COLOR_WARNING;
+    default: return CUI_COLOR_INFO;                       /* markup */
+    }
+}
+
+/* the kind of token the byte at `rel` of the line is in; -1: plain. `ti`
+ * only moves on with `rel`. */
+static int ec_kind_at(const ec_token *tok, size_t ntok, size_t *ti, size_t rel) {
+    while (*ti < ntok && tok[*ti].pos + tok[*ti].len <= rel) (*ti)++;
+    if (*ti < ntok && tok[*ti].pos <= rel) return (int)tok[*ti].kind;
+    return -1;
+}
+
+static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, float x, float y, const ec_token *tok, size_t ntok) {
     const ec_doc *d = p->d;
     size_t start = ec_doc_line_start(d, line), end = ec_doc_line_end(d, line) - (size_t)ec_doc_line_term(d, line);
     int ts = p->v->tab_size > 0 ? p->v->tab_size : 4, col = 0;
+    size_t ti = 0;
     char run[512];
     for (size_t i = start; i < end;) {
         uint32_t cp = 0;
         size_t len;
-        int w;
+        int w, kind;
         if (ec_doc_char(d, i) == '\t') { w = ts - col % ts; col += w; x += (float)w * st.char_w; i++; continue; }
         len = (size_t)ec_doc_decode(d, i, &cp);
         w = ec_char_width(cp);
         if (w == 1 && (unsigned char)ec_doc_char(d, i) >= 0x20 && (unsigned char)ec_doc_char(d, i) < 0x7F) {
-            /* a run of one-cell characters that are plain to draw */
+            /* a run of one-cell characters that are plain to draw, up to where their colour changes */
             size_t n = 0;
-            while (i < end && n < sizeof run) {
+            kind = ec_kind_at(tok, ntok, &ti, i - start);
+            while (i < end && n < sizeof run && ec_kind_at(tok, ntok, &ti, i - start) == kind) {
                 char c = ec_doc_char(d, i);
                 if (c == '\t' || (unsigned char)c < 0x20 || (unsigned char)c >= 0x7F) break;
                 run[n++] = c;
                 i++;
             }
             if (x + (float)n * st.char_w > st.text.x && x < st.text.x + st.text.w)
-                cui_draw_text(ui, CUI_FONT_MONO, st.size, (cui_vec2){ ec_snap(ui, x), y }, color, run, (int)n);
+                cui_draw_text(ui, CUI_FONT_MONO, st.size, (cui_vec2){ ec_snap(ui, x), y }, ec_kind_color(kind), run, (int)n);
             col += (int)n;
             x += (float)n * st.char_w;
             continue;
@@ -85,7 +132,7 @@ static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, float x, f
             char one[4];
             for (size_t k = 0; k < len && k < 4; k++) one[k] = ec_doc_char(d, i + k);
             if (x + (float)w * st.char_w > st.text.x && x < st.text.x + st.text.w)
-                cui_draw_text(ui, CUI_FONT_MONO, st.size, (cui_vec2){ ec_snap(ui, x), y }, color, one, (int)(len < 4 ? len : 4));
+                cui_draw_text(ui, CUI_FONT_MONO, st.size, (cui_vec2){ ec_snap(ui, x), y }, ec_kind_color(ec_kind_at(tok, ntok, &ti, i - start)), one, (int)(len < 4 ? len : 4));
         }
         col += w;
         x += (float)w * st.char_w;
@@ -128,6 +175,9 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
         if (line == caret_line && !sel)           /* the line the caret is on */
             cui_draw_rect(ui, (cui_rect){ st.text.x, y, st.text.w, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_SURFACE_MUTED);
         if (st.gutter > 0) {
+            if (ec_doc_marker_has(d, line))           /* a marker on this line: the bookmark in the gutter */
+                cui_draw_rect(ui, (cui_rect){ r.x + 5, y + ((float)st.line_h - 10.0f) * 0.5f, 9, 10 },
+                              CUI_CORNERS(3), CUI_COLOR_ACCENT);
             int len = snprintf(buf, sizeof buf, "%lu", (unsigned long)(line + 1));
             float w = cui_measure_text(ui, CUI_FONT_MONO, size, buf, len).width;
             cui_draw_text(ui, CUI_FONT_MONO, size, (cui_vec2){ ec_snap(ui, r.x + (float)st.gutter - 12 - w), y + ty },
@@ -142,7 +192,44 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
             if (x2 > st.text.x + st.text.w) x2 = st.text.x + st.text.w;
             if (x2 > x1) cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x1), y, ec_snap(ui, x2) - ec_snap(ui, x1), (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_ACCENT_SUBTLE);
         }
-        ec_draw_line(ui, p, line, st.text.x - (float)v->scroll_x, y + ty, text);
+        ec_token tok[128];
+        size_t ntok = 0;
+        bool colored = false;
+        if (p->has_lx) {                          /* the line as its syntax sees it; a long line is coloured as far as this goes */
+            ec_lex_state state;
+            char line_buf[2048];
+            size_t line_n = le - ls;
+            if (line_n > sizeof line_buf - 1) line_n = sizeof line_buf - 1;
+            if (ec_lex_state_at(&p->lx, d, p->lex, line, &state)) {
+                ec_doc_copy(d, ls, le, line_buf, sizeof line_buf);
+                ec_syntax_line(&p->lx, line_buf, line_n, &state, tok, 128, &ntok);
+                colored = true;
+            }
+        }
+        ec_draw_line(ui, p, line, st.text.x - (float)v->scroll_x, y + ty, colored ? tok : NULL, colored ? ntok : 0);
+        if (p->hl && p->hl->ok) {                 /* every match of what Find is looking for */
+            char hbuf[1024];
+            size_t hlen = le - ls, hi = 0, hp, hn;
+            if (hlen > sizeof hbuf - 1) hlen = sizeof hbuf - 1;
+            ec_doc_copy(d, ls, ls + hlen, hbuf, sizeof hbuf);
+            while (ec_search_text(p->hl, hbuf, hlen, hi, &hp, &hn, NULL, NULL, 0)) {
+                float x1 = st.text.x + (float)ec_view_col(v, ls + hp) * st.char_w - (float)v->scroll_x;
+                float x2 = st.text.x + (float)ec_view_col(v, ls + hp + hn) * st.char_w - (float)v->scroll_x;
+                if (x2 > st.text.x && x1 < st.text.x + st.text.w && x2 > x1)
+                    cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x1), y, ec_snap(ui, x2) - ec_snap(ui, x1), (float)st.line_h }, CUI_CORNERS(2), CUI_COLOR_ACCENT_SUBTLE);
+                hi = hp + hn;
+                if (hi >= hlen) break;
+            }
+        }
+        if (p->brace && ((p->brace_from >= ls && p->brace_from < lt) || (p->brace_to >= ls && p->brace_to < lt))) {
+            /* a frame around each of the pair */
+            const size_t ends[2] = { p->brace_from, p->brace_to };
+            for (int k = 0; k < 2; k++) {
+                if (ends[k] >= ls && ends[k] < lt)
+                    cui_draw_rect_border(ui, (cui_rect){ ec_snap(ui, st.text.x + (float)ec_view_col(v, ends[k]) * st.char_w - (float)v->scroll_x), y,
+                                                         st.char_w, (float)st.line_h }, CUI_CORNERS(3), CUI_COLOR_ACCENT_SUBTLE, CUI_COLOR_ACCENT, 1);
+            }
+        }
     }
     if (p->focused && st.gutter > 0) {            /* a mark in the gutter beside the caret's line */
         float y = st.text.y + (float)(caret_line - first) * (float)st.line_h;
@@ -271,6 +358,12 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
     data.v = v;
     data.d = d;
     data.focused = focused;
+    data.lex = &doc->lex;
+    data.has_lx = ec_app_lexer(a, doc, &data.lx);
+    data.brace = false;
+    if (a->show_brace)                           /* found here, where the document can still be read at leisure: the painter runs on a copy */
+        data.brace = ec_view_find_bracket(v, data.has_lx ? &data.lx : NULL, &doc->lex, &data.brace_from, &data.brace_to, 64u << 10);
+    data.hl = ec_find_matcher(a, doc, &ec__hl) ? &ec__hl : NULL;
     res = cui_canvas_ex(ui, "editor", CUI_FILL, CUI_FILL, ec_paint_editor, &data, sizeof data,
                         &(cui_canvas_opts){ .focusable = true, .component_input = true });
 

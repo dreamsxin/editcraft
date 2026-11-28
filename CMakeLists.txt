@@ -51,19 +51,34 @@ add_library(editcraft_core STATIC
     src/core/ec_doc.c
     src/core/ec_doc_io.c
     src/core/ec_view.c
-    src/core/ec_view_lines.c)
+    src/core/ec_view_lines.c
+    src/core/ec_view_text.c
+    src/core/ec_syntax.c
+    src/core/ec_syntax_lex.c
+    src/core/ec_view_match.c
+    src/core/ec_search.c)
 target_include_directories(editcraft_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_core PRIVATE ec_warnings)
 
 # ---------------------------------------------------------------------------
 # app: the interface, built on CUI
 # ---------------------------------------------------------------------------
+# The syntax files the program comes with go next to its executable (and
+# next to the self-test's, which finds them the same way).
+function(ec_copy_assets target)
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:${target}>/assets"
+        COMMENT "Copying the syntax files next to ${target}" VERBATIM)
+endfunction()
+
 if(EC_BUILD_APP)
 add_library(editcraft_app STATIC
     src/app/app.c
     src/app/commands.c
     src/app/chrome.c
     src/app/editor.c
+    src/app/filetype.c
+    src/app/find.c
     src/app/session.c)
 target_include_directories(editcraft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_app PUBLIC editcraft_core cui::cui PRIVATE ec_warnings)
@@ -77,8 +92,9 @@ else()
 endif()
 
 add_executable(editcraft WIN32 src/app/main.c)
-target_link_libraries(editcraft PRIVATE editcraft_app)
+target_link_libraries(editcraft PRIVATE editcraft_app ec_warnings)
 cui_app_target(editcraft)
+ec_copy_assets(editcraft)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -86,7 +102,7 @@ endif()
 # ---------------------------------------------------------------------------
 if(EC_BUILD_TESTS)
     enable_testing()
-    foreach(t ec_doc ec_view)
+    foreach(t ec_doc ec_view ec_syntax ec_search)
         add_executable(test_${t} tests/test_${t}.c)
         target_link_libraries(test_${t} PRIVATE editcraft_core ec_warnings)
         add_test(NAME ${t} COMMAND test_${t})
@@ -99,6 +115,7 @@ endif()
 if(EC_BUILD_SELFTEST AND EC_BUILD_APP)
     add_executable(ec_selftest tools/selftest.c)
     target_link_libraries(ec_selftest PRIVATE editcraft_app ec_warnings)
+    ec_copy_assets(ec_selftest)
     if(EC_BUILD_TESTS)
         add_test(NAME selftest COMMAND ec_selftest)
     endif()

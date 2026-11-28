@@ -271,6 +271,11 @@ static void test_shortcuts(void) {
 
 static void test_start(void) {
     ec_app_init(&app, config);
+    {                                   /* the syntax files: next to this program, as for the real one */
+        char *exe = ec_host_exe_dir();
+        ec_file_types_init(config, exe);
+        free(exe);
+    }
     app.pick_file = on_pick;
     app.set_title = on_title;
     app.quit = on_quit;
@@ -419,8 +424,8 @@ static void test_commands(void) {
         key(CUI_KEY_KP_ADD, CUI_MOD_ALT | CUI_MOD_SHIFT);
     }
 
-    /* what is not in this build says so and does nothing */
-    CHECK(!ec_app_run(&app, EC_SEARCH_FIND));
+    /* a command that is not in this build says so and does nothing */
+    CHECK(!ec_app_run(&app, EC_SEARCH_WEB));
     CHECK(strstr(app.status, "not in this build") != NULL);
 }
 
@@ -530,6 +535,232 @@ static void test_session(void) {
 #define EC_MENU_FILE_X 26
 #define EC_MENU_FILE_Y 18
 
+/* The commands new in this milestone, end to end: markers with their keys,
+ * Split Lines, Base64 over a selection, Char Code and the line comment of a
+ * C file. */
+static void at(size_t pos) { ec_view_select(&shown()->view, pos, pos); run(1); }
+
+static void test_new_commands(void) {
+    /* markers: F9 sets one at the caret's line, F4 walks between them */
+    ec_app_activate(&app, 0);
+    run(1);
+    CHECK(app.active == 0);
+    key(CUI_KEY_A, CUI_MOD_CTRL);                     /* everything out */
+    key(CUI_KEY_DELETE, 0);
+    type("alpha\nbeta\ngamma");
+    at(0);
+    key(CUI_KEY_F9, 0);                               /* Search > Toggle Marker */
+    CHECK(ec_doc_marker_count(&shown()->doc) == 1 && ec_doc_marker_has(&shown()->doc, 0));
+    at(6);                                            /* line 1 */
+    key(CUI_KEY_F4, 0);                               /* Search > Next Marker: none after line 1 */
+    CHECK(shown()->view.caret == 6);
+    at(0);
+    key(CUI_KEY_F9, 0);                               /* it was set: toggle takes it away */
+    CHECK(ec_doc_marker_count(&shown()->doc) == 0);
+    key(CUI_KEY_F9, 0);
+    CHECK(ec_doc_marker_count(&shown()->doc) == 1);
+    shot("13-marker");
+    /* Split Lines: a line longer than the format column (80) breaks at the
+     * last blank before it */
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    key(CUI_KEY_DELETE, 0);
+    type("take this line and break it in two halves because the format column of the application is eighty columns wide");
+    at(0);
+    key(CUI_KEY_K, CUI_MOD_CTRL | CUI_MOD_SHIFT);     /* Edit > Format > Split Lines */
+    CHECK(strchr(text(), '\n') != NULL && ec_doc_line_count(&shown()->doc) >= 2);
+    CHECK(ec_view_undo(&shown()->view));
+    /* Base64 over a selection */
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    key(CUI_KEY_DELETE, 0);
+    type("hi!");
+    ec_view_select(&shown()->view, 0, shown()->doc.len);
+    CHECK(ec_app_run(&app, EC_EDIT_BASE64_ENCODE) && strstr(text(), "aGkh") != NULL);
+    CHECK(ec_app_run(&app, EC_EDIT_BASE64_DECODE) && strstr(text(), "hi!") != NULL);
+    /* Char Code: the status bar tells the code of the character at the caret */
+    at(0);
+    CHECK(ec_app_run(&app, EC_EDIT_CHAR_CODE));
+    CHECK(strstr(app.status, "U+0068") != NULL);      /* 'h' */
+    /* the line comment of a C file: the .c type says "//" */
+    key(CUI_KEY_N, CUI_MOD_CTRL);
+    type("int x;");
+    CHECK(ec_app_comment_prefix(shown()) != NULL && strcmp(ec_app_comment_prefix(shown()), "//") == 0);
+    CHECK(ec_app_run(&app, EC_EDIT_LINE_COMMENT) && strstr(text(), "//int x;") != NULL);
+    CHECK(ec_app_run(&app, EC_EDIT_LINE_UNCOMMENT) && strstr(text(), "int x;") != NULL);
+    shot("14-new-commands");
+}
+
+/* The syntax: a file is coloured by the syntax file of its type, read from
+ * next to the program; Line Comment takes its prefix from the same file;
+ * brackets and tags are matched as the commands say. */
+static void test_syntax(void) {
+    static const char c_code[] = "/* a comment */\nint main(void) {\n    if (x == '(') {\n        f(\"\");\n    }\n    return 0x1F; // the end\n}\n";
+    static const char html[] = "<html>\n<body>\n<p id=a>hello</p>\n<br/>\n</body>\n</html>\n";
+    ec_lexer lx;
+    ec_lex_state state;
+    ec_token tok[64];
+    size_t n = 0, a, b, pos;
+    int cpp = ec_file_type_of_stx("cpp"), py = ec_file_type_of_stx("python"), ht = ec_file_type_of_stx("html");
+    ec_document *d;
+    char buf[256];
+
+    /* what a file name calls for */
+    CHECK(cpp > 0 && py > cpp && ht > 0 && ec_file_type_of_name("a.xml") != ht);   /* XML is its own type, on the same syntax file */
+    CHECK(ec_file_type_of_name("a.c") == cpp && ec_file_type_of_name("dir.HPP") == cpp && ec_file_type_of_name("x.py") == py);
+    CHECK(ec_file_type_of_name("page.html") == ht && ec_file_type_of_name("readme.txt") == 0);
+    CHECK(ec_file_type_of_name("noext") == -1 && ec_file_type_of_name("dir.d/file") == -1);
+
+    /* a C file: its syntax is loaded, and it colours the lines */
+    CHECK(ec_app_open_text(&app, "main.c", c_code, strlen(c_code)));
+    d = shown();
+    CHECK(d && d->file_type == cpp && app.show_syntax);
+    CHECK(ec_app_lexer(&app, d, &lx) && lx.syn && strcmp(lx.syn->title, "C/C++") == 0 && lx.host == NULL);
+    CHECK(d->lex.count == 0);
+    pos = ec_doc_line_start(&d->doc, 1);
+    CHECK(ec_lex_state_at(&lx, &d->doc, &d->lex, 1, &state) && state.comment == 0);      /* the comment of line 0 is closed */
+    n = ec_doc_copy(&d->doc, pos, ec_doc_line_end(&d->doc, 1), buf, sizeof buf);
+    CHECK(ec_syntax_line(&lx, buf, n, &state, tok, 64, &a) && a == 2);
+    CHECK(tok[0].pos == 0 && tok[0].len == 3 && tok[0].kind == EC_TOKEN_KEYWORD + 1);   /* int: the syntax file keeps it among the types */
+    CHECK(tok[1].pos == 9 && tok[1].len == 4 && tok[1].kind == EC_TOKEN_KEYWORD + 1);   /* void: the same group */
+    pos = ec_doc_line_start(&d->doc, 5);
+    CHECK(ec_lex_state_at(&lx, &d->doc, &d->lex, 5, &state) && state.comment == 0);
+    n = ec_doc_copy(&d->doc, pos, ec_doc_line_end(&d->doc, 5), buf, sizeof buf);
+    CHECK(ec_syntax_line(&lx, buf, n, &state, tok, 64, &a) && a == 3);
+    CHECK(tok[0].kind == EC_TOKEN_KEYWORD && tok[1].pos == 11 && tok[1].len == 4 && tok[1].kind == EC_TOKEN_NUMBER);   /* return, 0x1F */
+    CHECK(tok[2].kind == EC_TOKEN_COMMENT && tok[2].pos == 17);                           /* the rest of the line */
+    CHECK(strcmp(ec_app_comment_prefix(d), "//") == 0);
+
+    /* Match Brace and Select Brace: the bracket in the string is not one */
+    pos = (size_t)(strstr(c_code, "if (x") - c_code);        /* the i of if; the line runs ( 3, the string's ( 10, ) 12, { 15 bytes on */
+    at(pos + 11);                                             /* just after the ( inside the string */
+    CHECK(!ec_app_run(&app, EC_SEARCH_MATCH_BRACE));
+    at(pos + 4);                                              /* just after the ( of (x */
+    CHECK(ec_app_run(&app, EC_SEARCH_MATCH_BRACE));
+    CHECK(shown()->view.caret == pos + 13);
+    CHECK(ec_app_run(&app, EC_SEARCH_SELECT_BRACE));
+    ec_view_sel(&shown()->view, &a, &b);
+    CHECK(a == pos + 3 && b == pos + 13);
+    CHECK(ec_app_run(&app, EC_SEARCH_MATCH_BRACE) && shown()->view.caret == pos + 3);   /* back onto the opening one */
+    at(pos + 15);                                             /* just after the { of the if: its } closes the block two lines down */
+    CHECK(ec_app_run(&app, EC_SEARCH_MATCH_BRACE));
+    CHECK(shown()->view.caret == (size_t)(strstr(c_code, "    }\n") - c_code) + 5);
+    at(0);
+    CHECK(!ec_app_run(&app, EC_SEARCH_MATCH_BRACE) && !ec_app_run(&app, EC_SEARCH_MATCH_TAG));   /* nothing to match at the start of the file */
+
+    /* the switch, the file type, the refresh */
+    CHECK(ec_app_run(&app, EC_VIEW_SYNTAX_HIGHLIGHTING) && !app.show_syntax && !ec_app_lexer(&app, d, &lx));
+    CHECK(ec_app_run(&app, EC_VIEW_SYNTAX_HIGHLIGHTING) && app.show_syntax && ec_app_lexer(&app, d, &lx));
+    ec_app_set_file_type(&app, d, py);
+    CHECK(d->file_type == py && ec_app_lexer(&app, d, &lx) && strcmp(lx.syn->title, "Python") == 0);
+    CHECK(strcmp(ec_app_comment_prefix(d), "#") == 0 && d->lex.count == 0);
+    ec_app_set_file_type(&app, d, cpp);
+    CHECK(ec_app_run(&app, EC_DOC_TYPE_REFRESH) && strstr(app.status, "read again") != NULL && d->lex.count == 0);
+    CHECK(ec_app_lexer(&app, d, &lx) && strcmp(lx.syn->title, "C/C++") == 0);
+    at((size_t)(strstr(c_code, "if (x") - c_code) + 15);
+    run(2);
+    shot("15-syntax-c");
+
+    /* an HTML page: tags and attributes inside a tag, and the tag commands */
+    CHECK(ec_app_open_text(&app, "page.html", html, strlen(html)));
+    d = shown();
+    CHECK(d && d->file_type == ht && ec_app_lexer(&app, d, &lx) && strcmp(lx.syn->title, "HTML") == 0);
+    pos = ec_doc_line_start(&d->doc, 2);
+    CHECK(ec_lex_state_at(&lx, &d->doc, &d->lex, 2, &state));
+    n = ec_doc_copy(&d->doc, pos, ec_doc_line_end(&d->doc, 2), buf, sizeof buf);
+    CHECK(ec_syntax_line(&lx, buf, n, &state, tok, 64, &a) && a == 4);
+    CHECK(tok[0].pos == 1 && tok[0].len == 1 && tok[0].kind == EC_TOKEN_KEYWORD);          /* p: a tag name */
+    CHECK(tok[1].pos == 3 && tok[1].len == 2 && tok[1].kind == EC_TOKEN_KEYWORD + 1);      /* id: an attribute */
+    CHECK(tok[2].pos == 6 && tok[2].len == 1 && tok[2].kind == EC_TOKEN_KEYWORD);          /* a: a tag name, wherever it stands */
+    CHECK(tok[3].pos == 15 && tok[3].len == 1 && tok[3].kind == EC_TOKEN_KEYWORD);         /* the p of </p> */
+    at((size_t)(strstr(html, "hel") - html));
+    CHECK(ec_app_run(&app, EC_SEARCH_MATCH_TAG) && shown()->view.caret == (size_t)(strstr(html, "\n<br/>") - html));
+    CHECK(ec_app_run(&app, EC_SEARCH_SELECT_TAG));
+    ec_view_sel(&shown()->view, &a, &b);
+    CHECK(a == (size_t)(strstr(html, "<p id") - html) && b == (size_t)(strstr(html, "\n<br/>") - html));
+    at((size_t)(strstr(html, "<body") - html) + 2);
+    CHECK(ec_app_run(&app, EC_SEARCH_MATCH_TAG) && shown()->view.caret == (size_t)(strstr(html, "\n</html>") - html));
+    at((size_t)(strstr(html, "hel") - html));
+    run(2);
+    shot("16-syntax-html");
+}
+
+/* Find and Replace: the panel over the editor, F3 and its friends, Replace
+ * All as one undo step, and the Marker List. */
+static void test_find(void) {
+    static const char text[] = "cat dog\ncat bird\ncat\n";
+    ec_document *d;
+    size_t x, y;
+    CHECK(ec_app_open_text(&app, "find.txt", text, strlen(text)));
+    d = shown();
+    CHECK(d != NULL);
+    /* the panel opens from the command, and counts the matches */
+    CHECK(ec_app_run(&app, EC_SEARCH_FIND) && app.find.open);
+    run(2);
+    snprintf(app.find.what, sizeof app.find.what, "cat");
+    app.find.dirty = true;
+    run(2);
+    CHECK(app.find.matcher.ok && app.find.count == 3);
+    /* Escape leaves the field, then shuts the panel */
+    key(CUI_KEY_ESCAPE, 0); run(2);
+    key(CUI_KEY_ESCAPE, 0); run(2);
+    CHECK(!app.find.open);
+    /* F3 finds the next one, and goes round the document at the end */
+    key(CUI_KEY_F3, 0); run(2);
+    ec_view_sel(&d->view, &x, &y);
+    CHECK(x == 0 && y == 3);
+    key(CUI_KEY_F3, 0); run(2);
+    ec_view_sel(&d->view, &x, &y);
+    CHECK(x == 8 && y == 11);
+    key(CUI_KEY_F3, 0); run(2);
+    ec_view_sel(&d->view, &x, &y);
+    CHECK(x == 17 && y == 20);                         /* the third one */
+    key(CUI_KEY_F3, 0); run(2);
+    ec_view_sel(&d->view, &x, &y);
+    CHECK(x == 0 && y == 3 && strstr(app.find.note, "Past the end") != NULL);
+    /* Shift+F3 goes back, Ctrl+F3 looks for the word at the caret */
+    key(CUI_KEY_F3, CUI_MOD_SHIFT); run(2);
+    ec_view_sel(&d->view, &x, &y);
+    CHECK(x == 17 && y == 20);
+    at(strlen("cat dog\ncat "));
+    key(CUI_KEY_F3, CUI_MOD_CTRL); run(2);
+    CHECK(strcmp(app.find.what, "bird") == 0);
+    /* Replace All: every one of them, as one undo step. The panel takes what
+     * is selected as the thing to look for (as the EditPlus dialog does), so
+     * what is set again once it is open. */
+    CHECK(ec_app_run(&app, EC_SEARCH_REPLACE) && app.find.open && app.find.replace);
+    run(2);
+    snprintf(app.find.what, sizeof app.find.what, "cat");
+    app.find.dirty = true;
+    run(1);
+    snprintf(app.find.with, sizeof app.find.with, "X");
+    ec_find_replace_every(&app);
+    run(1);
+    CHECK(text_is("X dog\nX bird\nX\n"));
+    CHECK(ec_view_undo(&d->view) && text_is(text));
+    key(CUI_KEY_ESCAPE, 0); run(2);                    /* the field */
+    key(CUI_KEY_ESCAPE, 0); run(2);                    /* the panel */
+    CHECK(!app.find.open);
+    /* markers from the editor, then their list */
+    at(0);
+    key(CUI_KEY_F9, 0); run(1);
+    at(strlen("cat dog\ncat bird\n"));
+    key(CUI_KEY_F9, 0); run(1);
+    CHECK(ec_doc_marker_count(&d->doc) == 2);
+    CHECK(ec_app_run(&app, EC_SEARCH_MARKER_LIST) && app.marker_list_open);
+    run(2);
+    CHECK(app.dialog_open);
+    key(CUI_KEY_ESCAPE, 0); run(2);
+    CHECK(!app.marker_list_open);
+    /* the panel once more, for its picture */
+    snprintf(app.find.what, sizeof app.find.what, "cat");
+    app.find.dirty = true;
+    CHECK(ec_app_run(&app, EC_SEARCH_FIND));
+    run(2);
+    shot("17-find");
+    key(CUI_KEY_ESCAPE, 0); run(2);
+    key(CUI_KEY_ESCAPE, 0); run(2);
+    CHECK(!app.find.open);
+}
+
 static void test_menus(void) {
     CHECK(app.active >= 0);
     /* the File menu opens from its title */
@@ -619,6 +850,9 @@ int main(int argc, char **argv) {
     test_windows();
     test_files();
     test_session();
+    test_new_commands();
+    test_syntax();
+    test_find();
     test_menus();
     test_context_menu();
     test_exit();

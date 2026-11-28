@@ -39,6 +39,16 @@ char *ec_host_config_dir(const char *program) {
     return strdup(path);
 }
 
+char *ec_host_exe_dir(void) {
+    char path[1024], *slash;
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (n <= 0) return strdup(".");
+    path[n] = '\0';
+    slash = strrchr(path, '/');
+    if (slash) *slash = '\0';
+    return strdup(path);
+}
+
 char **ec_host_args(int argc, char **argv) {
     (void)argc;
     return argv;

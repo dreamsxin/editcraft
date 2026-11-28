@@ -10,3 +10,6 @@ docs/附录/原始材料/** -text
 
 # Windows batch script wants CRLF.
 *.bat text eol=crlf
+
+# Syntax files are EditPlus text files: CRLF in every working copy (the reader takes LF too).
+assets/syntax/*.stx text eol=crlf

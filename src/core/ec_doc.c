@@ -19,6 +19,7 @@ typedef struct {
     char *ins, *del;
     size_t ins_len, del_len;
     int group;
+    int step;               /* edits made inside one ec_doc_begin_step share this number, and are undone and redone together */
     ec_sel before, after;  /* the selection when the step began and when it was over */
     bool has_after;
 } ec_undo_rec;
@@ -27,6 +28,8 @@ struct ec_undo {
     ec_undo_rec *recs;
     int cap, count, pos;
     int group;
+    int step;               /* the step being made */
+    bool compound;          /* inside ec_doc_begin_step .. ec_doc_end_step */
     size_t bytes;
 };
 
@@ -58,7 +61,7 @@ static bool ec__undo_push(ec_doc *d, size_t pos, const char *ins, size_t n, char
         u->bytes -= u->recs[i].ins_len + u->recs[i].del_len;
     }
     u->count = u->pos;
-    if (u->pos > 0) {
+    if (u->pos > 0 && !u->compound) {
         ec_undo_rec *r = &u->recs[u->pos - 1];
         if (r->group == u->group) {
             /* typing: the new text follows the text of the last step */
@@ -139,6 +142,7 @@ static bool ec__undo_push(ec_doc *d, size_t pos, const char *ins, size_t n, char
     r->del = del;
     r->del_len = del ? dl : 0;
     r->group = u->group;
+    r->step = u->compound ? u->step : ++u->step;
     r->before = d->step_sel;         /* what a merged step began with is kept by its first record */
     r->after = d->step_sel;
     r->has_after = false;
@@ -289,6 +293,7 @@ static bool ec__apply(ec_doc *d, size_t pos, size_t del_len, const char *text, s
     size_t ls = p ? d->lines[p - 1] : 0;
     size_t t0 = d->nlines ? ec__lower(d, b + 1) : 0;
     size_t nstarts = d->nlines ? ec__scan_starts(d, pos, b, text, n, ls, NULL) : 0;
+    size_t first = d->nlines ? (pos ? ec__upper(d, pos) - 1 : 0) : 0;   /* the line holding pos */
     size_t *starts = NULL;
     if (nstarts) {
         starts = (size_t *)malloc(nstarts * sizeof *starts);
@@ -297,6 +302,18 @@ static bool ec__apply(ec_doc *d, size_t pos, size_t del_len, const char *text, s
     }
     if (!ec__lines_reserve(d, p + nstarts + d->nlines - t0) || !ec__reserve(d, n)) { free(starts); return false; }
     if (record && !d->undo) d->undo = (ec_undo *)calloc(1, sizeof(ec_undo));
+
+    /* markers are byte offsets (the start of the line they were set on).
+     * Before the edit: one before it stays; one inside the replaced text
+     * moves to its start; one after it shifts by the change in length.
+     * The offsets are turned back into line numbers by the API. */
+    if (d->nmarkers) {
+        ptrdiff_t diff = (ptrdiff_t)n - (ptrdiff_t)del_len;
+        for (size_t k = 0; k < d->nmarkers; k++) {
+            size_t o = d->markers[k];
+            d->markers[k] = o < pos ? o : (o < b ? pos : (size_t)((ptrdiff_t)o + diff));
+        }
+    }
 
     ec__move_gap(d, pos);
     char *del = NULL;
@@ -320,6 +337,8 @@ static bool ec__apply(ec_doc *d, size_t pos, size_t del_len, const char *text, s
     if (d->nlines) d->nlines = dst + tc;
     else ec__rebuild_lines(d);
     d->modified = true;
+    d->edit_seq++;
+    d->edit_line = first;             /* the lines before it are as they were */
     if (record) return ec__undo_push(d, pos, text, n, del, del_len);
     return true;
 }
@@ -339,13 +358,17 @@ void ec_doc_clear(ec_doc *d) {
     d->len = d->gap_pos = 0;
     d->gap_len = d->cap;
     d->modified = false;
+    d->nmarkers = 0;                 /* the text is gone; the markers on it go too */
     ec__rebuild_lines(d);
+    d->edit_seq++;                   /* nothing of the old text is left anywhere */
+    d->edit_line = 0;
 }
 
 void ec_doc_free(ec_doc *d) {
     ec__undo_free(d->undo);
     free(d->buf);
     free(d->lines);
+    free(d->markers);
     free(d->path);
     free(d->name);
     memset(d, 0, sizeof *d);
@@ -414,37 +437,75 @@ void ec_doc_set_selection(ec_doc *d, size_t anchor, size_t caret) {
 bool ec_doc_can_undo(const ec_doc *d) { return d->undo && d->undo->pos > 0; }
 bool ec_doc_can_redo(const ec_doc *d) { return d->undo && d->undo->pos < d->undo->count; }
 
+void ec_doc_begin_step(ec_doc *d) {
+    if (!d->undo) d->undo = (ec_undo *)calloc(1, sizeof(ec_undo));
+    if (!d->undo) return;
+    d->undo->compound = true;
+    d->undo->step++;
+    d->undo->group++;                  /* nothing merges with what came before the step */
+}
+
+void ec_doc_end_step(ec_doc *d) {
+    if (!d->undo) return;
+    d->undo->compound = false;
+    d->undo->group++;                  /* nor with what comes after it */
+}
+
+/* The edits of the step the record at `at` belongs to, undone from the last
+ * one back. The selection put back is the one the step began with. */
+static bool ec__undo_step(ec_doc *d, ec_undo *u, ec_sel *sel) {
+    int step = u->recs[u->pos - 1].step;
+    ec_undo_rec *first = &u->recs[u->pos - 1];
+    while (u->pos > 0 && u->recs[u->pos - 1].step == step) {
+        ec_undo_rec *r = &u->recs[u->pos - 1];
+        if (!r->has_after) {           /* undone while still the last step: it ended where the selection is now */
+            r->after = d->sel;
+            r->has_after = true;
+        }
+        if (!ec__apply(d, r->pos, r->ins_len, r->del, r->del_len, false)) break;
+        first = r;
+        u->pos--;
+    }
+    if (sel) {
+        *sel = first->before;
+        if (!d->sel_valid) sel->anchor = sel->caret = first->pos + first->del_len;   /* after the restored text */
+    }
+    return true;
+}
+
+/* ... and redone from the first one on. The selection put back is the one
+ * the step ended with. */
+static bool ec__redo_step(ec_doc *d, ec_undo *u, ec_sel *sel) {
+    int step = u->recs[u->pos].step;
+    ec_undo_rec *last = &u->recs[u->pos];
+    while (u->pos < u->count && u->recs[u->pos].step == step) {
+        ec_undo_rec *r = &u->recs[u->pos];
+        if (!ec__apply(d, r->pos, r->del_len, r->ins, r->ins_len, false)) break;
+        last = r;
+        u->pos++;
+    }
+    if (sel) {
+        *sel = last->has_after ? last->after : last->before;
+        if (!d->sel_valid || !last->has_after) sel->anchor = sel->caret = last->pos + last->ins_len;   /* after the text again */
+    }
+    return true;
+}
+
 bool ec_doc_undo(ec_doc *d, ec_sel *sel) {
     ec_undo *u = d->undo;
     if (!u || u->pos == 0) return false;
-    ec_undo_rec *r = &u->recs[u->pos - 1];
-    if (!r->has_after) {             /* undone while still the last step: it ended where the selection is now */
-        r->after = d->sel;
-        r->has_after = true;
-    }
-    if (!ec__apply(d, r->pos, r->ins_len, r->del, r->del_len, false)) return false;
-    u->pos--;
+    if (!ec__undo_step(d, u, sel)) return false;
     u->group++;                      /* whatever comes next is a step of its own */
     d->step_sel = d->sel;
-    if (sel) {
-        *sel = r->before;
-        if (!d->sel_valid) sel->anchor = sel->caret = r->pos + r->del_len;   /* after the restored text */
-    }
     return true;
 }
 
 bool ec_doc_redo(ec_doc *d, ec_sel *sel) {
     ec_undo *u = d->undo;
     if (!u || u->pos >= u->count) return false;
-    ec_undo_rec *r = &u->recs[u->pos];
-    if (!ec__apply(d, r->pos, r->del_len, r->ins, r->ins_len, false)) return false;
-    u->pos++;
+    if (!ec__redo_step(d, u, sel)) return false;
     u->group++;
     d->step_sel = d->sel;
-    if (sel) {
-        *sel = r->has_after ? r->after : r->before;
-        if (!d->sel_valid || !r->has_after) sel->anchor = sel->caret = r->pos + r->ins_len;   /* after the text again */
-    }
     return true;
 }
 
@@ -483,8 +544,8 @@ size_t ec_doc_copy(const ec_doc *d, size_t a, size_t b, char *dst, size_t cap) {
             if (s) { memcpy(dst + done, d->buf + d->gap_pos + d->gap_len, s); done += s; }
         }
     }
-    dst[done] = 0;
-    return total;
+        dst[done] = 0;
+        return total;
 }
 
 char *ec_doc_slice(const ec_doc *d, size_t a, size_t b) {
@@ -717,4 +778,118 @@ ec_eol ec_doc_detect_eol(const ec_doc *d) {
         if (c == '\n') return EC_EOL_LF;
     }
     return (ec_eol)-1;
+}
+
+/* ------------------------------------------------------------- markers */
+/* A marker is the byte offset of the start of the line it was set on. It
+ * follows that line through edits; the API turns offsets into line numbers. */
+
+/* the line a marker's offset is on now */
+static size_t ec__marker_line(const ec_doc *d, size_t offset) {
+    size_t n = d->nlines;
+    if (n == 0) return 0;
+    if (offset == 0) return 0;
+    if (offset >= d->len) return n - 1;
+    return ec__upper(d, offset) - 1;                 /* the line before the first one that starts after the offset */
+}
+
+/* the first marker offset at or after `offset` */
+static size_t ec__marker_at_offset(const ec_doc *d, size_t offset) {
+    size_t lo = 0, hi = d->nmarkers;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (d->markers[mid] < offset) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static bool ec__markers_reserve(ec_doc *d, size_t need) {
+    if (need <= d->marker_cap) return true;
+    size_t cap = d->marker_cap ? d->marker_cap * 2 : 16;
+    while (cap < need) cap *= 2;
+    size_t *p = (size_t *)realloc(d->markers, cap * sizeof *p);
+    if (!p) return false;
+    d->markers = p;
+    d->marker_cap = cap;
+    return true;
+}
+
+bool ec_doc_marker_toggle(ec_doc *d, size_t line) {
+    size_t off = ec_doc_line_start(d, line), at = ec__marker_at_offset(d, off);
+    if (at < d->nmarkers && d->markers[at] == off) {
+        memmove(d->markers + at, d->markers + at + 1, (d->nmarkers - at - 1) * sizeof *d->markers);
+        d->nmarkers--;
+        return false;
+    }
+    if (!ec__markers_reserve(d, d->nmarkers + 1)) return false;
+    memmove(d->markers + at + 1, d->markers + at, (d->nmarkers - at) * sizeof *d->markers);
+    d->markers[at] = off;
+    d->nmarkers++;
+    return true;
+}
+
+void ec_doc_marker_set(ec_doc *d, size_t line, bool on) {
+    if (on) { if (!ec_doc_marker_has(d, line)) ec_doc_marker_toggle(d, line); }
+    else { if (ec_doc_marker_has(d, line)) ec_doc_marker_toggle(d, line); }
+}
+
+void ec_doc_markers_clear(ec_doc *d) { d->nmarkers = 0; }
+
+void ec_doc_markers_invert(ec_doc *d, size_t line_count) {
+    size_t *inv = NULL, n = 0;
+    if (line_count == 0) { d->nmarkers = 0; return; }
+    inv = (size_t *)malloc(line_count * sizeof *inv);
+    if (!inv) return;
+    for (size_t l = 0; l < line_count; l++) {
+        size_t off = ec_doc_line_start(d, l);
+        size_t at = ec__marker_at_offset(d, off);
+        if (!(at < d->nmarkers && d->markers[at] == off)) inv[n++] = off;
+    }
+    free(d->markers);
+    d->markers = inv;
+    d->marker_cap = line_count;
+    d->nmarkers = n;
+}
+
+bool ec_doc_marker_has(const ec_doc *d, size_t line) {
+    size_t off = ec_doc_line_start(d, line);
+    size_t at = ec__marker_at_offset(d, off);
+    while (at < d->nmarkers && d->markers[at] < ec_doc_line_end(d, line)) {
+        if (d->markers[at] >= off) return true;      /* a marker whose line drifted onto this one counts too */
+        at++;
+    }
+    return false;
+}
+
+bool ec_doc_marker_next(const ec_doc *d, size_t from, size_t *line) {
+    for (size_t k = 0; k < d->nmarkers; k++) {
+        size_t l = ec__marker_line(d, d->markers[k]);
+        if (l > from) { if (line) *line = l; return true; }
+    }
+    return false;
+}
+
+bool ec_doc_marker_prev(const ec_doc *d, size_t from, size_t *line) {
+    for (size_t k = d->nmarkers; k > 0; k--) {
+        size_t l = ec__marker_line(d, d->markers[k - 1]);
+        if (l < from) { if (line) *line = l; return true; }
+    }
+    return false;
+}
+
+size_t ec_doc_marker_count(const ec_doc *d) { return d->nmarkers; }
+
+size_t ec_doc_markers_get(const ec_doc *d, size_t *out, size_t cap) {
+    size_t n = 0;
+    for (size_t k = 0; k < d->nmarkers && n < cap; k++) {
+        size_t l = ec__marker_line(d, d->markers[k]);
+        size_t at = 0;                                /* keep the list of lines sorted and without doubles */
+        while (at < n && out[at] < l) at++;
+        if (at < n && out[at] == l) continue;
+        memmove(out + at + 1, out + at, (n - at) * sizeof *out);
+        out[at] = l;
+        n++;
+    }
+    return n;
 }

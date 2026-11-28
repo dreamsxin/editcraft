@@ -59,7 +59,10 @@ static bool ec_view_is_new(const ec_app *a, int index) {
 /* The documents live in one array that grows and shrinks; each view points
  * at its own document, so after a move the pointers are made again. */
 static void ec_relink(ec_app *a) {
-    for (int i = 0; i < a->count; i++) a->docs[i].view.doc = &a->docs[i].doc;
+    for (int i = 0; i < a->count; i++) {
+        a->docs[i].view.doc = &a->docs[i].doc;
+        a->docs[i].lex.doc = &a->docs[i].doc;    /* what the lexer remembered is still true of the same text */
+    }
 }
 
 static bool ec_room_for(ec_app *a, int count) {
@@ -173,6 +176,7 @@ int ec_app_new(ec_app *a) {
         memset(d, 0, sizeof *d);
         ec_doc_init(&d->doc);
         ec_view_start(&d->view, &d->doc);
+        d->file_type = -1;                        /* no name yet: no type chosen for it */
         a->count++;
     }
 #ifndef _WIN32
@@ -207,10 +211,14 @@ static bool ec_attach(ec_app *a, ec_doc *doc) {
     if (index == a->count && !ec_room_for(a, a->count + 1)) return false;
     d = &a->docs[index];
     if (index == a->count) a->count++;
-    else ec_doc_free(&d->doc);
+    else {
+        ec_doc_free(&d->doc);
+        ec_lex_cache_free(&d->lex);
+    }
     memset(d, 0, sizeof *d);
     d->doc = *doc;
     ec_view_start(&d->view, &d->doc);
+    ec_app_set_file_type(a, d, ec_file_type_of_name(d->doc.name));
     ec_restore_place(a, d);
     a->last_active = a->active;
     a->active = index;
@@ -273,6 +281,7 @@ static bool ec_reload(ec_app *a, int index) {
     caret = d->view.caret;
     anchor = d->view.anchor;
     ec_doc_free(&d->doc);
+    ec_lex_cache_free(&d->lex);                      /* the text is new: nothing of it is known */
     d->doc = doc;
     d->view.doc = &d->doc;
     if (caret > doc.len) caret = doc.len;
@@ -293,6 +302,7 @@ static void ec_close_now(ec_app *a, int index) {
     if (!d) return;
     ec_remember_place(a, d);
     ec_doc_free(&d->doc);
+    ec_lex_cache_free(&d->lex);
     memmove(&a->docs[index], &a->docs[index + 1], (size_t)(a->count - index - 1) * sizeof(ec_document));
     a->count--;
     ec_relink(a);
@@ -374,13 +384,66 @@ static void ec_set_enc(ec_app *a, ec_document *d, ec_enc enc, const char *name) 
     ec_app_statusf(a, "The document will be saved as %s", name);
 }
 
+/* The line comment prefix of a document: the one its syntax names, else the
+ * one of its file type. For a file no syntax is picked for, a small table
+ * of extensions says (the languages that have no syntax file yet). */
+const char *ec_app_comment_prefix(const ec_document *d) {
+    static const struct { const char *ext; const char *prefix; } table[] = {
+        { "c", "//" }, { "h", "//" }, { "cpp", "//" }, { "hpp", "//" }, { "cxx", "//" }, { "cc", "//" },
+        { "hxx", "//" }, { "cs", "//" }, { "java", "//" }, { "js", "//" }, { "ts", "//" }, { "json", "//" },
+        { "go", "//" }, { "rs", "//" }, { "swift", "//" }, { "kt", "//" }, { "php", "//" }, { "scss", "//" },
+        { "py", "#" }, { "rb", "#" }, { "sh", "#" }, { "bash", "#" }, { "zsh", "#" }, { "pl", "#" },
+        { "pm", "#" }, { "yml", "#" }, { "yaml", "#" }, { "toml", "#" }, { "ini", ";" }, { "conf", "#" },
+        { "sql", "--" }, { "lua", "--" }, { "hs", "--" }, { "asm", ";" },
+        { "vb", "'" },
+    };
+    const char *name, *dot;
+    size_t n;
+    const ec_file_type *types = ec_file_types(&n);
+    if (!d) return NULL;
+    if (d->file_type >= 0 && (size_t)d->file_type < n) {
+        const ec_syntax *s = ec_file_type_syntax(d->file_type);
+        for (int k = 0; k < 2; k++) if (s && s->line_comment[k] && *s->line_comment[k]) return s->line_comment[k];
+        if (types[d->file_type].comment) return types[d->file_type].comment;
+        return NULL;
+    }
+    name = d->doc.name;
+    if (!d->doc.path) return "//";               /* an untitled document, whatever its title: the common case */
+    dot = NULL;
+    for (const char *s = name; *s; s++) if (*s == '.') dot = s + 1;
+    if (!dot || !*dot) return NULL;
+    for (size_t i = 0; i < sizeof table / sizeof table[0]; i++)
+        if (strcmp(dot, table[i].ext) == 0) return table[i].prefix;
+    return NULL;
+}
+
+void ec_app_set_file_type(ec_app *a, ec_document *d, int type) {
+    size_t n;
+    (void)a;
+    ec_file_types(&n);
+    if (type < -1 || type >= (int)n) return;
+    if (type == d->file_type) return;
+    d->file_type = type;
+    ec_lex_cache_free(&d->lex);                   /* coloured again from the other syntax */
+}
+
+bool ec_app_lexer(const ec_app *a, const ec_document *d, ec_lexer *lx) {
+    if (!a->show_syntax || !d || d->file_type < 0) return false;
+    lx->syn = ec_file_type_syntax(d->file_type);
+    lx->host = ec_file_type_host(d->file_type);
+    return lx->syn != NULL;
+}
+
 bool ec_app_run(ec_app *a, int cmd) {
     const ec_command *info = ec_command_info(cmd);
     ec_document *d = ec_current(a);
     ec_view *v = d ? &d->view : NULL;
+    ec_lexer lx;
+    bool has_lx = ec_app_lexer(a, d, &lx);       /* the syntax the document is coloured with, for the commands that read its code */
     bool done = true;
     if (cmd <= EC_CMD_NONE || cmd >= EC_CMD_COUNT) return false;
     if (!info->ready) { ec_app_statusf(a, "%s is not in this build yet", info->label ? info->label : "That"); return false; }
+    if (ec_find_command(a, cmd)) return true;       /* Find, Replace and the Find Next family are the panel's own */
     switch (cmd) {
     /* ---- File ---- */
     case EC_FILE_NEW_TEXT: ec_app_new(a); break;
@@ -390,6 +453,7 @@ bool ec_app_run(ec_app *a, int cmd) {
             static const char body[] = "<body>\n";
             size_t mark = (size_t)(strstr(ec_html_template, body) - ec_html_template) + sizeof body - 1;
             d = ec_current(a);
+            ec_app_set_file_type(a, d, ec_file_type_of_stx("html"));   /* it has no name yet: its type is the page's */
             if (ec_view_type(&d->view, ec_html_template, strlen(ec_html_template))) ec_view_select(&d->view, mark, mark);
         }
         break;
@@ -470,8 +534,37 @@ bool ec_app_run(ec_app *a, int cmd) {
     }
     case EC_EDIT_TRANSPOSE: done = v && ec_view_transpose(v); break;
     case EC_EDIT_DUPLICATE_LINE: done = v && ec_view_duplicate_line(v); break;
+    case EC_EDIT_DUPLICATE_CHAR: done = v && ec_view_duplicate_char(v); break;
+    case EC_EDIT_DUPLICATE_SELECTION: done = v && ec_view_duplicate_selection(v); break;
+    case EC_EDIT_PASTE_AS_COLUMN: done = v && ec_view_paste_column(v); break;
     case EC_EDIT_MOVE_UP: done = v && ec_view_move_lines(v, true); break;
     case EC_EDIT_MOVE_DOWN: done = v && ec_view_move_lines(v, false); break;
+    case EC_EDIT_SPLIT_LINES: done = v && ec_view_split_lines(v, a->format_col); break;
+    case EC_EDIT_REFORMAT: done = v && ec_view_reformat(v, a->format_col); break;
+    case EC_EDIT_LINE_COMMENT: case EC_EDIT_LINE_COMMENT_INDENT: case EC_EDIT_LINE_UNCOMMENT: {
+        const char *prefix = d ? ec_app_comment_prefix(d) : NULL;
+        if (!prefix) { ec_app_statusf(a, "The file type %s has no line comment.", d && d->doc.name ? d->doc.name : ""); done = false; break; }
+        if (cmd == EC_EDIT_LINE_COMMENT) done = v && ec_view_line_comment(v, prefix, false);
+        else if (cmd == EC_EDIT_LINE_COMMENT_INDENT) done = v && ec_view_line_comment(v, prefix, true);
+        else done = v && ec_view_line_uncomment(v, prefix);
+        break;
+    }
+    case EC_EDIT_ALIGN_LEFT: done = v && ec_view_align(v, EC_ALIGN_LEFT, a->format_col); break;
+    case EC_EDIT_ALIGN_CENTER: done = v && ec_view_align(v, EC_ALIGN_CENTER, a->format_col); break;
+    case EC_EDIT_ALIGN_RIGHT: done = v && ec_view_align(v, EC_ALIGN_RIGHT, a->format_col); break;
+    case EC_EDIT_ALIGN_EQUAL_SIGNS: done = v && ec_view_align(v, EC_ALIGN_EQUAL_SIGNS, 0); break;
+    case EC_EDIT_BASE64_ENCODE: done = v && ec_view_transform(v, EC_TEXT_BASE64_ENCODE); break;
+    case EC_EDIT_BASE64_DECODE: done = v && ec_view_transform(v, EC_TEXT_BASE64_DECODE); break;
+    case EC_EDIT_URL_ENCODE: done = v && ec_view_transform(v, EC_TEXT_URL_ENCODE); break;
+    case EC_EDIT_URL_DECODE: done = v && ec_view_transform(v, EC_TEXT_URL_DECODE); break;
+    case EC_EDIT_CHAR_CODE:
+        if (d) {
+            uint32_t cp = 0;
+            if (d->view.caret < d->doc.len && ec_doc_decode(&d->doc, d->view.caret, &cp) > 0)
+                ec_app_statusf(a, "U+%04lX  (dec %lu)", (unsigned long)cp, (unsigned long)cp);
+            else ec_status(a, "The caret is at the end of the text.");
+        }
+        break;
     case EC_EDIT_CHARACTER_COUNT:
         if (d) {
             /* characters, not bytes: the bytes after the first of a UTF-8 character are not counted */
@@ -485,6 +578,58 @@ bool ec_app_run(ec_app *a, int cmd) {
         }
         break;
 
+    /* ---- Search ---- */
+    case EC_SEARCH_MATCH_BRACE: case EC_SEARCH_SELECT_BRACE:
+        /* a lexer at hand: brackets in strings and comments do not count */
+        done = d && (cmd == EC_SEARCH_MATCH_BRACE ? ec_view_match_bracket(&d->view, has_lx ? &lx : NULL, &d->lex)
+                                                  : ec_view_select_bracket(&d->view, has_lx ? &lx : NULL, &d->lex));
+        if (!done) ec_app_statusf(a, "No bracket to match here.");
+        break;
+    case EC_SEARCH_MATCH_TAG: done = d && ec_view_match_tag(&d->view); if (!done) ec_app_statusf(a, "No tag to match here."); break;
+    case EC_SEARCH_SELECT_TAG: done = d && ec_view_select_tag(&d->view); if (!done) ec_app_statusf(a, "No tag to match here."); break;
+    case EC_SEARCH_MARKER_TOGGLE:
+        if (d) {
+            bool on = ec_doc_marker_toggle(&d->doc, ec_view_caret_line(v));
+            ec_app_statusf(a, "%s on line %lu.  %lu marker%s.", on ? "Marker set" : "Marker cleared",
+                           (unsigned long)(ec_view_caret_line(v) + 1), (unsigned long)ec_doc_marker_count(&d->doc),
+                           ec_doc_marker_count(&d->doc) == 1 ? "" : "s");
+        }
+        break;
+    case EC_SEARCH_MARKER_CLEAR_ALL:
+        if (d) { ec_doc_markers_clear(&d->doc); ec_status(a, "All markers cleared."); }
+        break;
+    case EC_SEARCH_MARKER_INVERT:
+        if (d) { ec_doc_markers_invert(&d->doc, ec_doc_line_count(&d->doc)); ec_app_statusf(a, "%lu marker%s.", (unsigned long)ec_doc_marker_count(&d->doc), ec_doc_marker_count(&d->doc) == 1 ? "" : "s"); }
+        break;
+    case EC_SEARCH_MARKER_NEXT:
+        if (d) {
+            size_t line;
+            if (ec_doc_marker_next(&d->doc, ec_view_caret_line(v), &line)) {
+                ec_view_select(&d->view, ec_doc_line_start(&d->doc, line), ec_doc_line_start(&d->doc, line));
+                ec_view_ensure_visible(&d->view);
+            } else ec_status(a, "There is no marker after the caret.");
+        }
+        break;
+    case EC_SEARCH_MARKER_PREV:
+        if (d) {
+            size_t line;
+            if (ec_doc_marker_prev(&d->doc, ec_view_caret_line(v), &line)) {
+                ec_view_select(&d->view, ec_doc_line_start(&d->doc, line), ec_doc_line_start(&d->doc, line));
+                ec_view_ensure_visible(&d->view);
+            } else ec_status(a, "There is no marker before the caret.");
+        }
+        break;
+    case EC_SEARCH_MARKER_LIST:
+        if (d) a->marker_list_open = true;
+        break;
+    case EC_EDIT_DELETE_MARKED_LINES: done = v && ec_view_delete_lines_where(v, true); break;
+    case EC_EDIT_DELETE_UNMARKED_LINES: done = v && ec_view_delete_lines_where(v, false); break;
+    case EC_EDIT_SET_MARKER_DUP_LINES:
+        if (v && ec_view_mark_duplicates(v))
+            ec_app_statusf(a, "%lu line%s appear more than once: marked.", (unsigned long)ec_doc_marker_count(&d->doc), ec_doc_marker_count(&d->doc) == 1 ? "" : "s");
+        else ec_status(a, "No duplicated lines.");
+        break;
+
     /* ---- View ---- */
     case EC_VIEW_TOOLBAR: a->show_toolbar = !a->show_toolbar; break;
     case EC_VIEW_STATUS_BAR: a->show_status_bar = !a->show_status_bar; break;
@@ -492,6 +637,8 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_VIEW_LINE_NUMBER: a->show_line_numbers = !a->show_line_numbers; break;
     case EC_VIEW_RULER: a->show_ruler = !a->show_ruler; break;
     case EC_VIEW_ZOOM_CTRL_WHEEL: a->zoom_ctrl_wheel = !a->zoom_ctrl_wheel; break;
+    case EC_VIEW_SYNTAX_HIGHLIGHTING: a->show_syntax = !a->show_syntax; ec_app_statusf(a, "Syntax highlighting %s.", a->show_syntax ? "on" : "off"); break;
+    case EC_VIEW_BRACE_HIGHLIGHTING: a->show_brace = !a->show_brace; ec_app_statusf(a, "Brace highlighting %s.", a->show_brace ? "on" : "off"); break;
     case EC_VIEW_FONT_LARGER: if (a->font_size < 72) a->font_size += 1; break;
     case EC_VIEW_FONT_SMALLER: if (a->font_size > 6) a->font_size -= 1; break;
 
@@ -513,6 +660,11 @@ bool ec_app_run(ec_app *a, int cmd) {
             if (d->doc.modified) { ec_status(a, "The document has changes. Save them, or use Undo after reloading."); done = false; }
             else done = ec_reload(a, a->active);
         } else done = false;
+        break;
+    case EC_DOC_TYPE_REFRESH:                       /* the syntax files are read again; every document is coloured afresh */
+        ec_file_types_reload();
+        for (int i = 0; i < a->count; i++) ec_lex_cache_free(&a->docs[i].lex);
+        ec_app_statusf(a, "The syntax files are read again.");
         break;
 
     /* ---- Window ---- */
@@ -582,12 +734,25 @@ static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
     }
     if (ev->kind != CUI_INPUT_KEY || key <= 0 || key >= CUI_KEY_COUNT) return false;
     if (!ev->down) { if (ec_consumed[key]) { ec_consumed[key] = false; return true; } return false; }
-    if (!ec_editor_takes_keys(a)) return false;        /* the keys belong to the menu, the dialog or the field */
     mods = ev->mods & (CUI_MOD_CTRL | CUI_MOD_SHIFT | CUI_MOD_ALT | CUI_MOD_SUPER);
     cmd = ec_command_lookup(mods, key);
+    /* while the Find panel is up, F3 and its friends answer even when one of
+     * its fields has the keyboard; the menu and the dialogs keep their keys */
+    {
+        bool find_cmd = a->find.open && !a->menu_open && !a->dialog_open &&
+                        (cmd == EC_SEARCH_FIND || cmd == EC_SEARCH_REPLACE ||
+                         cmd == EC_SEARCH_FIND_NEXT || cmd == EC_SEARCH_FIND_PREVIOUS);
+        if (!ec_editor_takes_keys(a) && !find_cmd) return false;
+    }
     if (cmd != EC_CMD_NONE) {
         if (ec_queue_add(EV_COMMAND, (uint8_t)key, mods, cmd, NULL)) { ec_consumed[key] = true; return true; }
         return false;
+    }
+    /* Escape shuts the Find panel, when nothing else has the keyboard (with
+     * a field focused, the first Escape only leaves the field) */
+    if (key == CUI_KEY_ESCAPE && a->find.open && ec_queue_add(EV_KEY, (uint8_t)key, mods, 0, NULL)) {
+        ec_consumed[key] = true;
+        return true;
     }
     if (ec_current(a) && ec_editor_handles(mods, key) && ec_queue_add(EV_KEY, (uint8_t)key, mods, 0, NULL)) {
         ec_consumed[key] = true;
@@ -603,7 +768,10 @@ static void ec_run_queue(ec_app *a) {
         ec_event *e = &ec_queue[i];
         ec_document *d = ec_current(a);
         if (e->kind == EV_COMMAND) ec_app_run(a, e->cmd);
-        else if (d && e->kind == EV_KEY) ec_editor_key(&d->view, e->mods, e->key);
+        else if (d && e->kind == EV_KEY) {
+            if (e->key == CUI_KEY_ESCAPE && a->find.open) a->find.open = false;   /* the Find panel's own Escape */
+            else ec_editor_key(&d->view, e->mods, e->key);
+        }
         else if (d && e->kind == EV_TEXT && e->text) ec_view_type(&d->view, e->text, strlen(e->text));
         free(e->text);
         e->text = NULL;
@@ -672,18 +840,23 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     if (d && a->editor_id && !a->dialog_open && !a->menu_open && !a->editor_focused && !a->field_focused)
         cui_request_component_focus(ui, a->editor_id);
 
-    /* 3. the interface */
+    /* 3. the interface. The frame is one stack: the ordinary column, and the
+     * Find panel lying over its top right corner when it is open. */
     a->menu_open = false;
     a->dialog_open = false;
-    cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
-        ec_menu_bar(ui, a);
-        if (a->show_toolbar) ec_toolbar(ui, a);
-        if (d) ec_editor(ui, a); else ec_no_document(ui, a);
-        if (a->show_tabs) ec_doc_tabs(ui, a);
-        if (a->show_status_bar) ec_status_bar(ui, a);
+    cui_box(ui, .dir = CUI_STACK, .align = CUI_ALIGN_END, .justify = CUI_JUSTIFY_START, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
+        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL) {
+            ec_menu_bar(ui, a);
+            if (a->show_toolbar) ec_toolbar(ui, a);
+            if (d) ec_editor(ui, a); else ec_no_document(ui, a);
+            if (a->show_tabs) ec_doc_tabs(ui, a);
+            if (a->show_status_bar) ec_status_bar(ui, a);
+        }
+        ec_find_panel(ui, a);
     }
     ec_ask_dialog(ui, a);
     if (a->about_open) ec_about_dialog(ui, a);
+    ec_find_marker_list(ui, a);
 
     d = ec_current(a);
     a->editor_focused = d && a->editor_id && cui_component_has_input(ui, a->editor_id);
@@ -701,13 +874,20 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     memset(a, 0, sizeof *a);
     a->active = a->last_active = a->ask_doc = a->ask_target = a->keep = a->discard = -1;
     a->show_toolbar = a->show_status_bar = a->show_tabs = a->show_line_numbers = a->zoom_ctrl_wheel = true;
+    a->show_syntax = a->show_brace = true;
     a->font_size = 13;
+    a->format_col = 80;
+    a->find.wrap = true;                            /* EditPlus asks; going round the document is the friendlier default */
     if (config_dir) a->config_dir = ec_strdup(config_dir);
+    ec_find_init();                                 /* the regular expression engine of the interface library */
     ec_commands_init();
 }
 
 void ec_app_free(ec_app *a) {
-    for (int i = 0; i < a->count; i++) ec_doc_free(&a->docs[i].doc);
+    for (int i = 0; i < a->count; i++) {
+        ec_doc_free(&a->docs[i].doc);
+        ec_lex_cache_free(&a->docs[i].lex);
+    }
     free(a->docs);
     for (int i = 0; i < a->recent_count; i++) free(a->recent[i]);
     free(a->config_dir);

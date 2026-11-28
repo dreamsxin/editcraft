@@ -139,6 +139,18 @@ char **ec_host_args(int argc, char **argv) {
     return out;
 }
 
+char *ec_host_exe_dir(void) {
+    wchar_t wide[1024];
+    char *u, *slash;
+    DWORD n = GetModuleFileNameW(NULL, wide, 1024);
+    if (n == 0 || n >= 1024) return strdup(".");
+    u = ec_utf8(wide);
+    if (!u) return NULL;
+    slash = strrchr(u, '\\');
+    if (slash) *slash = '\0';
+    return u;
+}
+
 void ec_host_font(cui_ctx *ui) {
     static const char *const fonts[] = {
         "C:\\Windows\\Fonts\\msyh.ttc",       /* Microsoft YaHei */

@@ -13,8 +13,10 @@
 #define EC_APP_H
 
 #include "app/commands.h"
+#include "app/filetype.h"
 #include "core/ec_doc.h"
 #include "core/ec_view.h"
+#include "core/ec_search.h"
 
 #include <cui/cui.h>
 #include <cui/cui_app.h>        /* cui_window_placement: where the window was */
@@ -33,11 +35,29 @@ extern "C" {
 typedef struct ec_document {
     ec_doc doc;
     ec_view view;
+    int file_type;              /* one of ec_file_types(): the syntax that colours it */
+    ec_lex_cache lex;           /* what the lexer remembers of each line; follows the document when the tab moves */
 } ec_document;
 
 /* A question the interface is asking: may the changes of a document be
  * thrown away? The scope says what is being closed. */
 typedef enum ec_ask { EC_ASK_NONE = 0, EC_ASK_CLOSE, EC_ASK_CLOSE_ALL, EC_ASK_CLOSE_OTHERS, EC_ASK_EXIT } ec_ask;
+
+/* What Find looks for, and the panel it is asked in (find.c). */
+typedef struct ec_find {
+    bool open;                  /* the panel shows, over the top right corner of the editor */
+    bool replace;               /* with the row that replaces */
+    bool focus;                 /* its field takes the keyboard on the frame to come */
+    char what[512], with[512];  /* Find what, Replace with */
+    bool case_sensitive, whole_word, regex, wrap;
+    bool dirty;                 /* the field or an option changed since the matcher was made */
+    ec_matcher matcher;         /* what was last asked for */
+    size_t count;               /* its matches in the document they were counted in; (size_t)-1 until counted */
+    const ec_doc *count_doc;
+    uint64_t count_seq;
+    char note[120];             /* what the last search has to say */
+    size_t marker_sel;          /* the row chosen in the Marker List */
+} ec_find;
 
 typedef struct ec_app {
     ec_document *docs;
@@ -48,7 +68,9 @@ typedef struct ec_app {
 
     /* what is shown, and how */
     bool show_toolbar, show_status_bar, show_tabs, show_line_numbers, show_ruler, zoom_ctrl_wheel;
+    bool show_syntax, show_brace;   /* syntax colours; the bracket that goes with the one at the caret */
     float font_size;           /* of the editor, in points */
+    int format_col;            /* the Format column: split, reformat and align to it (EditPlus: 80) */
 
     /* the state of the interface as of the frame being built (or the last one) */
     bool menu_open;            /* a menu is showing: the keys are its own */
@@ -56,6 +78,8 @@ typedef struct ec_app {
     bool field_focused;        /* a text field of the interface has it */
     bool dialog_open;
     bool about_open;
+    bool marker_list_open;      /* the Marker List dialog */
+    ec_find find;
     cui_id editor_id;
     char status[200];          /* the message at the left of the status bar */
     bool status_sticky;        /* a message stays until the next one */
@@ -98,6 +122,16 @@ void ec_app_set_recent(ec_app *a, const char *path);
 
 /* Runs a command on the active document. false when it cannot (yet) run. */
 bool ec_app_run(ec_app *a, int cmd);
+/* Gives a document its file type: the one its name calls for when `type` is
+ * below 0. What it remembered of its lines is dropped: they are coloured
+ * again from the new syntax. */
+void ec_app_set_file_type(ec_app *a, ec_document *d, int type);
+/* The lexer that colours a document: false when it has no syntax, or when
+ * syntax highlighting is off. What comes back is good until the next frame. */
+bool ec_app_lexer(const ec_app *a, const ec_document *d, ec_lexer *lx);
+/* What Format > Line Comment inserts for the document: the line comment of
+ * its syntax, else the one of its file type; NULL when there is none. */
+const char *ec_app_comment_prefix(const ec_document *d);
 void ec_app_statusf(ec_app *a, const char *format, ...);
 void ec_app_quit(ec_app *a);                      /* closes the window, through the host */
 
@@ -110,6 +144,22 @@ void ec_editor(cui_ctx *ui, ec_app *a);
 /* A key pressed while the editor has the keyboard: true when the editor takes it. */
 bool ec_editor_handles(int mods, int key);
 bool ec_editor_key(ec_view *v, int mods, int key);
+
+/* Find and Replace (find.c). */
+void ec_find_init(void);                           /* once at start-up: tells the core its regular expression engine */
+void ec_find_panel(cui_ctx *ui, ec_app *a);        /* over the editor, when open */
+void ec_find_marker_list(cui_ctx *ui, ec_app *a);  /* the Marker List dialog, when open */
+/* The Search menu's commands that look for something (Find, Replace, Find
+ * Next/Previous, Find Next/Previous Word): true when `cmd` was one of them. */
+bool ec_find_command(ec_app *a, int cmd);
+/* What the panel's Replace and Replace All buttons do; the self-test calls
+ * them the way the buttons would. */
+void ec_find_replace_current(ec_app *a);
+void ec_find_replace_every(ec_app *a);
+/* The matcher for the document as the panel stands: false when the panel is
+ * shut or there is nothing to look for. What comes back is good until the
+ * next command. */
+bool ec_find_matcher(ec_app *a, const ec_document *d, ec_matcher *m);
 
 /* The session: the open files, where the caret was, the window, the recent
  * files (ec_session.c). */

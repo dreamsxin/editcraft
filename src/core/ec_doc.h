@@ -47,6 +47,10 @@ typedef struct ec_doc {
     ec_undo *undo;        /* created by the first edit */
     ec_sel sel, step_sel; /* the selection as last reported, and the one the current step began with */
     bool sel_valid;       /* a selection has been reported */
+    size_t *markers;      /* marked lines as byte offsets (the start of the line when marked), ascending; they follow their lines through edits and undo */
+    size_t nmarkers, marker_cap;
+    uint64_t edit_seq;    /* counts changes to the text: edits, undo, redo, clear */
+    size_t edit_line;     /* the line the last change began in: the lines before it are as they were */
 } ec_doc;
 
 /* Lifetime */
@@ -62,6 +66,10 @@ bool ec_doc_insert(ec_doc *d, size_t pos, const char *text, size_t len);
 bool ec_doc_delete(ec_doc *d, size_t pos, size_t len);
 bool ec_doc_replace(ec_doc *d, size_t pos, size_t old_len, const char *text, size_t len);
 void ec_doc_break_undo(ec_doc *d);            /* the next edit starts a new undo step */
+/* Several edits as one step: what is edited between the two calls is undone
+ * together, and redone together. Calls may not nest. */
+void ec_doc_begin_step(ec_doc *d);
+void ec_doc_end_step(ec_doc *d);
 bool ec_doc_can_undo(const ec_doc *d);
 bool ec_doc_can_redo(const ec_doc *d);
 /* Each undo step remembers the selection it began with and ended with, as
@@ -69,13 +77,26 @@ bool ec_doc_can_redo(const ec_doc *d);
  * the second. Without a reported selection the caret goes after the restored
  * text. `sel` may be NULL. */
 void ec_doc_set_selection(ec_doc *d, size_t anchor, size_t caret);
+
+/* ---- markers (bookmarks on lines) ----
+ * A marker sits on a line and follows it through edits and undo. */
+bool ec_doc_marker_toggle(ec_doc *d, size_t line);   /* true when it is set afterwards */
+void ec_doc_marker_set(ec_doc *d, size_t line, bool on);
+void ec_doc_markers_clear(ec_doc *d);
+void ec_doc_markers_invert(ec_doc *d, size_t line_count);
+bool ec_doc_marker_has(const ec_doc *d, size_t line);
+bool ec_doc_marker_next(const ec_doc *d, size_t from, size_t *line);   /* the first after `from`; false when none */
+bool ec_doc_marker_prev(const ec_doc *d, size_t from, size_t *line);   /* the last before `from` */
+size_t ec_doc_marker_count(const ec_doc *d);
+/* the marked lines, ascending, into `out` (at most cap; returns how many) */
+size_t ec_doc_markers_get(const ec_doc *d, size_t *out, size_t cap);
 bool ec_doc_undo(ec_doc *d, ec_sel *sel);
 bool ec_doc_redo(ec_doc *d, ec_sel *sel);
 
 /* Reading. The text is not contiguous across the gap: use these, never buf. */
 char ec_doc_char(const ec_doc *d, size_t pos);
 bool ec_doc_view(const ec_doc *d, size_t a, size_t b, const char **out);   /* true when [a,b) is contiguous */
-size_t ec_doc_copy(const ec_doc *d, size_t a, size_t b, char *dst, size_t cap);   /* bytes copied, NUL appended */
+size_t ec_doc_copy(const ec_doc *d, size_t a, size_t b, char *dst, size_t cap);   /* returns the length of [a,b); writes at most cap-1 bytes and a NUL */
 char *ec_doc_slice(const ec_doc *d, size_t a, size_t b);                     /* malloc'd, NUL terminated, or NULL */
 
 /* UTF-8 movement within the document. */

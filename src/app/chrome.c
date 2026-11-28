@@ -31,7 +31,27 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_EDIT_UNDO: return doc && !ro && ec_doc_can_undo(&d->doc);
     case EC_EDIT_REDO: return doc && !ro && ec_doc_can_redo(&d->doc);
     case EC_EDIT_CUT: case EC_EDIT_COPY: return sel;
-    case EC_FILE_SAVE: case EC_FILE_SAVE_AS: case EC_FILE_CLOSE: case EC_DOC_READ_ONLY:
+    case EC_EDIT_SPLIT_LINES: case EC_EDIT_REFORMAT: case EC_EDIT_ALIGN_LEFT: case EC_EDIT_ALIGN_CENTER:
+    case EC_EDIT_ALIGN_RIGHT: case EC_EDIT_ALIGN_EQUAL_SIGNS:
+        return doc && !ro;
+    case EC_EDIT_BASE64_ENCODE: case EC_EDIT_BASE64_DECODE: case EC_EDIT_URL_ENCODE: case EC_EDIT_URL_DECODE:
+        return doc && sel && !ro;
+    case EC_EDIT_LINE_COMMENT: case EC_EDIT_LINE_COMMENT_INDENT: case EC_EDIT_LINE_UNCOMMENT:
+        return doc && !ro && ec_app_comment_prefix(d) != NULL;
+    case EC_EDIT_DUPLICATE_CHAR: return doc && !ro && ec_view_caret_line(&d->view) > 0;
+    case EC_EDIT_DUPLICATE_SELECTION: return doc && !ro && sel;
+    case EC_EDIT_PASTE_AS_COLUMN: return doc && !ro;
+    case EC_EDIT_CHAR_CODE: return doc && d->view.caret < d->doc.len;
+    case EC_SEARCH_MARKER_TOGGLE: case EC_SEARCH_MARKER_CLEAR_ALL: case EC_SEARCH_MARKER_INVERT:
+    case EC_SEARCH_MARKER_NEXT: case EC_SEARCH_MARKER_PREV: case EC_SEARCH_MARKER_LIST:
+    case EC_EDIT_SET_MARKER_DUP_LINES:
+        return doc;
+    case EC_EDIT_DELETE_MARKED_LINES: return doc && !ro && ec_doc_marker_count(&d->doc) > 0;
+    case EC_EDIT_DELETE_UNMARKED_LINES: return doc && !ro && ec_doc_marker_count(&d->doc) < ec_doc_line_count(&d->doc);
+    case EC_FILE_SAVE: case EC_FILE_SAVE_AS: case EC_FILE_CLOSE: case EC_DOC_READ_ONLY: case EC_DOC_TYPE_CHANGE:
+    case EC_SEARCH_MATCH_BRACE: case EC_SEARCH_SELECT_BRACE: case EC_SEARCH_MATCH_TAG: case EC_SEARCH_SELECT_TAG:
+    case EC_SEARCH_FIND: case EC_SEARCH_REPLACE: case EC_SEARCH_FIND_NEXT: case EC_SEARCH_FIND_PREVIOUS:
+    case EC_SEARCH_FIND_NEXT_WORD: case EC_SEARCH_FIND_PREVIOUS_WORD:
         return doc;
     case EC_DOC_RELOAD: return doc && d->doc.path && !d->doc.modified;
     case EC_FILE_SAVE_ALL: case EC_FILE_CLOSE_ALL: case EC_FILE_CLOSE_OTHERS: case EC_FILE_SAVE_EXIT:
@@ -57,6 +77,8 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_VIEW_LINE_NUMBER: return a->show_line_numbers;
     case EC_VIEW_RULER: return a->show_ruler;
     case EC_VIEW_ZOOM_CTRL_WHEEL: return a->zoom_ctrl_wheel;
+    case EC_VIEW_SYNTAX_HIGHLIGHTING: return a->show_syntax;
+    case EC_VIEW_BRACE_HIGHLIGHTING: return a->show_brace;
     default: break;
     }
     if (!d) return false;
@@ -99,6 +121,21 @@ static void ec_dynamic_menu(cui_ctx *ui, ec_app *a, int cmd, const char *label) 
     case EC_FILE_NEW_TEMPLATE:                      /* templates come with milestone 2 */
         cui_submenu(ui, label, .disabled = true) {}
         break;
+    case EC_DOC_TYPE_CHANGE: {                      /* the file types; the document's is marked */
+        size_t n;
+        const ec_file_type *types = ec_file_types(&n);
+        ec_document *d = ec_shown(a);
+        cui_submenu(ui, label, .disabled = d == NULL) {
+            for (size_t i = 0; i < n; i++) {
+                bool current = d && (d->file_type == (int)i || (d->file_type < 0 && i == 0));
+                if (cui_menu_item(ui, types[i].name, .checked = current)) {
+                    ec_app_set_file_type(a, d, (int)i);
+                    ec_app_statusf(a, "File type: %s", types[i].name);
+                }
+            }
+        }
+        break;
+    }
     case EC_WINDOW_1:
         cui_submenu(ui, label) {
             for (int i = 0; i < a->count && i < 9; i++) {
@@ -218,6 +255,12 @@ void ec_status_bar(cui_ctx *ui, ec_app *a) {
             else if (bytes < 1024 * 1024) snprintf(buf, sizeof buf, "%lu KB", (unsigned long)(bytes / 1024));
             else snprintf(buf, sizeof buf, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
             cui_status_bar_item(ui, buf, .tooltip = "The size of the text");
+            {                                   /* the file type: the syntax the document is coloured with */
+                size_t n;
+                const ec_file_type *types = ec_file_types(&n);
+                cui_status_bar_item(ui, d->file_type >= 0 && d->file_type < (int)n ? types[d->file_type].name : "Text",
+                                    .tooltip = "The file type (Document > File Type > Change File Type)");
+            }
         }
     }
 }

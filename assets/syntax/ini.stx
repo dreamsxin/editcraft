@@ -1,0 +1,7 @@
+#TITLE=INI
+; EditCraft syntax file. Windows initialization files: a semicolon starts a
+; comment, double quotes may hold a value.
+#DELIMITER==,()
+#QUOTATION2="
+#LINECOMMENT=;
+#CASE=y

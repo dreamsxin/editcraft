@@ -555,6 +555,207 @@ static void test_line_commands(void) {
     CHECK(ec_view_pos_at(&g_v, 0, 2) == 1 && ec_view_pos_at(&g_v, 0, 3) == 4);
 }
 
+static void test_more_line_commands(void) {
+    /* split at the last blank before the column; a hard break without one */
+    open_doc("aaa bbb ccc");
+    CHECK(ec_view_split_lines(&g_v, 8) && is_text("aaa bbb\nccc") && g_v.caret == 0);
+    CHECK(ec_view_undo(&g_v) && is_text("aaa bbb ccc"));
+    open_doc("abcdefghijkl");
+    CHECK(ec_view_split_lines(&g_v, 5) && is_text("abcde\nfghij\nkl"));
+    CHECK(!ec_view_split_lines(&g_v, 5));            /* already split: no step */
+    open_doc("short");
+    CHECK(!ec_view_split_lines(&g_v, 80));
+
+    /* reformat: the lines of the selection join into paragraphs, blanks separate them */
+    open_doc("aaa\nbb cc\n\nddd ee");
+    CHECK(ec_view_reformat(&g_v, 6) && is_text("aaa bb\ncc\n\nddd ee"));
+    CHECK(ec_view_undo(&g_v) && is_text("aaa\nbb cc\n\nddd ee"));
+
+    /* line comments, at the start and at the indent; blanks stay.
+     * Comment and Uncomment work on the selection, or the caret's line. */
+    open_doc("int x;\n\ny();");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_line_comment(&g_v, "//", false) && is_text("//int x;\n\n//y();"));
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_line_uncomment(&g_v, "//") && is_text("int x;\n\ny();"));
+    CHECK(!ec_view_line_uncomment(&g_v, "//"));      /* nothing to remove */
+    open_doc("  x;\ny();");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_line_comment(&g_v, "#", true) && is_text("  #x;\n#y();"));
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_line_uncomment(&g_v, "#") && is_text("  x;\ny();"));
+    open_doc("just one line");
+    CHECK(ec_view_line_comment(&g_v, "//", false) && is_text("//just one line"));   /* the caret's line alone */
+
+    /* align: the selection, or the caret's line */
+    open_doc("ab\nabc\n");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_align(&g_v, EC_ALIGN_RIGHT, 8) && is_text("      ab\n     abc\n"));
+    open_doc("ab\nabc\n");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_align(&g_v, EC_ALIGN_CENTER, 8) && is_text("   ab\n  abc\n"));
+    open_doc("ab\nabc\n");
+    CHECK(!ec_view_align(&g_v, EC_ALIGN_LEFT, 8));   /* nothing to strip: no step */
+    open_doc("  x\ny\n");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_align(&g_v, EC_ALIGN_LEFT, 8) && is_text("x\ny\n"));
+    open_doc("x = 1\nlonger = 2\nz = 3");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_align(&g_v, EC_ALIGN_EQUAL_SIGNS, 0) && is_text("x      = 1\nlonger = 2\nz      = 3"));   /* every '=' at column 7 */
+    open_doc("no marks\nneither\n");
+    CHECK(!ec_view_align(&g_v, EC_ALIGN_EQUAL_SIGNS, 0));   /* no '=' in the caret's line */
+
+    /* duplicates */
+    open_doc("abc\n");
+    at(4);
+    CHECK(ec_view_duplicate_char(&g_v) && is_text("abc\na") && g_v.caret == 5);
+    open_doc("ab\nxyz");
+    at(6);                                            /* the caret is at the end of "xyz": the line above ends at column 2 */
+    CHECK(!ec_view_duplicate_char(&g_v));
+    open_doc("ab");
+    at(1);
+    CHECK(!ec_view_duplicate_char(&g_v));            /* the first line has no line above it */
+    open_doc("hello world");
+    ec_view_select(&g_v, 6, 11);
+    CHECK(ec_view_duplicate_selection(&g_v) && is_text("hello worldworld") && sel_is(11, 16));
+    open_doc("hello world");
+    at(0);
+    CHECK(!ec_view_duplicate_selection(&g_v));       /* nothing selected */
+
+    /* paste as column */
+    open_doc("abc\nlonger line\nx");
+    at(2);
+    strcpy(g_clip, "A1\nB2\nC3");
+    CHECK(ec_view_paste_column(&g_v) && is_text("abA1c\nloB2nger line\nx C3"));   /* "x" is shorter than the column: blanks up to it */
+    open_doc("a\nb");
+    at(1);
+    strcpy(g_clip, "X\nY\nZ");
+    CHECK(ec_view_paste_column(&g_v) && is_text("aX\nbY\n Z"));   /* new lines under the text, blanks up to the column */
+
+    /* marked lines */
+    open_doc("a\nb\nc\nd");
+    at(2);                                           /* line 1 */
+    CHECK(ec_doc_marker_toggle(&g_doc, ec_view_caret_line(&g_v)) && ec_doc_marker_count(&g_doc) == 1);
+    at(6);                                           /* line 3 */
+    CHECK(ec_doc_marker_toggle(&g_doc, ec_view_caret_line(&g_v)) && ec_doc_marker_count(&g_doc) == 2);
+    CHECK(ec_view_delete_lines_where(&g_v, true) && is_text("a\nc") && ec_doc_marker_count(&g_doc) == 0);
+    at(0);
+    CHECK(!ec_view_delete_lines_where(&g_v, true));  /* no markers: nothing to delete */
+    open_doc("x\ny\nx\nz\ny");
+    CHECK(ec_view_mark_duplicates(&g_v) && ec_doc_marker_count(&g_doc) == 4);
+    CHECK(ec_doc_marker_has(&g_doc, 0) && ec_doc_marker_has(&g_doc, 1) && ec_doc_marker_has(&g_doc, 2) && ec_doc_marker_has(&g_doc, 4));
+    CHECK(ec_view_delete_lines_where(&g_v, true) && is_text("z"));
+}
+
+static void test_transforms(void) {
+    open_doc("hello");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_transform(&g_v, EC_TEXT_BASE64_ENCODE) && is_text("aGVsbG8=") && g_v.caret == 0);
+    CHECK(ec_view_transform(&g_v, EC_TEXT_BASE64_DECODE) && is_text("hello"));
+    open_doc("hi!");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_transform(&g_v, EC_TEXT_BASE64_ENCODE) && is_text("aGkh"));
+    open_doc("a");                                   /* one character is not a Base64 group */
+    ec_view_select_all(&g_v);
+    CHECK(!ec_view_transform(&g_v, EC_TEXT_BASE64_DECODE) && is_text("a"));
+    open_doc("aGVs\nbG8=");                          /* blanks between the groups are skipped */
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_transform(&g_v, EC_TEXT_BASE64_DECODE) && is_text("hello"));
+    open_doc("a b/c~");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_transform(&g_v, EC_TEXT_URL_ENCODE) && is_text("a%20b%2Fc~"));
+    CHECK(ec_view_transform(&g_v, EC_TEXT_URL_DECODE) && is_text("a b/c~"));
+    open_doc("%41B%7C");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_transform(&g_v, EC_TEXT_URL_DECODE) && is_text("AB|"));
+    open_doc("100%");
+    ec_view_select_all(&g_v);
+    CHECK(!ec_view_transform(&g_v, EC_TEXT_URL_DECODE) && is_text("100%"));
+    open_doc("");
+    at(0);
+    CHECK(!ec_view_transform(&g_v, EC_TEXT_URL_ENCODE));
+}
+
+/* ---------------------------------------------------------- matching ---- */
+
+/* where `sub` is in `text` */
+static size_t where(const char *text, const char *sub) {
+    const char *p = strstr(text, sub);
+    return p ? (size_t)(p - text) : (size_t)-1;
+}
+
+static void test_matching(void) {
+    static const char stx[] = "#TITLE=T\n#QUOTATION1='\n#QUOTATION2=\"\n#LINECOMMENT=//\n#COMMENTON=/*\n#COMMENTOFF=*/\n#CASE=y\n#KEYWORD=K\nif\n";
+    static const char code[] = "if (a[0] == \"(\") { f(\"x\"); }";
+    static const char html[] = "<div id=x><p>hello</p><br/><div>n</div></div>";
+    ec_syntax syn;
+    ec_lexer lx, none = { NULL, NULL };
+    ec_lex_cache cache;
+    size_t from, to, oa, ob, ca, cb, last = strlen(code) - 1;
+    char err[128] = "";
+    ec_syntax_init(&syn);
+    CHECK(ec_syntax_parse(&syn, stx, strlen(stx), err, sizeof err));
+    memset(&cache, 0, sizeof cache);
+    lx.syn = &syn;
+    lx.host = NULL;
+
+    /* brackets: the one at the caret, or the one just before it */
+    open_doc(code);
+    at(where(code, "(a"));
+    CHECK(!ec_view_find_bracket(&g_v, NULL, NULL, &from, &to, 0));                 /* without a lexer the ( in the string is counted: the one at the caret never closes */
+    CHECK(ec_view_find_bracket(&g_v, &lx, &cache, &from, &to, 0) && from == where(code, "(a") && to == where(code, "\") {") + 1);
+    at(strlen(code));                                                              /* after the last bracket, the } */
+    CHECK(ec_view_find_bracket(&g_v, &lx, &cache, &from, &to, 0) && from == last && to == where(code, ") {") + 2);
+    CHECK(ec_view_find_bracket(&g_v, NULL, NULL, &from, &to, 0) && from == last && to == where(code, ") {") + 2);
+    at(where(code, "0]"));                                                     /* on the 0: the [ before the caret */
+    CHECK(ec_view_find_bracket(&g_v, &lx, &cache, &from, &to, 0) && from == where(code, "[0") && to == where(code, "0]") + 1);
+    at(where(code, ") {") + 2);
+    CHECK(ec_view_find_bracket(&g_v, &lx, &cache, &from, &to, 0) && from == where(code, ") {") + 2 && to == where(code, "; }") + 2);
+    CHECK(ec_view_select_bracket(&g_v, &lx, &cache) && sel_is(where(code, ") {") + 2, where(code, "; }") + 3));
+    CHECK(ec_view_match_bracket(&g_v, &lx, &cache) && g_v.caret == where(code, ") {") + 2);   /* onto the opening bracket */
+    CHECK(ec_view_match_bracket(&g_v, &lx, &cache) && g_v.caret == where(code, "; }") + 3);   /* and past the closing one again */
+    /* a bracket in a comment, or one that has no partner */
+    open_doc("f(); // (x)");
+    at(strlen("f(); // (x)"));
+    CHECK(!ec_view_find_bracket(&g_v, &lx, &cache, &from, &to, 0));
+    at(where("f(); // (x)", "(x"));
+    CHECK(!ec_view_find_bracket(&g_v, &lx, &cache, &from, &to, 0));
+    open_doc("if (x");
+    at(3);
+    CHECK(!ec_view_find_bracket(&g_v, &lx, &cache, &from, &to, 0));
+    /* over line breaks, and past a comment that runs over them */
+    open_doc("a( /* ( */\n  b\n)");
+    at(1);
+    CHECK(ec_view_find_bracket(&g_v, &lx, &cache, &from, &to, 0) && to == where("a( /* ( */\n  b\n)", "\n)") + 1);
+    open_doc("a( /* (\n */ b\n)");
+    at(1);
+    CHECK(ec_view_find_bracket(&g_v, &lx, &cache, &from, &to, 0) && to == where("a( /* (\n */ b\n)", "\n)") + 1);
+    /* the search gives up at the limit */
+    open_doc("(                              )");
+    at(0);
+    CHECK(!ec_view_find_bracket(&g_v, NULL, NULL, &from, &to, 8) && ec_view_find_bracket(&g_v, NULL, NULL, &from, &to, 0));
+
+    /* tags: by name, nested ones counted */
+    open_doc(html);
+    at(where(html, "hel"));                                                    /* in the text of <p> */
+    CHECK(ec_view_find_tag(&g_v, &oa, &ob, &ca, &cb) && oa == where(html, "<p>") && ob == oa + 2 && ca == where(html, "</p>") && cb == ca + 3);
+    at(where(html, "id="));                                                    /* in the opening tag */
+    CHECK(ec_view_find_tag(&g_v, &oa, &ob, &ca, &cb) && oa == 0 && ob == where(html, ">") && ca == where(html, "</div></div>") + 6 && cb == ca + 5);
+    at(where(html, "</p>") + 2);                                               /* in the closing tag */
+    CHECK(ec_view_find_tag(&g_v, &oa, &ob, &ca, &cb) && oa == where(html, "<p>") && ca == where(html, "</p>"));
+    at(where(html, ">n<") + 1);                                                /* in the inner div */
+    CHECK(ec_view_find_tag(&g_v, &oa, &ob, &ca, &cb) && oa == where(html, "<div>n") && ca == where(html, "</div></div>"));
+    at(where(html, "<br") + 2);
+    CHECK(!ec_view_find_tag(&g_v, &oa, &ob, &ca, &cb));                        /* <br/> has no partner */
+    at(where(html, "hel"));
+    CHECK(ec_view_match_tag(&g_v) && g_v.caret == where(html, "<br/>"));        /* past the closing tag */
+    CHECK(ec_view_match_tag(&g_v) && g_v.caret == where(html, "<p>"));          /* and back to the opening one */
+    CHECK(ec_view_select_tag(&g_v) && sel_is(where(html, "<p>"), where(html, "<br/>")));
+    (void)none;
+    ec_lex_cache_free(&cache);
+    ec_syntax_free(&syn);
+}
+
 int main(void) {
     ec_test_start();
     test_columns();
@@ -564,6 +765,9 @@ int main(void) {
     test_undo();
     test_scrolling();
     test_line_commands();
+    test_more_line_commands();
+    test_transforms();
+    test_matching();
     ec_doc_free(&g_doc);
     return TEST_RESULT("ec_view");
 }

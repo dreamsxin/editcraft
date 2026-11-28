@@ -7,6 +7,7 @@
 #define EC_VIEW_H
 
 #include "core/ec_doc.h"
+#include "core/ec_syntax.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -121,6 +122,59 @@ bool ec_view_map_lines(ec_view *v, ec_view_line_op op);
 bool ec_view_indent(ec_view *v, int levels);      /* the selected lines, or the caret's; below 0 takes a level away */
 bool ec_view_join_lines(ec_view *v);              /* the selected lines become one; the caret's line and the next without a selection */
 bool ec_view_set_eol(ec_view *v, ec_eol eol);     /* every line break becomes this kind; new lines take it too */
+
+/* Split Lines (Ctrl+Shift+K): every selected line is cut into chunks of at
+ * most `col` columns, at the last blank before the limit when there is one.
+ * Reformat (Ctrl+Shift+R): the selected lines are joined into paragraphs
+ * (a blank line starts a new one) and split the same way. */
+bool ec_view_split_lines(ec_view *v, int col);
+bool ec_view_reformat(ec_view *v, int col);
+
+/* Line Comment / Line Comment Indent / Line Uncomment. The comment prefix
+ * comes from the file type. Blank lines stay as they are. */
+bool ec_view_line_comment(ec_view *v, const char *prefix, bool at_indent);
+bool ec_view_line_uncomment(ec_view *v, const char *prefix);
+
+enum { EC_ALIGN_LEFT = 0, EC_ALIGN_CENTER, EC_ALIGN_RIGHT, EC_ALIGN_EQUAL_SIGNS };
+/* Align Left strips the leading blanks; Center and Right pad the content to
+ * `col` columns; Align Equal Signs lines the first '=' of every line up. */
+bool ec_view_align(ec_view *v, int mode, int col);
+
+bool ec_view_duplicate_selection(ec_view *v);     /* a copy of the selection right after it, selected */
+bool ec_view_duplicate_char(ec_view *v);          /* the character the previous line has at the same position, inserted at the caret */
+bool ec_view_paste_column(ec_view *v);            /* the clipboard's lines side by side, from the caret's column on */
+
+/* Delete Marked Lines / Delete Unmarked Lines: the whole document. */
+bool ec_view_delete_lines_where(ec_view *v, bool marked);
+/* Set Marker Dup Lines: a marker on every line whose text appears twice. */
+bool ec_view_mark_duplicates(ec_view *v);
+
+/* ---- text transforms (ec_view_text.c) ----
+ * The selection, or the whole document without one, as one undo step.
+ * false when there is nothing to do or the text does not fit the transform
+ * (bad Base64, a stray '%' in URL decode). */
+typedef enum ec_view_text_op {
+    EC_TEXT_BASE64_ENCODE = 0, EC_TEXT_BASE64_DECODE, EC_TEXT_URL_ENCODE, EC_TEXT_URL_DECODE
+} ec_view_text_op;
+bool ec_view_transform(ec_view *v, ec_view_text_op op);
+
+/* ---- matching (ec_view_match.c) ---- */
+/* The bracket at the caret or the one just before it, and the one that goes
+ * with it: ( ) [ ] { }. With a lexer (NULL: none), brackets inside strings
+ * and comments do not count. `limit` bounds how far the search goes in bytes
+ * (0: 8 MB). false when there is no bracket or no partner. */
+bool ec_view_find_bracket(const ec_view *v, const ec_lexer *lx, ec_lex_cache *cache, size_t *from, size_t *to, size_t limit);
+/* The element the caret is in: its opening tag and its closing tag, each
+ * from its < to its >. The caret may be in either tag or between them.
+ * false outside any element with both tags. */
+bool ec_view_find_tag(const ec_view *v, size_t *open_a, size_t *open_b, size_t *close_a, size_t *close_b);
+/* Match Brace (Ctrl+]) and Match Tag (Ctrl+[): the caret goes to the partner.
+ * Select Brace (Ctrl+Shift+]) selects from one bracket to the other, both in
+ * it; Select Tag (Ctrl+Shift+[) the whole element. */
+bool ec_view_match_bracket(ec_view *v, const ec_lexer *lx, ec_lex_cache *cache);
+bool ec_view_select_bracket(ec_view *v, const ec_lexer *lx, ec_lex_cache *cache);
+bool ec_view_match_tag(ec_view *v);
+bool ec_view_select_tag(ec_view *v);
 
 #ifdef __cplusplus
 }

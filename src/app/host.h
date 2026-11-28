@@ -21,6 +21,10 @@ void ec_host_init(void);
  * used instead when there is one: that is the portable way to run. */
 char *ec_host_config_dir(const char *program);
 
+/* The directory the program runs from (malloc'd; "." when it cannot be
+ * told): the syntax files that come with it are in its assets/syntax. */
+char *ec_host_exe_dir(void);
+
 /* The command line as UTF-8, whatever the system's code page is. On Windows
  * the program's own argv is in that code page, so the line is taken from the
  * system in wide form and what comes back is a new array; elsewhere the

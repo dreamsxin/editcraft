@@ -332,3 +332,486 @@ done:
     free(out.p);
     return ok;
 }
+
+/* ---------------------------------------------------- split / reformat */
+
+static void ec__trim(const char **s, size_t *n) {
+    while (*n && ((*s)[0] == ' ' || (*s)[0] == '\t')) { (*s)++; (*n)--; }
+    while (*n && ((*s)[*n - 1] == ' ' || (*s)[*n - 1] == '\t')) (*n)--;
+}
+
+static void ec__rtrim(const char *s, size_t *n) {
+    while (*n && (s[*n - 1] == ' ' || s[*n - 1] == '\t')) (*n)--;
+}
+
+/* the content `in` cut into chunks of at most `col` columns: the break goes
+ * at the last blank before the limit when there is one (the blank becomes
+ * the break and is gone), else right at the limit. The chunks go to `out`
+ * with `eol` between them; `count` counts them. */
+static bool ec__chunks(const char *in, size_t n, int col, int ts, const char *eol, size_t el, ec_buf *out, size_t *count) {
+    size_t i = 0, start = 0, chunks = 0;
+    long blank = -1;
+    int w = 0;
+    if (col < 1) col = 1;
+    while (i < n) {
+        int cw = ec__adv(in, n, i, w, ts);
+        if (w > 0 && w + cw > col) {
+            size_t cut, next;
+            if (in[i] == ' ' || in[i] == '\t') {       /* this blank is the break: the line filled up to the column */
+                cut = i;
+                next = i + 1;
+            } else if (blank > (long)start) {          /* the last blank before the limit becomes the break */
+                cut = (size_t)blank;
+                next = (size_t)blank + 1;
+            } else {                                   /* no blank in the chunk: a hard break at the limit */
+                cut = i;
+                next = i;
+            }
+            if (!ec__put(out, in + start, cut - start) || !ec__put(out, eol, el)) return false;
+            chunks++;
+            start = next;
+            i = next;
+            w = 0;
+            blank = -1;
+            continue;
+        }
+        if (in[i] == ' ') blank = (long)i;
+        w += cw;
+        i += ec_utf8_next(in, n, i) - i;
+    }
+    if (!ec__put(out, in + start, n - start)) return false;   /* the last chunk, even when empty */
+    (*count)++;
+    return true;
+}
+
+/* Replace [line l1 .. line l2) with a buffer's text, the caret going to
+ * `caret_line` / `caret_col`. false when that is already the text. */
+static bool ec__rewrite_range(ec_view *v, size_t l1, size_t l2, const ec_buf *out, size_t caret_line, int caret_col) {
+    ec_doc *d = v->doc;
+    size_t start = ec_doc_line_start(d, l1), end = ec_doc_line_end(d, l2);
+    char *old = ec_doc_slice(d, start, end);
+    bool same = old && out->n == end - start && (out->n == 0 || memcmp(old, out->p, out->n) == 0);
+    free(old);
+    if (same) return false;
+    ec_doc_set_selection(d, v->anchor, v->caret);
+    ec_doc_break_undo(d);
+    if (!ec_doc_replace(d, start, end - start, out->p, out->n)) return false;
+    v->caret = v->anchor = ec_view_pos_at(v, caret_line, caret_col > 0 ? caret_col : 0);
+    ec_doc_set_selection(d, v->anchor, v->caret);
+    return true;
+}
+
+static void ec__caret_shift(const ec_view *v, size_t l1, size_t l2, size_t *caret_line, size_t *caret_col, size_t line, int moved) {
+    (void)l1;
+    (void)l2;
+    if (line == *caret_line && moved) {
+        long c = (long)*caret_col + moved;
+        *caret_col = c > 0 ? (size_t)c : 0;
+    }
+}
+
+bool ec_view_split_lines(ec_view *v, int col) {
+    ec_doc *d = v->doc;
+    size_t l1, l2, count = 0;
+    bool ok = false;
+    ec_buf content = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    const char *eol = ec_eol_bytes(d->eol);
+    size_t el = ec_eol_len(d->eol);
+    int ts = ec__tabs(v);
+    if (d->read_only || col < 1) return false;
+    if (ec_view_has_sel(v)) ec_view_sel_lines(v, &l1, &l2);
+    else { l1 = 0; l2 = ec_doc_line_count(d) - 1; }  /* without a selection: the whole document */
+    for (size_t l = l1; l <= l2; l++) {
+        size_t len = ec__read(v, l, &content);
+        if (!ec__chunks(content.p, len, col, ts, eol, el, &out, &count)) goto done;
+        if (!ec__put_break(v, &out, l)) goto done;
+    }
+    ok = ec__rewrite_range(v, l1, l2, &out, l1, 0);
+done:
+    free(content.p);
+    free(out.p);
+    return ok;
+}
+
+bool ec_view_reformat(ec_view *v, int col) {
+    ec_doc *d = v->doc;
+    size_t l1, l2;
+    bool ok = false, pending = false;
+    ec_buf content = { NULL, 0, 0 }, para = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    const char *eol = ec_eol_bytes(d->eol);
+    size_t el = ec_eol_len(d->eol);
+    int ts = ec__tabs(v);
+    if (d->read_only || col < 1) return false;
+    if (ec_view_has_sel(v)) ec_view_sel_lines(v, &l1, &l2);
+    else { l1 = 0; l2 = ec_doc_line_count(d) - 1; }  /* without a selection: the whole document */
+    for (size_t l = l1; l <= l2 + 1; l++) {
+        bool blank = true;
+        size_t len = 0;
+        const char *text = "";
+        if (l <= l2) {
+            len = ec__read(v, l, &content);
+            text = content.p;
+            blank = ec__blank(text, len);
+        }
+        if (pending && (blank || l > l2)) {          /* the paragraph ends here: joined, then split at the column */
+            size_t chunks = 0;
+            const char *ps = para.p;
+            size_t pn = para.n;
+            ec__rtrim(ps, &pn);                      /* the trailing blank of its last piece */
+            if (!ec__chunks(ps, pn, col, ts, eol, el, &out, &chunks)) goto done;
+            if (!ec__put_break(v, &out, l - 1)) goto done;   /* its last line keeps its own break */
+            pending = false;
+            para.n = 0;
+        }
+        if (l > l2) break;
+        if (blank) {                                  /* a blank line keeps its place between the paragraphs */
+            if (!ec__put(&out, text, len) || !ec__put_break(v, &out, l)) goto done;
+            continue;
+        }
+        ec__trim(&text, &len);
+        if (pending && !ec__put(&para, " ", 1)) goto done;
+        if (!ec__put(&para, text, len)) goto done;
+        pending = true;
+    }
+    ok = ec__rewrite_range(v, l1, l2, &out, l1, 0);
+done:
+    free(content.p);
+    free(para.p);
+    free(out.p);
+    return ok;
+}
+
+/* --------------------------------------------------- comment / align */
+
+bool ec_view_line_comment(ec_view *v, const char *prefix, bool at_indent) {
+    ec_doc *d = v->doc;
+    size_t l1, l2, caret_line, caret_col;
+    size_t plen = prefix ? strlen(prefix) : 0;
+    bool ok = false;
+    ec_buf content = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    if (d->read_only || !plen) return false;
+    ec_view_sel_lines(v, &l1, &l2);
+    caret_line = ec_view_caret_line(v);
+    caret_col = (size_t)ec_view_col(v, v->caret);
+    for (size_t l = l1; l <= l2; l++) {
+        size_t len = ec__read(v, l, &content);
+        int moved = 0;
+        if (!ec__blank(content.p, len)) {            /* blank lines stay as they are */
+            size_t at = 0;
+            if (at_indent)
+                while (at < len && (content.p[at] == ' ' || content.p[at] == '\t')) at++;
+            if (!ec__put(&out, content.p, at) || !ec__put(&out, prefix, plen) ||
+                !ec__put(&out, content.p + at, len - at) || !ec__put_break(v, &out, l)) goto done;
+            moved = (int)plen;
+        } else if (!ec__put(&out, content.p, len) || !ec__put_break(v, &out, l)) goto done;
+        ec__caret_shift(v, l1, l2, &caret_line, &caret_col, l, moved);
+    }
+    ok = ec__rewrite_range(v, l1, l2, &out, caret_line, (int)caret_col);
+done:
+    free(content.p);
+    free(out.p);
+    return ok;
+}
+
+bool ec_view_line_uncomment(ec_view *v, const char *prefix) {
+    ec_doc *d = v->doc;
+    size_t l1, l2, caret_line, caret_col, plen = prefix ? strlen(prefix) : 0;
+    bool ok = false, any = false;
+    ec_buf content = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    if (d->read_only || !plen) return false;
+    ec_view_sel_lines(v, &l1, &l2);
+    caret_line = ec_view_caret_line(v);
+    caret_col = (size_t)ec_view_col(v, v->caret);
+    for (size_t l = l1; l <= l2; l++) {
+        size_t len = ec__read(v, l, &content);
+        size_t at = 0, cut = 0, rest;
+        int moved = 0;
+        while (at < len && (content.p[at] == ' ' || content.p[at] == '\t')) at++;
+        if (at + plen <= len && memcmp(content.p + at, prefix, plen) == 0) {
+            cut = at + plen;                          /* the prefix, wherever it sits, and one blank after it */
+            if (cut < len && content.p[cut] == ' ') cut++;
+            rest = len - cut;
+            if (!ec__put(&out, content.p, at) || !ec__put(&out, content.p + cut, rest) || !ec__put_break(v, &out, l)) goto done;
+            moved = -(int)(plen + (len - cut - rest));
+            any = true;
+        } else if (!ec__put(&out, content.p, len) || !ec__put_break(v, &out, l)) goto done;
+        ec__caret_shift(v, l1, l2, &caret_line, &caret_col, l, moved);
+    }
+    if (!any) goto done;                              /* nothing to remove: no step */
+    ok = ec__rewrite_range(v, l1, l2, &out, caret_line, (int)caret_col);
+done:
+    free(content.p);
+    free(out.p);
+    return ok;
+}
+
+/* the columns the content takes */
+static int ec__span(const char *s, size_t n, int ts) {
+    int col = 0;
+    for (size_t i = 0; i < n;) {
+        col += ec__adv(s, n, i, col, ts);
+        i += ec_utf8_next(s, n, i) - i;
+    }
+    return col;
+}
+
+bool ec_view_align(ec_view *v, int mode, int col) {
+    ec_doc *d = v->doc;
+    size_t l1, l2, caret_line, caret_col, eq_max = 0;
+    int ts = ec__tabs(v);
+    bool ok = false, any = false;
+    ec_buf content = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    char pad[256];
+    if (d->read_only) return false;
+    if (col < 1) col = 1;
+    ec_view_sel_lines(v, &l1, &l2);
+    caret_line = ec_view_caret_line(v);
+    caret_col = (size_t)ec_view_col(v, v->caret);
+    if (mode == EC_ALIGN_EQUAL_SIGNS) {
+        for (size_t l = l1; l <= l2; l++) {
+            size_t len = ec__read(v, l, &content);
+            for (size_t i = 0; i < len; i++)
+                if (content.p[i] == '=') {
+                    int c = ec__span(content.p, i, ts);
+                    if (c > (int)eq_max) eq_max = (size_t)c;
+                    break;
+                }
+        }
+        if (eq_max == 0) goto done;                   /* no '=' anywhere: nothing to align */
+    }
+    for (size_t l = l1; l <= l2; l++) {
+        size_t len = ec__read(v, l, &content);
+        int moved = 0, span = ec__span(content.p, len, ts);
+        if (mode == EC_ALIGN_LEFT) {
+            size_t at = 0;
+            while (at < len && (content.p[at] == ' ' || content.p[at] == '\t')) at++;
+            if (at) { if (!ec__put(&out, content.p + at, len - at)) goto done; moved = -(int)at; any = true; }
+            else if (!ec__put(&out, content.p, len)) goto done;
+        } else if (mode == EC_ALIGN_EQUAL_SIGNS) {
+            size_t at = 0;
+            while (at < len && content.p[at] != '=') at++;
+            if (at < len) {
+                int c = ec__span(content.p, at, ts);
+                int padn = (int)eq_max - c;
+                if (padn > 0) {
+                    if ((size_t)padn > sizeof pad) padn = (int)sizeof pad;
+                    memset(pad, ' ', (size_t)padn);
+                    if (!ec__put(&out, content.p, at) || !ec__put(&out, pad, (size_t)padn) ||
+                        !ec__put(&out, content.p + at, len - at)) goto done;
+                    moved = padn;
+                    any = true;
+                } else if (!ec__put(&out, content.p, len)) goto done;
+            } else if (!ec__put(&out, content.p, len)) goto done;
+        } else {
+            int padn = mode == EC_ALIGN_RIGHT ? col - span : (col - span) / 2;
+            if (padn > 0) {
+                if ((size_t)padn > sizeof pad) padn = (int)sizeof pad;
+                memset(pad, ' ', (size_t)padn);
+                if (!ec__put(&out, pad, (size_t)padn) || !ec__put(&out, content.p, len)) goto done;
+                moved = padn;
+                any = true;
+            } else if (!ec__put(&out, content.p, len)) goto done;
+        }
+        if (!ec__put_break(v, &out, l)) goto done;
+        ec__caret_shift(v, l1, l2, &caret_line, &caret_col, l, moved);
+    }
+    if (!any) goto done;                              /* already aligned: no step */
+    ok = ec__rewrite_range(v, l1, l2, &out, caret_line, (int)caret_col);
+done:
+    free(content.p);
+    free(out.p);
+    return ok;
+}
+
+/* --------------------------------------- duplicates / marked lines */
+
+bool ec_view_duplicate_selection(ec_view *v) {
+    ec_doc *d = v->doc;
+    size_t a, b, len;
+    char *text;
+    bool ok;
+    ec_view_sel(v, &a, &b);
+    if (a == b || d->read_only) return false;
+    len = b - a;
+    text = (char *)malloc(len + 1);
+    if (!text) return false;
+    ec_doc_copy(d, a, b, text, len + 1);
+    ec_doc_set_selection(d, v->anchor, v->caret);
+    ec_doc_break_undo(d);
+    ok = ec_doc_insert(d, b, text, len);
+    free(text);
+    if (!ok) return false;
+    v->anchor = b;                                    /* the copy is the selection now */
+    v->caret = b + len;
+    v->want_col = -1;
+    ec_doc_set_selection(d, v->anchor, v->caret);
+    return true;
+}
+
+bool ec_view_duplicate_char(ec_view *v) {
+    ec_doc *d = v->doc;
+    size_t line, ls, ps, idx, plen;
+    char one[4];
+    int n;
+    bool ok;
+    line = ec_view_caret_line(v);
+    if (line == 0 || d->read_only) return false;
+    ls = ec_doc_line_start(d, line);
+    idx = v->caret - ls;                              /* the position the caret is at, on the line above */
+    ps = ec_doc_line_start(d, line - 1);
+    plen = ec_view_line_len(v, line - 1);
+    if (idx >= plen) return false;
+    n = ec_utf8_len((unsigned char)ec_doc_char(d, ps + idx));
+    if (n > (int)(plen - idx)) n = (int)(plen - idx);
+    for (int k = 0; k < n; k++) one[k] = ec_doc_char(d, ps + idx + k);
+    ec_doc_set_selection(d, v->anchor, v->caret);
+    ec_doc_break_undo(d);
+    ok = ec_doc_insert(d, v->caret, one, (size_t)n);
+    if (!ok) return false;
+    v->caret = v->anchor = v->caret + (size_t)n;
+    v->want_col = -1;
+    ec_doc_set_selection(d, v->anchor, v->caret);
+    return true;
+}
+
+bool ec_view_paste_column(ec_view *v) {
+    ec_doc *d = v->doc;
+    char *text;
+    const char *chunk[256];
+    size_t chunk_len[256], nchunks = 0, lines = ec_doc_line_count(d), caret_line, start, end;
+    int ts = ec__tabs(v), col, caret_col;
+    bool ok = false;
+    ec_buf content = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    const char *eol = ec_eol_bytes(d->eol);
+    size_t el = ec_eol_len(d->eol);
+    if (d->read_only || !v->clip.get) return false;
+    text = v->clip.get(v->clip.user);
+    if (!text || !*text) { free(text); return false; }
+    caret_line = ec_view_caret_line(v);
+    col = ec_view_col(v, v->caret);
+    caret_col = (size_t)col;
+    for (const char *p = text; nchunks < 256;) {      /* the clipboard's lines */
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (len && p[len - 1] == '\r') len--;
+        chunk[nchunks] = p;
+        chunk_len[nchunks] = len;
+        nchunks++;
+        if (!e) break;
+        p = e + 1;
+    }
+    start = ec_doc_line_start(d, caret_line);
+    end = caret_line + nchunks <= lines ? ec_doc_line_end(d, caret_line + nchunks - 1) : d->len;
+    for (size_t k = 0; k < nchunks; k++) {
+        size_t target = caret_line + k;
+        if (target < lines) {                         /* an existing line: the chunk lands at the caret's column */
+            size_t len = ec__read(v, target, &content), at = 0;
+            int w = 0;
+            while (at < len) {                        /* the first character whose column reaches the target */
+                int cw = ec__adv(content.p, len, at, w, ts);
+                if (w >= (int)caret_col) break;
+                w += cw;
+                at += ec_utf8_next(content.p, len, at) - at;
+            }
+            if (!ec__put(&out, content.p, at)) goto done;
+            if (w < (int)caret_col) {                 /* the line stops short of the column: blanks up to it */
+                for (int z = w; z < (int)caret_col; z++) if (!ec__put(&out, " ", 1)) goto done;
+            }
+            if (!ec__put(&out, chunk[k], chunk_len[k]) || !ec__put(&out, content.p + at, len - at)) goto done;
+            if (k + 1 < nchunks) {                    /* the line keeps its own break; at the end of the text the document's */
+                if (!ec__put_break(v, &out, target) && !ec__put(&out, eol, el)) goto done;
+            }
+        } else {                                      /* new lines under the text: blanks to the column, then the chunk */
+            if (k > 0 && !ec__put(&out, eol, el)) goto done;
+            for (int z = 0; z < (int)caret_col; z++) if (!ec__put(&out, " ", 1)) goto done;
+            if (!ec__put(&out, chunk[k], chunk_len[k])) goto done;
+        }
+    }
+    {
+        char *old = ec_doc_slice(d, start, end);
+        bool same = old && out.n == end - start && memcmp(old, out.p, out.n) == 0;
+        free(old);
+        if (same) goto done;
+        ec_doc_set_selection(d, v->anchor, v->caret);
+        ec_doc_break_undo(d);
+        if (!ec_doc_replace(d, start, end - start, out.p, out.n)) goto done;
+        v->caret = v->anchor = ec_view_pos_at(v, caret_line, col);
+        v->want_col = -1;
+        ec_doc_set_selection(d, v->anchor, v->caret);
+        ok = true;
+    }
+done:
+    free(text);
+    free(out.p);
+    free(content.p);
+    return ok;
+}
+
+bool ec_view_delete_lines_where(ec_view *v, bool marked) {
+    ec_doc *d = v->doc;
+    size_t n = ec_doc_line_count(d), kept = 0;
+    bool ok = false;
+    ec_buf content = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    if (d->read_only) return false;
+    for (size_t l = 0; l < n; l++) {
+        if (ec_doc_marker_has(d, l) != marked) {      /* keep the lines that do not match */
+            size_t len = ec__read(v, l, &content);
+            if (!ec__put(&out, content.p, len) || !ec__put_break(v, &out, l)) goto done;
+            kept++;
+        }
+    }
+    if (kept == n) goto done;                         /* nothing matches the filter: no step */
+    /* the document's own ending is kept: when it did not end with a line
+     * break, the last line of the result does not either */
+    if (ec_doc_line_term(d, n - 1) == 0) {
+        size_t el = ec_eol_len(d->eol);
+        while (out.n >= el && memcmp(out.p + out.n - el, ec_eol_bytes(d->eol), el) == 0) out.n -= el;
+    }
+    ok = ec__apply(v, 0, d->len, &out, 0, 0);
+    if (ok) ec_doc_markers_clear(d);                  /* the kept lines carry no markers by definition */
+done:
+    free(content.p);
+    free(out.p);
+    return ok;
+}
+
+bool ec_view_mark_duplicates(ec_view *v) {
+    ec_doc *d = v->doc;
+    size_t n = ec_doc_line_count(d), count = 0;
+    uint32_t *hashes;
+    uint16_t *order;
+    ec_buf content = { NULL, 0, 0 };
+    bool ok = false;
+    if (d->read_only || n > 65535) return false;
+    hashes = (uint32_t *)malloc(n * sizeof *hashes);
+    order = (uint16_t *)malloc(n * sizeof *order);
+    if (!hashes || !order) goto done;
+    for (size_t k = 0; k < n; k++) {
+        size_t len = ec__read(v, k, &content);
+        hashes[k] = ec__hash(content.p, len);
+        order[k] = (uint16_t)k;
+    }
+    ec__hashes = hashes;
+    qsort(order, n, sizeof *order, ec__by_hash);
+    for (size_t k = 0; k < n; k++) {                  /* the lines of one hash sit next to each other */
+        for (size_t m = k + 1; m < n && hashes[order[m]] == hashes[order[k]]; m++) {
+            size_t x = order[k], y = order[m];
+            size_t lx = ec_view_line_len(v, x), ly = ec_view_line_len(v, y);
+            bool same = lx == ly;
+            for (size_t i = 0; same && i < lx; i++)
+                same = ec_doc_char(d, ec_doc_line_start(d, x) + i) == ec_doc_char(d, ec_doc_line_start(d, y) + i);
+            if (same) {
+                ec_doc_marker_set(d, x, true);
+                ec_doc_marker_set(d, y, true);
+                count++;
+                break;
+            }
+        }
+    }
+    ok = count > 0;
+done:
+    free(content.p);
+    free(hashes);
+    free(order);
+    return ok;
+}

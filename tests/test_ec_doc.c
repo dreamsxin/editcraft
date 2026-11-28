@@ -402,6 +402,105 @@ static void test_files(void) {
     ec_doc_free(&d);
 }
 
+static void test_markers(void) {
+    ec_doc d;
+    size_t line;
+    ec_doc_init(&d);
+    CHECK(ec_doc_set_text(&d, "a\nb\nc\nd\ne", 9) && ec_doc_marker_count(&d) == 0);
+    CHECK(!ec_doc_marker_has(&d, 1));
+    CHECK(ec_doc_marker_toggle(&d, 1) && ec_doc_marker_has(&d, 1) && ec_doc_marker_count(&d) == 1);
+    CHECK(!ec_doc_marker_toggle(&d, 1) && !ec_doc_marker_has(&d, 1));
+    ec_doc_marker_set(&d, 1, true);
+    ec_doc_marker_set(&d, 3, true);
+    ec_doc_marker_set(&d, 4, true);
+    CHECK(ec_doc_marker_count(&d) == 3);
+    CHECK(ec_doc_marker_next(&d, 0, &line) && line == 1);
+    CHECK(ec_doc_marker_next(&d, 1, &line) && line == 3);
+    CHECK(ec_doc_marker_next(&d, 3, &line) && line == 4);
+    CHECK(!ec_doc_marker_next(&d, 4, &line) && !ec_doc_marker_next(&d, 100, &line));
+    CHECK(ec_doc_marker_prev(&d, 4, &line) && line == 3);
+    CHECK(ec_doc_marker_prev(&d, 3, &line) && line == 1);
+    CHECK(!ec_doc_marker_prev(&d, 1, &line) && !ec_doc_marker_prev(&d, 0, &line));
+    {
+        size_t out[5];
+        CHECK(ec_doc_markers_get(&d, out, 5) == 3 && out[0] == 1 && out[1] == 3 && out[2] == 4);
+    }
+    /* markers follow their lines through edits: a line before them shifts them all */
+    CHECK(ec_doc_insert(&d, 0, "x\n", 2));
+    CHECK(ec_doc_marker_count(&d) == 3 && ec_doc_marker_has(&d, 2) && ec_doc_marker_has(&d, 4) && ec_doc_marker_has(&d, 5));
+    CHECK(ec_doc_undo(&d, NULL));
+    CHECK(ec_doc_marker_count(&d) == 3 && ec_doc_marker_has(&d, 1) && ec_doc_marker_has(&d, 3) && ec_doc_marker_has(&d, 4));
+    /* the line a marker sits on is erased: its marker goes, the others follow
+     * (deleting line "a" leaves "b","d","e" at lines 0, 2, 3) */
+    CHECK(ec_doc_delete(&d, 0, 2) && ec_doc_marker_count(&d) == 3);
+    CHECK(ec_doc_marker_has(&d, 0) && ec_doc_marker_has(&d, 2) && ec_doc_marker_has(&d, 3) && !ec_doc_marker_has(&d, 1));
+    CHECK(ec_doc_undo(&d, NULL) && ec_doc_marker_count(&d) == 3 && ec_doc_marker_has(&d, 1));
+    /* an edit inside a marked line keeps the marker on it */
+    CHECK(ec_doc_insert(&d, 0, "A", 1) && ec_doc_marker_has(&d, 1) && ec_doc_marker_count(&d) == 3);
+    CHECK(ec_doc_undo(&d, NULL));
+    /* invert over five lines: 1, 3, 4 were marked, now 0, 2 are */
+    ec_doc_markers_invert(&d, 5);
+    CHECK(ec_doc_marker_count(&d) == 2 && ec_doc_marker_has(&d, 0) && ec_doc_marker_has(&d, 2));
+    ec_doc_markers_clear(&d);
+    CHECK(ec_doc_marker_count(&d) == 0);
+    ec_doc_free(&d);
+}
+
+/* Several edits made as one step: undone together, redone together, with the
+ * selections the step began and ended with. */
+static void test_compound_steps(void) {
+    ec_doc d;
+    ec_sel caret = {99, 99};
+    ec_doc_init(&d);
+    CHECK(ec_doc_set_text(&d, "one two three four", 18) && !ec_doc_can_undo(&d));
+    ec_doc_set_selection(&d, 0, 0);
+    ec_doc_break_undo(&d);
+    /* what Replace All does: the lines are changed from the last one back, all in one step */
+    ec_doc_begin_step(&d);
+    CHECK(ec_doc_replace(&d, 14, 4, "FOUR", 4));
+    CHECK(ec_doc_replace(&d, 8, 5, "THREE", 5));
+    CHECK(ec_doc_replace(&d, 0, 3, "ONE", 3));
+    ec_doc_end_step(&d);
+    CHECK(same_as(&d, "ONE two THREE FOUR", 18));
+    ec_doc_set_selection(&d, 18, 0);                /* what the step ended with */
+    ec_doc_break_undo(&d);
+    CHECK(ec_doc_can_undo(&d));
+    CHECK(ec_doc_undo(&d, &caret) && same_as(&d, "one two three four", 18));   /* one undo takes all three back */
+    CHECK(!ec_doc_can_undo(&d) && caret.anchor == 0 && caret.caret == 0);
+    CHECK(ec_doc_redo(&d, &caret) && same_as(&d, "ONE two THREE FOUR", 18));   /* one redo brings all three back */
+    CHECK(!ec_doc_can_redo(&d) && caret.anchor == 18 && caret.caret == 0);
+    /* what comes after the step is a step of its own, even right next to it */
+    CHECK(ec_doc_insert(&d, 3, "!", 1) && same_as(&d, "ONE! two THREE FOUR", 19));
+    CHECK(ec_doc_insert(&d, 4, "!", 1) && ec_doc_can_undo(&d));
+    CHECK(ec_doc_undo(&d, NULL) && same_as(&d, "ONE two THREE FOUR", 18));   /* the two insertions typed as one: both go */
+    CHECK(ec_doc_undo(&d, NULL) && same_as(&d, "one two three four", 18));
+    CHECK(!ec_doc_can_undo(&d));
+    /* an edit inside a step does not merge with the step before it, even when it touches it */
+    CHECK(ec_doc_redo(&d, NULL) && ec_doc_redo(&d, NULL) && same_as(&d, "ONE!! two THREE FOUR", 20));   /* the step, then the two ! */
+    ec_doc_break_undo(&d);
+    ec_doc_begin_step(&d);
+    CHECK(ec_doc_insert(&d, 0, "x", 1) && ec_doc_insert(&d, 1, "y", 1));   /* typed one after the other: two edits of the step */
+    ec_doc_end_step(&d);
+    CHECK(same_as(&d, "xyONE!! two THREE FOUR", 22));
+    CHECK(ec_doc_undo(&d, NULL) && same_as(&d, "ONE!! two THREE FOUR", 20));
+    /* a step of one edit behaves like any step */
+    ec_doc_break_undo(&d);
+    ec_doc_begin_step(&d);
+    CHECK(ec_doc_replace(&d, 0, 3, "1", 1));
+    ec_doc_end_step(&d);
+    CHECK(same_as(&d, "1!! two THREE FOUR", 18) && ec_doc_undo(&d, NULL) && same_as(&d, "ONE!! two THREE FOUR", 20));
+    /* markers set before the step stay on their lines, and a step on an empty history is a step */
+    CHECK(ec_doc_set_text(&d, "a\nb\nc\n", 6) && !ec_doc_can_undo(&d));
+    CHECK(ec_doc_marker_toggle(&d, 2));
+    ec_doc_begin_step(&d);
+    CHECK(ec_doc_insert(&d, 4, "BB", 2) && ec_doc_insert(&d, 2, "AA", 2));
+    ec_doc_end_step(&d);
+    CHECK(same_as(&d, "a\nAAb\nBBc\n", 10) && ec_doc_marker_has(&d, 2));
+    CHECK(ec_doc_undo(&d, NULL) && same_as(&d, "a\nb\nc\n", 6) && ec_doc_marker_has(&d, 2));
+    CHECK(ec_doc_redo(&d, NULL) && same_as(&d, "a\nAAb\nBBc\n", 10) && ec_doc_marker_has(&d, 2));
+    ec_doc_free(&d);
+}
+
 int main(void) {
     ec_test_start();
     test_lines_and_eol();
@@ -409,7 +508,9 @@ int main(void) {
     test_utf8();
     test_gap_access();
     test_undo();
+    test_compound_steps();
     test_attributes();
+    test_markers();
     test_files();
     test_random();
     return TEST_RESULT("ec_doc");

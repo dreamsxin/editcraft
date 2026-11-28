@@ -47,6 +47,11 @@ int main(int argc, char **argv) {
     ec_host_init();
     args = ec_host_args(argc, argv);
     ec_app_init(&a, ec_host_config_dir(args && args[0] ? args[0] : NULL));
+    {                                           /* the syntax files: the user's, then the ones that come with the program */
+        char *exe = ec_host_exe_dir();
+        ec_file_types_init(a.config_dir, exe);
+        free(exe);
+    }
     a.pick_file = pick_file;
     a.set_title = set_title;
     a.quit = quit;
