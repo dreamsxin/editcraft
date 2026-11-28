@@ -1,0 +1,37 @@
+/* ec_host: what the platform gives the app. One file implements it for each
+ * system (host_win32.c, host_posix.c); the app itself is the same everywhere. */
+#ifndef EC_HOST_H
+#define EC_HOST_H
+
+#include <cui/cui.h>
+
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The services the core needs from the system: on Windows, the converter for
+ * files that are in the system code page. Call before anything is opened. */
+void ec_host_init(void);
+
+/* Where the settings and the session go (malloc'd; NULL when there is
+ * nowhere). Windows: %APPDATA%\EditCraft. Elsewhere: $XDG_CONFIG_HOME/editcraft,
+ * or ~/.config/editcraft. A directory called `config` next to the program is
+ * used instead when there is one: that is the portable way to run. */
+char *ec_host_config_dir(const char *program);
+
+/* The command line as UTF-8, whatever the system's code page is. On Windows
+ * the program's own argv is in that code page, so the line is taken from the
+ * system in wide form and what comes back is a new array; elsewhere the
+ * program's argv is UTF-8 already and is handed back as it is. */
+char **ec_host_args(int argc, char **argv);
+
+/* A font for the scripts the built-in fonts do not cover, when the system has
+ * one: the editor needs one to show Chinese, Japanese and Korean. */
+void ec_host_font(cui_ctx *ui);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

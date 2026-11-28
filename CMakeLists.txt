@@ -1,0 +1,105 @@
+cmake_minimum_required(VERSION 3.21)
+project(editcraft VERSION 0.1.0 LANGUAGES C)
+
+# ---------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------
+set(EC_CUI_DIR "" CACHE PATH "CUI source tree (default: third_party/cui, the copy kept in this project)")
+if(NOT EC_CUI_DIR)
+    set(EC_CUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/cui")
+endif()
+if(NOT EXISTS "${EC_CUI_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "CUI was not found at '${EC_CUI_DIR}'. Pass -DEC_CUI_DIR=<path to CUI>.")
+endif()
+message(STATUS "EditCraft: using CUI from ${EC_CUI_DIR}")
+
+option(EC_BUILD_TESTS "Build the unit tests" ON)
+option(EC_BUILD_SELFTEST "Build the headless render self-test" ON)
+option(EC_BUILD_APP "Build the application (the interface on CUI)" ON)
+option(EC_CUI_TESTS "Build CUI's own test suite, to check changes made to the vendored copy" OFF)
+
+# ---------------------------------------------------------------------------
+# CUI, consumed in-tree as a subproject. Its examples are never built; its
+# tests only on request (they register with the same ctest run).
+# ---------------------------------------------------------------------------
+set(CUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(CUI_BUILD_TESTS ${EC_CUI_TESTS} CACHE BOOL "" FORCE)
+if(EC_BUILD_TESTS OR EC_CUI_TESTS)
+    enable_testing()
+endif()
+if(EC_CUI_TESTS)
+    add_subdirectory("${EC_CUI_DIR}" "${CMAKE_BINARY_DIR}/cui")            # its tests are part of the default build
+else()
+    add_subdirectory("${EC_CUI_DIR}" "${CMAKE_BINARY_DIR}/cui" EXCLUDE_FROM_ALL)
+endif()
+
+# ---------------------------------------------------------------------------
+# Shared compile settings
+# ---------------------------------------------------------------------------
+add_library(ec_warnings INTERFACE)
+if(MSVC)
+    target_compile_options(ec_warnings INTERFACE /W4 /utf-8 /wd4267 /wd4244 /wd4100 /wd4996)
+    target_compile_definitions(ec_warnings INTERFACE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(ec_warnings INTERFACE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+
+# ---------------------------------------------------------------------------
+# core: pure C99, no CUI. Everything here is unit tested.
+# ---------------------------------------------------------------------------
+add_library(editcraft_core STATIC
+    src/core/ec_doc.c
+    src/core/ec_doc_io.c
+    src/core/ec_view.c
+    src/core/ec_view_lines.c)
+target_include_directories(editcraft_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(editcraft_core PRIVATE ec_warnings)
+
+# ---------------------------------------------------------------------------
+# app: the interface, built on CUI
+# ---------------------------------------------------------------------------
+if(EC_BUILD_APP)
+add_library(editcraft_app STATIC
+    src/app/app.c
+    src/app/commands.c
+    src/app/chrome.c
+    src/app/editor.c
+    src/app/session.c)
+target_include_directories(editcraft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(editcraft_app PUBLIC editcraft_core cui::cui PRIVATE ec_warnings)
+
+# what the platform gives: the system code page, the configuration directory,
+# the command line, a font for the scripts the built-in fonts lack
+if(WIN32)
+    target_sources(editcraft_app PRIVATE src/platform/host_win32.c)
+else()
+    target_sources(editcraft_app PRIVATE src/platform/host_posix.c)
+endif()
+
+add_executable(editcraft WIN32 src/app/main.c)
+target_link_libraries(editcraft PRIVATE editcraft_app)
+cui_app_target(editcraft)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+if(EC_BUILD_TESTS)
+    enable_testing()
+    foreach(t ec_doc ec_view)
+        add_executable(test_${t} tests/test_${t}.c)
+        target_link_libraries(test_${t} PRIVATE editcraft_core ec_warnings)
+        add_test(NAME ${t} COMMAND test_${t})
+    endforeach()
+endif()
+
+# The application without a window: frames built as the program builds them,
+# input fed as the platform feeds it, the documents checked. Give it a
+# directory to get PNG pictures of the interface as well.
+if(EC_BUILD_SELFTEST AND EC_BUILD_APP)
+    add_executable(ec_selftest tools/selftest.c)
+    target_link_libraries(ec_selftest PRIVATE editcraft_app ec_warnings)
+    if(EC_BUILD_TESTS)
+        add_test(NAME selftest COMMAND ec_selftest)
+    endif()
+endif()

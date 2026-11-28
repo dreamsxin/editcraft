@@ -1,0 +1,223 @@
+/* ec_chrome: the menu bar, the toolbar, the document tabs and the status bar.
+ * The menus are the EditPlus menu tree of ec_commands.c, menu by menu, with
+ * its submenus. A command that cannot run now shows disabled; one that is a
+ * setting shows a check mark when it is on. */
+#include "app/app.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define EC_TABS_MAX 256
+
+static ec_document *ec_shown(ec_app *a) { return a->active >= 0 && a->active < a->count ? &a->docs[a->active] : NULL; }
+
+static const char *ec_enc_name(ec_enc enc) {
+    switch (enc) {
+    case EC_ENC_UTF8_BOM: return "UTF-8 BOM";
+    case EC_ENC_UTF16LE: return "UTF-16 LE";
+    case EC_ENC_UTF16BE: return "UTF-16 BE";
+    case EC_ENC_SYSTEM: return "ANSI";
+    default: return "UTF-8";
+    }
+}
+
+/* ------------------------------------------------------- command state ---- */
+static bool ec_can_run(ec_app *a, int cmd) {
+    const ec_command *info = ec_command_info(cmd);
+    ec_document *d = ec_shown(a);
+    bool doc = d != NULL, sel = doc && ec_view_has_sel(&d->view), ro = doc && d->doc.read_only;
+    if (!info->ready) return false;
+    switch (cmd) {
+    case EC_EDIT_UNDO: return doc && !ro && ec_doc_can_undo(&d->doc);
+    case EC_EDIT_REDO: return doc && !ro && ec_doc_can_redo(&d->doc);
+    case EC_EDIT_CUT: case EC_EDIT_COPY: return sel;
+    case EC_FILE_SAVE: case EC_FILE_SAVE_AS: case EC_FILE_CLOSE: case EC_DOC_READ_ONLY:
+        return doc;
+    case EC_DOC_RELOAD: return doc && d->doc.path && !d->doc.modified;
+    case EC_FILE_SAVE_ALL: case EC_FILE_CLOSE_ALL: case EC_FILE_CLOSE_OTHERS: case EC_FILE_SAVE_EXIT:
+    case EC_FILE_RELOAD_ALL: case EC_WINDOW_CLOSE_ALL:
+        return a->count > 0;
+    case EC_FILE_RECENT_CLEAR: return a->recent_count > 0;
+    case EC_WINDOW_NEXT: case EC_WINDOW_PREV: return a->count > 1;
+    case EC_WINDOW_LAST_VISITED: return a->last_active >= 0 && a->last_active < a->count && a->last_active != a->active;
+    case EC_WINDOW_1: case EC_WINDOW_2: case EC_WINDOW_3: case EC_WINDOW_4: case EC_WINDOW_5:
+    case EC_WINDOW_6: case EC_WINDOW_7: case EC_WINDOW_8: case EC_WINDOW_9:
+        return cmd - EC_WINDOW_1 < a->count;
+    default: return true;
+    }
+}
+
+/* the commands that are settings: are they on? */
+static bool ec_is_on(ec_app *a, int cmd) {
+    ec_document *d = ec_shown(a);
+    switch (cmd) {
+    case EC_VIEW_TOOLBAR: return a->show_toolbar;
+    case EC_VIEW_STATUS_BAR: return a->show_status_bar;
+    case EC_VIEW_DOCUMENT_TABS: return a->show_tabs;
+    case EC_VIEW_LINE_NUMBER: return a->show_line_numbers;
+    case EC_VIEW_RULER: return a->show_ruler;
+    case EC_VIEW_ZOOM_CTRL_WHEEL: return a->zoom_ctrl_wheel;
+    default: break;
+    }
+    if (!d) return false;
+    switch (cmd) {
+    case EC_DOC_AUTO_INDENT: return d->view.auto_indent;
+    case EC_DOC_READ_ONLY: return d->doc.read_only;
+    case EC_DOC_EOL_PC: return d->doc.eol == EC_EOL_CRLF;
+    case EC_DOC_EOL_UNIX: return d->doc.eol == EC_EOL_LF;
+    case EC_DOC_EOL_MAC: return d->doc.eol == EC_EOL_CR;
+    case EC_DOC_ENC_UTF8: return d->doc.enc == EC_ENC_UTF8;
+    case EC_DOC_ENC_UTF8_BOM: return d->doc.enc == EC_ENC_UTF8_BOM;
+    case EC_DOC_ENC_UTF16LE: return d->doc.enc == EC_ENC_UTF16LE;
+    case EC_DOC_ENC_UTF16BE: return d->doc.enc == EC_ENC_UTF16BE;
+    case EC_DOC_ENC_SYSTEM: return d->doc.enc == EC_ENC_SYSTEM;
+    default: return false;
+    }
+}
+
+static void ec_command_item(cui_ctx *ui, ec_app *a, int cmd, const char *label) {
+    const char *name = label ? label : ec_command_info(cmd)->label;
+    if (cui_menu_item(ui, name, .shortcut = ec_command_key(cmd), .checked = ec_is_on(a, cmd), .disabled = !ec_can_run(a, cmd)))
+        ec_app_run(a, cmd);
+}
+
+/* ------------------------------------------------------------ the menus ---- */
+/* A menu whose items the app lists itself: the recent files, the templates,
+ * and the open documents in the Window menu. The names live in their own
+ * buffers: the interface draws them when the frame is laid out. */
+static void ec_dynamic_menu(cui_ctx *ui, ec_app *a, int cmd, const char *label) {
+    static char names[EC_RECENT_MAX][EC_PATH_MAX + 24];
+    switch (cmd) {
+    case EC_FILE_RECENT:
+        cui_submenu(ui, label) {
+            if (a->recent_count == 0) cui_menu_label(ui, "No recent files");
+            for (int i = 0; i < a->recent_count; i++) {
+                if (cui_menu_item(ui, a->recent[i])) ec_app_open(a, a->recent[i]);
+            }
+        }
+        break;
+    case EC_FILE_NEW_TEMPLATE:                      /* templates come with milestone 2 */
+        cui_submenu(ui, label, .disabled = true) {}
+        break;
+    case EC_WINDOW_1:
+        cui_submenu(ui, label) {
+            for (int i = 0; i < a->count && i < 9; i++) {
+                snprintf(names[i], sizeof names[i], "%d  %s", i + 1, a->docs[i].doc.name ? a->docs[i].doc.name : "Untitled");
+                if (cui_menu_item(ui, names[i], .checked = i == a->active)) ec_app_activate(a, i);
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void ec_rows(cui_ctx *ui, ec_app *a, const ec_menu *menu, int from, int to);
+
+/* one row of a menu; `end` is where the menu it opens stops, when it opens one */
+static void ec_row(cui_ctx *ui, ec_app *a, const ec_menu *menu, int at, int end) {
+    const ec_menu_row *row = &menu->rows[at];
+    if (row->flags & EC_MF_SEP) cui_menu_separator(ui);
+    else if (row->flags & EC_MF_DYNAMIC) ec_dynamic_menu(ui, a, row->cmd, row->label);
+    else if (row->flags & EC_MF_SUB) {
+        cui_submenu(ui, row->label) { ec_rows(ui, a, menu, at + 1, end); }
+    } else ec_command_item(ui, a, row->cmd, row->label);
+}
+
+static void ec_rows(cui_ctx *ui, ec_app *a, const ec_menu *menu, int from, int to) {
+    for (int i = from; i < to; ) {
+        int next = ec_menu_row_end(menu, i);
+        ec_row(ui, a, menu, i, next - 1);
+        i = next;
+    }
+}
+
+void ec_menu_bar(cui_ctx *ui, ec_app *a) {
+    cui_menu_bar(ui, "menu") {
+        for (int i = 0; i < ec_menu_count; i++) {
+            if (cui_menu_bar_menu_begin(ui, ec_menus[i].title, NULL)) {
+                a->menu_open = true;
+                ec_rows(ui, a, &ec_menus[i], 0, ec_menus[i].count);
+                cui_menu_bar_menu_end(ui);
+            }
+        }
+    }
+}
+
+/* --------------------------------------------------------- the toolbar ---- */
+void ec_toolbar(cui_ctx *ui, ec_app *a) {
+    ec_document *d = ec_shown(a);
+    bool sel = d && ec_view_has_sel(&d->view), ro = d && d->doc.read_only;
+    cui_toolbar(ui, "standard", .style = CUI_TOOLBAR_PLAIN) {
+        if (cui_toolbar_button(ui, CUI_ICON_FILE, .tooltip = "New", .shortcut = "Ctrl+N")) ec_app_run(a, EC_FILE_NEW_TEXT);
+        if (cui_toolbar_button(ui, CUI_ICON_FOLDER_OPEN, .tooltip = "Open", .shortcut = "Ctrl+O")) ec_app_run(a, EC_FILE_OPEN);
+        if (cui_toolbar_button(ui, CUI_ICON_SAVE, .tooltip = "Save", .shortcut = "Ctrl+S", .disabled = !d)) ec_app_run(a, EC_FILE_SAVE);
+        if (cui_toolbar_button(ui, CUI_ICON_SAVE, .label = "All", .tooltip = "Save All", .disabled = !d)) ec_app_run(a, EC_FILE_SAVE_ALL);
+        cui_toolbar_separator(ui);
+        if (cui_toolbar_button(ui, CUI_ICON_UNDO_2, .tooltip = "Undo", .shortcut = "Ctrl+Z", .disabled = !ec_can_run(a, EC_EDIT_UNDO)))
+            ec_app_run(a, EC_EDIT_UNDO);
+        if (cui_toolbar_button(ui, CUI_ICON_REDO_2, .tooltip = "Redo", .shortcut = "Ctrl+Y", .disabled = !ec_can_run(a, EC_EDIT_REDO)))
+            ec_app_run(a, EC_EDIT_REDO);
+        cui_toolbar_separator(ui);
+        if (cui_toolbar_button(ui, CUI_ICON_SCISSORS, .tooltip = "Cut", .shortcut = "Ctrl+X", .disabled = ro || !sel)) ec_app_run(a, EC_EDIT_CUT);
+        if (cui_toolbar_button(ui, CUI_ICON_COPY, .tooltip = "Copy", .shortcut = "Ctrl+C", .disabled = !sel)) ec_app_run(a, EC_EDIT_COPY);
+        if (cui_toolbar_button(ui, CUI_ICON_CLIPBOARD, .tooltip = "Paste", .shortcut = "Ctrl+V", .disabled = ro)) ec_app_run(a, EC_EDIT_PASTE);
+        cui_toolbar_separator(ui);
+        if (cui_toolbar_button(ui, CUI_ICON_ZOOM_IN, .tooltip = "Larger font", .shortcut = "Alt+Shift+Num +")) ec_app_run(a, EC_VIEW_FONT_LARGER);
+        if (cui_toolbar_button(ui, CUI_ICON_ZOOM_OUT, .tooltip = "Smaller font", .shortcut = "Alt+Shift+Num -")) ec_app_run(a, EC_VIEW_FONT_SMALLER);
+    }
+}
+
+/* ------------------------------------------------------------ the tabs ---- */
+void ec_doc_tabs(cui_ctx *ui, ec_app *a) {
+    static cui_doc_tab tabs[EC_TABS_MAX];
+    static char titles[EC_TABS_MAX][EC_PATH_MAX + 32];
+    int count = a->count < EC_TABS_MAX ? a->count : EC_TABS_MAX, selected = a->active < 0 ? 0 : a->active;
+    cui_doc_tabs_result r;
+    if (count <= 0) return;
+    for (int i = 0; i < count; i++) {
+        snprintf(titles[i], sizeof titles[i], "%s##%d", a->docs[i].doc.name ? a->docs[i].doc.name : "Untitled", i);   /* the key after ## tells two tabs with one name apart */
+        tabs[i].title = titles[i];
+        tabs[i].icon = NULL;
+        tabs[i].tooltip = a->docs[i].doc.path ? a->docs[i].doc.path : "Not saved yet";
+        tabs[i].dirty = a->docs[i].doc.modified;
+    }
+    cui_row(ui, .gap = 4, .pad_x = 6, .pad_y = 3, .align = CUI_ALIGN_CENTER) {
+        r = cui_doc_tabs(ui, "docs", tabs, count, &selected);
+        if (cui_icon_button(ui, CUI_ICON_PLUS, .tooltip = "New document", .shortcut = "Ctrl+N")) ec_app_run(a, EC_FILE_NEW_TEXT);
+    }
+    if (r.changed && selected >= 0 && selected < a->count) ec_app_activate(a, selected);
+    if (r.close >= 0 && r.close < a->count) ec_app_close_tab(a, r.close);
+    if (r.move_from >= 0 && r.move_to >= 0 && r.move_from < a->count && r.move_to < a->count && r.move_from != r.move_to)
+        ec_app_move_tab(a, r.move_from, r.move_to);
+}
+
+/* ------------------------------------------------------ the status bar ---- */
+void ec_status_bar(cui_ctx *ui, ec_app *a) {
+    char buf[96];
+    ec_document *d = ec_shown(a);
+    cui_status_bar(ui, "status") {
+        cui_status_bar_text(ui, a->status);
+        cui_status_bar_spacer(ui);
+        if (d) {
+            uint32_t cp = 0;
+            size_t bytes = d->doc.len;
+            snprintf(buf, sizeof buf, "Ln %lu, Col %lu", (unsigned long)(ec_view_caret_line(&d->view) + 1),
+                     (unsigned long)(ec_view_col(&d->view, d->view.caret) + 1));
+            cui_status_bar_item(ui, buf, .tooltip = "The line and the column of the caret");
+            snprintf(buf, sizeof buf, "%lu", (unsigned long)ec_doc_line_count(&d->doc));
+            cui_status_bar_item(ui, buf, .tooltip = "Lines");
+            if (d->view.caret < d->doc.len) ec_doc_decode(&d->doc, d->view.caret, &cp);
+            snprintf(buf, sizeof buf, "%04lX", (unsigned long)cp);
+            cui_status_bar_item(ui, buf, .tooltip = "The code of the character at the caret");
+            cui_status_bar_item(ui, ec_eol_name(d->doc.eol), .tooltip = "The line breaks of the document");
+            cui_status_bar_item(ui, ec_enc_name(d->doc.enc), .tooltip = "The encoding the document is saved as");
+            cui_status_bar_item(ui, d->view.overtype ? "OVR" : "INS", .tooltip = "Insert or overtype (Insert)");
+            if (d->doc.read_only) cui_status_bar_item(ui, "READ", .tone = CUI_TONE_DANGER, .tooltip = "The document is read only");
+            if (bytes < 1024) snprintf(buf, sizeof buf, "%lu bytes", (unsigned long)bytes);
+            else if (bytes < 1024 * 1024) snprintf(buf, sizeof buf, "%lu KB", (unsigned long)(bytes / 1024));
+            else snprintf(buf, sizeof buf, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
+            cui_status_bar_item(ui, buf, .tooltip = "The size of the text");
+        }
+    }
+}

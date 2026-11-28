@@ -1,0 +1,715 @@
+/* ec_app: the application. See app.h. */
+#include "app/app.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static char *ec_strdup(const char *s) {
+    size_t n = strlen(s);
+    char *p = (char *)malloc(n + 1);
+    if (p) memcpy(p, s, n + 1);
+    return p;
+}
+
+static void ec_status(ec_app *a, const char *text) { snprintf(a->status, sizeof a->status, "%s", text); }
+
+void ec_app_statusf(ec_app *a, const char *format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    vsnprintf(a->status, sizeof a->status, format, ap);
+    va_end(ap);
+}
+
+/* ---------------------------------------------------------- the clipboard ---- */
+/* The editor's clipboard goes through the interface library, which owns the
+ * system clipboard. Commands run inside a frame, where the context is known. */
+static cui_ctx *ec_ui;
+
+static char *ec_clip_get(void *user) {
+    const char *t = cui_get_clipboard_text(ec_ui);
+    (void)user;
+    return t && *t ? ec_strdup(t) : NULL;
+}
+
+static void ec_clip_set(void *user, const char *text, size_t len) {
+    char *t = (char *)malloc(len + 1);
+    (void)user;
+    if (!t) return;
+    memcpy(t, text, len);
+    t[len] = 0;
+    cui_set_clipboard_text(ec_ui, t);
+    free(t);
+}
+
+/* ------------------------------------------------------------ documents ---- */
+static ec_document *ec_doc_at(ec_app *a, int index) {
+    return index >= 0 && index < a->count ? &a->docs[index] : NULL;
+}
+
+static ec_document *ec_current(ec_app *a) { return ec_doc_at(a, a->active); }
+
+static bool ec_view_is_new(const ec_app *a, int index) {
+    const ec_doc *d = &a->docs[index].doc;
+    return !d->path && d->len == 0 && !d->modified;
+}
+
+/* The documents live in one array that grows and shrinks; each view points
+ * at its own document, so after a move the pointers are made again. */
+static void ec_relink(ec_app *a) {
+    for (int i = 0; i < a->count; i++) a->docs[i].view.doc = &a->docs[i].doc;
+}
+
+static bool ec_room_for(ec_app *a, int count) {
+    if (count <= a->cap) return true;
+    int cap = a->cap ? a->cap * 2 : 8;
+    while (cap < count) cap *= 2;
+    ec_document *p = (ec_document *)realloc(a->docs, (size_t)cap * sizeof *p);
+    if (!p) return false;
+    a->docs = p;
+    a->cap = cap;
+    return true;
+}
+
+static void ec_view_start(ec_view *v, ec_doc *d) {
+    ec_view_init(v, d);
+    v->clip.user = NULL;
+    v->clip.get = ec_clip_get;
+    v->clip.set = ec_clip_set;
+}
+
+void ec_app_activate(ec_app *a, int index) {
+    if (index < 0 || index >= a->count || index == a->active) return;
+    a->last_active = a->active;
+    a->active = index;
+}
+
+/* where an index into the documents points once the tab `from` has moved to `to` */
+static int ec_moved_index(int index, int from, int to) {
+    if (index == from) return to;
+    if (from < to) return index > from && index <= to ? index - 1 : index;
+    return index >= to && index < from ? index + 1 : index;
+}
+
+void ec_app_move_tab(ec_app *a, int from, int to) {
+    ec_document moved;
+    if (from < 0 || to < 0 || from >= a->count || to >= a->count || from == to) return;
+    moved = a->docs[from];
+    if (from < to) memmove(&a->docs[from], &a->docs[from + 1], (size_t)(to - from) * sizeof(ec_document));
+    else memmove(&a->docs[to + 1], &a->docs[to], (size_t)(from - to) * sizeof(ec_document));
+    a->docs[to] = moved;
+    a->active = ec_moved_index(a->active, from, to);
+    a->last_active = ec_moved_index(a->last_active, from, to);
+    a->ask_doc = ec_moved_index(a->ask_doc, from, to);
+    a->ask_target = ec_moved_index(a->ask_target, from, to);
+    a->keep = ec_moved_index(a->keep, from, to);
+    a->discard = ec_moved_index(a->discard, from, to);
+    ec_relink(a);
+}
+
+/* where the caret was when the file was closed last time, if it was */
+static void ec_restore_place(ec_app *a, ec_document *d) {
+    if (!d->doc.path) return;
+    for (int i = 0; i < a->recent_count; i++) {
+        if (a->recent[i] && strcmp(a->recent[i], d->doc.path) == 0) {
+            d->view.caret = d->view.anchor = a->recent_caret[i] <= d->doc.len ? a->recent_caret[i] : d->doc.len;
+            d->view.top_line = a->recent_top[i];
+            return;
+        }
+    }
+}
+
+/* remember the caret of a document that closes, for when its file opens again */
+static void ec_remember_place(ec_app *a, const ec_document *d) {
+    if (!d->doc.path) return;
+    for (int i = 0; i < a->recent_count; i++) {
+        if (a->recent[i] && strcmp(a->recent[i], d->doc.path) == 0) {
+            a->recent_anchor[i] = d->view.anchor;
+            a->recent_caret[i] = d->view.caret;
+            a->recent_top[i] = d->view.top_line;
+            return;
+        }
+    }
+}
+
+void ec_app_set_recent(ec_app *a, const char *path) {
+    int at = -1;
+    for (int i = 0; i < a->recent_count; i++) if (a->recent[i] && strcmp(a->recent[i], path) == 0) { at = i; break; }
+    if (at < 0) {                                   /* a new one: the oldest goes when the list is full */
+        if (a->recent_count == EC_RECENT_MAX) {
+            free(a->recent[EC_RECENT_MAX - 1]);
+            a->recent_count--;
+        }
+    } else {
+        free(a->recent[at]);
+        memmove(&a->recent[at], &a->recent[at + 1], (size_t)(a->recent_count - at - 1) * sizeof(char *));
+        memmove(&a->recent_anchor[at], &a->recent_anchor[at + 1], (size_t)(a->recent_count - at - 1) * sizeof(size_t));
+        memmove(&a->recent_caret[at], &a->recent_caret[at + 1], (size_t)(a->recent_count - at - 1) * sizeof(size_t));
+        memmove(&a->recent_top[at], &a->recent_top[at + 1], (size_t)(a->recent_count - at - 1) * sizeof(size_t));
+        a->recent_count--;
+    }
+    memmove(&a->recent[1], &a->recent[0], (size_t)a->recent_count * sizeof(char *));
+    memmove(&a->recent_anchor[1], &a->recent_anchor[0], (size_t)a->recent_count * sizeof(size_t));
+    memmove(&a->recent_caret[1], &a->recent_caret[0], (size_t)a->recent_count * sizeof(size_t));
+    memmove(&a->recent_top[1], &a->recent_top[0], (size_t)a->recent_count * sizeof(size_t));
+    a->recent[0] = ec_strdup(path);
+    a->recent_anchor[0] = 0;
+    a->recent_caret[0] = 0;
+    a->recent_top[0] = 0;
+    a->recent_count++;
+}
+
+static const char *const ec_html_template =
+    "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title></title>\n</head>\n<body>\n\n</body>\n</html>\n";
+
+int ec_app_new(ec_app *a) {
+    ec_document *d;
+    int index = a->active >= 0 && ec_view_is_new(a, a->active) ? a->active : a->count;   /* the empty one that is showing is it */
+    if (index == a->count && !ec_room_for(a, a->count + 1)) return -1;
+    d = &a->docs[index];
+    if (index == a->count) {
+        memset(d, 0, sizeof *d);
+        ec_doc_init(&d->doc);
+        ec_view_start(&d->view, &d->doc);
+        a->count++;
+    }
+#ifndef _WIN32
+    d->doc.eol = EC_EOL_LF;
+#endif
+    if (!d->doc.name) {
+        char title[48];
+        snprintf(title, sizeof title, "Untitled %d", ++a->untitled_no);
+        d->doc.name = ec_strdup(title);
+    }
+    a->last_active = a->active;
+    a->active = index;
+    return index;
+}
+
+/* A loaded document joins the open ones: at the end, or in the place of the
+ * empty untitled document that is showing. A file that is open already is
+ * shown instead of being opened twice. */
+static bool ec_attach(ec_app *a, ec_doc *doc) {
+    ec_document *d;
+    int index;
+    if (doc->path) {
+        for (int i = 0; i < a->count; i++) {
+            if (a->docs[i].doc.path && strcmp(a->docs[i].doc.path, doc->path) == 0) {
+                ec_app_activate(a, i);
+                ec_doc_free(doc);
+                return true;
+            }
+        }
+    }
+    index = a->active >= 0 && ec_view_is_new(a, a->active) ? a->active : a->count;
+    if (index == a->count && !ec_room_for(a, a->count + 1)) return false;
+    d = &a->docs[index];
+    if (index == a->count) a->count++;
+    else ec_doc_free(&d->doc);
+    memset(d, 0, sizeof *d);
+    d->doc = *doc;
+    ec_view_start(&d->view, &d->doc);
+    ec_restore_place(a, d);
+    a->last_active = a->active;
+    a->active = index;
+    return true;
+}
+
+bool ec_app_open_text(ec_app *a, const char *path, const char *text, size_t len) {
+    ec_doc doc;
+    ec_eol eol;
+    memset(&doc, 0, sizeof doc);
+    ec_doc_init(&doc);
+    if (!ec_doc_set_text(&doc, text, len)) { ec_doc_free(&doc); return false; }
+    eol = ec_doc_detect_eol(&doc);
+    doc.eol = eol == (ec_eol)-1 ? doc.eol : eol;
+    if (path && !ec_doc_set_path(&doc, path)) { ec_doc_free(&doc); return false; }
+    return ec_attach(a, &doc);
+}
+
+bool ec_app_open(ec_app *a, const char *path) {
+    ec_doc doc;
+    char err[200];
+    if (!path || !*path) return false;
+    memset(&doc, 0, sizeof doc);
+    ec_doc_init(&doc);
+    if (!ec_doc_load(&doc, path, err, sizeof err)) {
+        ec_doc_free(&doc);
+        ec_app_statusf(a, "%s", err);
+        return false;
+    }
+    if (!ec_attach(a, &doc)) { ec_doc_free(&doc); return false; }
+    ec_app_set_recent(a, path);
+    return true;
+}
+
+bool ec_app_save(ec_app *a, int index) {
+    ec_document *d = ec_doc_at(a, index);
+    char path[EC_PATH_MAX], err[200];
+    if (!d) return false;
+    if (!d->doc.path) {                             /* no name yet: ask for one */
+        path[0] = 0;
+        if (!a->pick_file || !a->pick_file(a, true, path, sizeof path) || !path[0]) return false;
+        if (!ec_doc_set_path(&d->doc, path)) return false;
+    }
+    if (!ec_doc_save(&d->doc, d->doc.path, err, sizeof err)) { ec_status(a, err); return false; }
+    ec_app_set_recent(a, d->doc.path);
+    ec_app_statusf(a, "Saved %s", d->doc.name ? d->doc.name : d->doc.path);
+    return true;
+}
+
+/* read the file again: the caret stays where it was, as far as the new text goes */
+static bool ec_reload(ec_app *a, int index) {
+    ec_document *d = ec_doc_at(a, index);
+    ec_doc doc;
+    char err[200];
+    size_t caret, anchor;
+    if (!d || !d->doc.path) return false;
+    memset(&doc, 0, sizeof doc);
+    ec_doc_init(&doc);
+    if (!ec_doc_load(&doc, d->doc.path, err, sizeof err)) { ec_doc_free(&doc); ec_status(a, err); return false; }
+    caret = d->view.caret;
+    anchor = d->view.anchor;
+    ec_doc_free(&d->doc);
+    d->doc = doc;
+    d->view.doc = &d->doc;
+    if (caret > doc.len) caret = doc.len;
+    if (anchor > doc.len) anchor = doc.len;
+    ec_view_select(&d->view, anchor, caret);
+    return true;
+}
+
+/* -------------------------------------------------------------- closing ---- */
+static void ec_adjust(int *value, int removed, int count) {
+    if (*value == removed) *value = -1;
+    else if (*value > removed) (*value)--;
+    if (*value >= count) *value = count - 1;
+}
+
+static void ec_close_now(ec_app *a, int index) {
+    ec_document *d = ec_doc_at(a, index);
+    if (!d) return;
+    ec_remember_place(a, d);
+    ec_doc_free(&d->doc);
+    memmove(&a->docs[index], &a->docs[index + 1], (size_t)(a->count - index - 1) * sizeof(ec_document));
+    a->count--;
+    ec_relink(a);
+    if (a->active == index) a->active = index < a->count ? index : index - 1;   /* the tab that took its place, or the one before */
+    else ec_adjust(&a->active, index, a->count);
+    ec_adjust(&a->last_active, index, a->count);
+    ec_adjust(&a->ask_doc, index, a->count);
+    ec_adjust(&a->ask_target, index, a->count);
+    ec_adjust(&a->keep, index, a->count);
+    if (a->discard == index) a->discard = -1;
+}
+
+/* Close every document of a scope, asking before one with changes is thrown
+ * away. When the answer is needed the function returns with the question
+ * set (a->ask) and comes back here when it has been given. */
+static void ec_close_scope(ec_app *a, int scope) {
+    for (;;) {
+        int target = -1;
+        for (int i = 0; i < a->count && target < 0; i++) {
+            bool in = scope == EC_ASK_CLOSE ? i == a->ask_target : scope == EC_ASK_CLOSE_OTHERS ? i != a->keep : true;
+            if (in) target = i;
+        }
+        if (target < 0) {                           /* nothing left to close */
+            a->ask = EC_ASK_NONE;
+            a->discard = -1;
+            if (scope == EC_ASK_EXIT) ec_app_quit(a);
+            return;
+        }
+        if (a->docs[target].doc.modified && a->discard != target) {
+            a->ask = scope;
+            a->ask_doc = target;
+            a->last_active = a->active;            /* show the document the question is about */
+            a->active = target;
+            return;
+        }
+        a->discard = -1;
+        ec_close_now(a, target);
+    }
+}
+
+void ec_app_close_tab(ec_app *a, int index) {
+    if (!ec_doc_at(a, index)) return;
+    a->ask_target = index;
+    a->discard = -1;
+    ec_close_scope(a, EC_ASK_CLOSE);
+}
+
+/* ------------------------------------------------------------ the commands ---- */
+static const char *ec_date(const char *format) {
+    static char buf[128];
+    time_t now = time(NULL);
+    strftime(buf, sizeof buf, format, localtime(&now));
+    return buf;
+}
+
+void ec_app_quit(ec_app *a) {
+    if (a->quit) a->quit(a);
+}
+
+static bool ec_save_all(ec_app *a) {
+    int shown = a->active;
+    for (int i = 0; i < a->count; i++) {
+        if (a->docs[i].doc.path && !a->docs[i].doc.modified) continue;
+        a->active = i;
+        if (!ec_app_save(a, i)) { a->active = shown; return false; }
+    }
+    a->active = shown < a->count ? shown : a->count - 1;
+    return true;
+}
+
+static void ec_set_eol(ec_app *a, ec_document *d, ec_eol eol) {
+    ec_view_set_eol(&d->view, eol);
+    ec_app_statusf(a, "Line breaks set to %s", ec_eol_name(eol));
+}
+
+static void ec_set_enc(ec_app *a, ec_document *d, ec_enc enc, const char *name) {
+    d->doc.enc = enc;
+    d->doc.modified = true;                         /* the file changes when the document is saved */
+    ec_app_statusf(a, "The document will be saved as %s", name);
+}
+
+bool ec_app_run(ec_app *a, int cmd) {
+    const ec_command *info = ec_command_info(cmd);
+    ec_document *d = ec_current(a);
+    ec_view *v = d ? &d->view : NULL;
+    bool done = true;
+    if (cmd <= EC_CMD_NONE || cmd >= EC_CMD_COUNT) return false;
+    if (!info->ready) { ec_app_statusf(a, "%s is not in this build yet", info->label ? info->label : "That"); return false; }
+    switch (cmd) {
+    /* ---- File ---- */
+    case EC_FILE_NEW_TEXT: ec_app_new(a); break;
+    case EC_FILE_NEW_HTML:
+        /* a new HTML page, the caret on the empty line of its body */
+        if (ec_app_new(a) >= 0) {
+            static const char body[] = "<body>\n";
+            size_t mark = (size_t)(strstr(ec_html_template, body) - ec_html_template) + sizeof body - 1;
+            d = ec_current(a);
+            if (ec_view_type(&d->view, ec_html_template, strlen(ec_html_template))) ec_view_select(&d->view, mark, mark);
+        }
+        break;
+    case EC_FILE_OPEN: {
+        char path[EC_PATH_MAX];
+        path[0] = 0;
+        if (a->pick_file && a->pick_file(a, false, path, sizeof path) && path[0]) ec_app_open(a, path);
+        break;
+    }
+    case EC_FILE_CLOSE: if (a->active >= 0) ec_app_close_tab(a, a->active); break;
+    case EC_FILE_CLOSE_ALL: case EC_WINDOW_CLOSE_ALL: a->discard = -1; ec_close_scope(a, EC_ASK_CLOSE_ALL); break;
+    case EC_FILE_CLOSE_OTHERS: a->keep = a->active; a->discard = -1; ec_close_scope(a, EC_ASK_CLOSE_OTHERS); break;
+    case EC_FILE_SAVE: if (d) ec_app_save(a, a->active); break;
+    case EC_FILE_SAVE_ALL: ec_save_all(a); break;
+    case EC_FILE_SAVE_AS: {
+        char path[EC_PATH_MAX], err[200];
+        path[0] = 0;
+        if (d && a->pick_file && a->pick_file(a, true, path, sizeof path) && path[0]) {
+            if (ec_doc_set_path(&d->doc, path) && ec_doc_save(&d->doc, path, err, sizeof err)) {
+                ec_app_set_recent(a, path);
+                ec_app_statusf(a, "Saved %s", d->doc.name);
+            } else ec_status(a, err);
+        }
+        break;
+    }
+    case EC_FILE_COPY_NAME:
+        if (d && d->doc.path) { cui_set_clipboard_text(ec_ui, d->doc.path); ec_app_statusf(a, "Copied %s", d->doc.path); }
+        else ec_status(a, "The document has no file name yet.");
+        break;
+    case EC_FILE_RELOAD_ALL:
+        for (int i = 0; i < a->count; i++) if (a->docs[i].doc.path && !a->docs[i].doc.modified) ec_reload(a, i);
+        ec_status(a, "Reloaded the documents without changes.");
+        break;
+    case EC_FILE_RECENT_CLEAR:
+        for (int i = 0; i < a->recent_count; i++) free(a->recent[i]);
+        a->recent_count = 0;
+        break;
+    case EC_FILE_SAVE_EXIT: if (ec_save_all(a)) ec_app_quit(a); break;
+    case EC_FILE_EXIT: a->discard = -1; ec_close_scope(a, EC_ASK_EXIT); break;
+
+    /* ---- Edit ---- */
+    case EC_EDIT_UNDO: done = v && ec_view_undo(v); break;
+    case EC_EDIT_REDO: done = v && ec_view_redo(v); break;
+    case EC_EDIT_UNDO_ALL: for (; v && ec_doc_can_undo(&d->doc);) ec_view_undo(v); break;
+    case EC_EDIT_REDO_ALL: for (; v && ec_doc_can_redo(&d->doc);) ec_view_redo(v); break;
+    case EC_EDIT_CUT: done = v && ec_view_cut(v); break;
+    case EC_EDIT_COPY: done = v && ec_view_copy(v); break;
+    case EC_EDIT_PASTE: done = v && ec_view_paste(v); break;
+    case EC_EDIT_DELETE: done = v && ec_view_delete(v); break;
+    case EC_EDIT_DELETE_WORD: done = v && ec_view_delete_word(v); break;
+    case EC_EDIT_DELETE_LINE: done = v && ec_view_delete_line(v); break;
+    case EC_EDIT_DELETE_TO_END_WORD: done = v && ec_view_delete_word_end(v); break;
+    case EC_EDIT_DELETE_TO_END_LINE: done = v && ec_view_delete_to_line_end(v); break;
+    case EC_EDIT_DELETE_WORD_BACK: done = v && ec_view_delete_word_left(v); break;
+    case EC_EDIT_DELETE_DUPLICATED_LINES: done = v && ec_view_map_lines(v, EC_LINES_DROP_DUPLICATES); break;
+    case EC_EDIT_DELETE_BLANK_LINES: done = v && ec_view_map_lines(v, EC_LINES_DROP_BLANK); break;
+    case EC_EDIT_SELECT_WORD: if (v) ec_view_select_word(v); break;
+    case EC_EDIT_SELECT_LINE: if (v) ec_view_select_line(v); break;
+    case EC_EDIT_SELECT_ALL: if (v) ec_view_select_all(v); break;
+    case EC_EDIT_TRIM_TRAILING: done = v && ec_view_map_lines(v, EC_LINES_TRIM_TRAILING); break;
+    case EC_EDIT_TABS_TO_SPACES: done = v && ec_view_map_lines(v, EC_LINES_TABS_TO_SPACES); break;
+    case EC_EDIT_SPACES_TO_TABS: done = v && ec_view_map_lines(v, EC_LINES_SPACES_TO_TABS); break;
+    case EC_EDIT_LEADING_SPACES_TO_TABS: done = v && ec_view_map_lines(v, EC_LINES_LEADING_SPACES_TO_TABS); break;
+    case EC_EDIT_REMOVE_LEADING: done = v && ec_view_map_lines(v, EC_LINES_STRIP_LEADING); break;
+    case EC_EDIT_JOIN_LINES: done = v && ec_view_join_lines(v); break;
+    case EC_EDIT_INCREASE_INDENT: done = v && ec_view_indent(v, 1); break;
+    case EC_EDIT_DECREASE_INDENT: done = v && ec_view_indent(v, -1); break;
+    case EC_EDIT_UPPER: done = v && ec_view_change_case(v, EC_CASE_UPPER); break;
+    case EC_EDIT_LOWER: done = v && ec_view_change_case(v, EC_CASE_LOWER); break;
+    case EC_EDIT_INVERT_CASE: done = v && ec_view_change_case(v, EC_CASE_INVERT); break;
+    case EC_EDIT_CAPITALIZE: done = v && ec_view_change_case(v, EC_CASE_CAPITALIZE); break;
+    case EC_EDIT_DATE: case EC_EDIT_DATE_LONG: case EC_EDIT_TIME: case EC_EDIT_TIME_LONG: {
+        /* Edit > Insert: the date and the time as the short and the long form give them */
+        const char *text = ec_date(cmd == EC_EDIT_DATE ? "%m/%d/%Y" : cmd == EC_EDIT_DATE_LONG ? "%A, %B %d, %Y" :
+                                 cmd == EC_EDIT_TIME ? "%H:%M" : "%H:%M:%S");
+        done = v && ec_view_type(v, text, strlen(text));
+        break;
+    }
+    case EC_EDIT_TRANSPOSE: done = v && ec_view_transpose(v); break;
+    case EC_EDIT_DUPLICATE_LINE: done = v && ec_view_duplicate_line(v); break;
+    case EC_EDIT_MOVE_UP: done = v && ec_view_move_lines(v, true); break;
+    case EC_EDIT_MOVE_DOWN: done = v && ec_view_move_lines(v, false); break;
+    case EC_EDIT_CHARACTER_COUNT:
+        if (d) {
+            /* characters, not bytes: the bytes after the first of a UTF-8 character are not counted */
+            size_t x, y, from, to, chars = 0;
+            ec_view_sel(v, &x, &y);
+            from = x != y ? x : 0;
+            to = x != y ? y : d->doc.len;
+            for (size_t i = from; i < to; i++) if (((unsigned char)ec_doc_char(&d->doc, i) & 0xC0) != 0x80) chars++;
+            if (x != y) ec_app_statusf(a, "%lu characters selected", (unsigned long)chars);
+            else ec_app_statusf(a, "%lu characters in %lu lines", (unsigned long)chars, (unsigned long)ec_doc_line_count(&d->doc));
+        }
+        break;
+
+    /* ---- View ---- */
+    case EC_VIEW_TOOLBAR: a->show_toolbar = !a->show_toolbar; break;
+    case EC_VIEW_STATUS_BAR: a->show_status_bar = !a->show_status_bar; break;
+    case EC_VIEW_DOCUMENT_TABS: a->show_tabs = !a->show_tabs; break;
+    case EC_VIEW_LINE_NUMBER: a->show_line_numbers = !a->show_line_numbers; break;
+    case EC_VIEW_RULER: a->show_ruler = !a->show_ruler; break;
+    case EC_VIEW_ZOOM_CTRL_WHEEL: a->zoom_ctrl_wheel = !a->zoom_ctrl_wheel; break;
+    case EC_VIEW_FONT_LARGER: if (a->font_size < 72) a->font_size += 1; break;
+    case EC_VIEW_FONT_SMALLER: if (a->font_size > 6) a->font_size -= 1; break;
+
+    /* ---- Document ---- */
+    case EC_DOC_AUTO_INDENT: if (v) { v->auto_indent = !v->auto_indent; ec_app_statusf(a, "Auto indent %s", v->auto_indent ? "on" : "off"); } break;
+    case EC_DOC_EOL_PC: if (v) ec_set_eol(a, d, EC_EOL_CRLF); break;
+    case EC_DOC_EOL_UNIX: if (v) ec_set_eol(a, d, EC_EOL_LF); break;
+    case EC_DOC_EOL_MAC: if (v) ec_set_eol(a, d, EC_EOL_CR); break;
+    case EC_DOC_ENC_UTF8: if (d) ec_set_enc(a, d, EC_ENC_UTF8, "UTF-8"); break;
+    case EC_DOC_ENC_UTF8_BOM: if (d) ec_set_enc(a, d, EC_ENC_UTF8_BOM, "UTF-8 with a byte order mark"); break;
+    case EC_DOC_ENC_UTF16LE: if (d) ec_set_enc(a, d, EC_ENC_UTF16LE, "UTF-16 little endian"); break;
+    case EC_DOC_ENC_UTF16BE: if (d) ec_set_enc(a, d, EC_ENC_UTF16BE, "UTF-16 big endian"); break;
+    case EC_DOC_ENC_SYSTEM: if (d) ec_set_enc(a, d, EC_ENC_SYSTEM, "the system code page"); break;
+    case EC_DOC_READ_ONLY:
+        if (d) { d->doc.read_only = !d->doc.read_only; ec_app_statusf(a, "Read only %s", d->doc.read_only ? "on" : "off"); }
+        break;
+    case EC_DOC_RELOAD:
+        if (d && d->doc.path) {
+            if (d->doc.modified) { ec_status(a, "The document has changes. Save them, or use Undo after reloading."); done = false; }
+            else done = ec_reload(a, a->active);
+        } else done = false;
+        break;
+
+    /* ---- Window ---- */
+    case EC_WINDOW_NEXT: if (a->count > 1) ec_app_activate(a, (a->active + 1) % a->count); break;
+    case EC_WINDOW_PREV: if (a->count > 1) ec_app_activate(a, (a->active + a->count - 1) % a->count); break;
+    case EC_WINDOW_LAST_VISITED:
+        if (a->last_active >= 0 && a->last_active != a->active) ec_app_activate(a, a->last_active);
+        break;
+    case EC_WINDOW_1: case EC_WINDOW_2: case EC_WINDOW_3: case EC_WINDOW_4: case EC_WINDOW_5:
+    case EC_WINDOW_6: case EC_WINDOW_7: case EC_WINDOW_8: case EC_WINDOW_9:
+        ec_app_activate(a, cmd - EC_WINDOW_1);
+        break;
+
+    /* ---- Help ---- */
+    case EC_HELP_ABOUT: a->about_open = true; break;
+
+    default:
+        done = false;
+        break;
+    }
+    return done;
+}
+
+/* --------------------------------------------------------- input queue ---- */
+/* What the input hook took since the last frame, in order. */
+enum { EV_COMMAND, EV_KEY, EV_TEXT };
+#define EC_QUEUE_MAX 1024
+typedef struct { uint8_t kind, key; int16_t mods; int16_t cmd; char *text; } ec_event;
+static ec_event ec_queue[EC_QUEUE_MAX];
+static int ec_queue_count;
+static bool ec_consumed[CUI_KEY_COUNT];       /* keys whose press the hook took: their release is taken too */
+
+static bool ec_queue_add(uint8_t kind, uint8_t key, int mods, int cmd, const char *text) {
+    ec_event *e;
+    char *copy = NULL;
+    if (ec_queue_count >= EC_QUEUE_MAX) return false;
+    if (text) { copy = ec_strdup(text); if (!copy) return false; }
+    e = &ec_queue[ec_queue_count++];
+    e->kind = kind;
+    e->key = key;
+    e->mods = (int16_t)mods;
+    e->cmd = (int16_t)cmd;
+    e->text = copy;
+    return true;
+}
+
+/* The input hook: it decides who gets each key and queues what it takes. It
+ * builds nothing and runs nothing.
+ *
+ * The state it reads is that of the last frame built. So the rule for the
+ * editor is not "the editor has the keyboard" -- that flag takes a frame or
+ * two to come back after a dialog closed, and a key pressed meanwhile would
+ * be lost -- but "nothing else has it": no menu, no dialog, no text field.
+ * The editor is where typing goes by default. */
+static bool ec_editor_takes_keys(const ec_app *a) {
+    return !a->menu_open && !a->dialog_open && !a->field_focused;
+}
+
+static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
+    ec_app *a = (ec_app *)user;
+    int key = ev->key, mods, cmd;
+    (void)ui;
+    if (ev->kind == CUI_INPUT_TEXT) {
+        ec_document *d = ec_current(a);
+        if (!d || d->doc.read_only || !ec_editor_takes_keys(a)) return false;   /* a menu, a dialog or a text field has the keyboard */
+        return ec_queue_add(EV_TEXT, 0, 0, 0, ev->text);
+    }
+    if (ev->kind != CUI_INPUT_KEY || key <= 0 || key >= CUI_KEY_COUNT) return false;
+    if (!ev->down) { if (ec_consumed[key]) { ec_consumed[key] = false; return true; } return false; }
+    if (!ec_editor_takes_keys(a)) return false;        /* the keys belong to the menu, the dialog or the field */
+    mods = ev->mods & (CUI_MOD_CTRL | CUI_MOD_SHIFT | CUI_MOD_ALT | CUI_MOD_SUPER);
+    cmd = ec_command_lookup(mods, key);
+    if (cmd != EC_CMD_NONE) {
+        if (ec_queue_add(EV_COMMAND, (uint8_t)key, mods, cmd, NULL)) { ec_consumed[key] = true; return true; }
+        return false;
+    }
+    if (ec_current(a) && ec_editor_handles(mods, key) && ec_queue_add(EV_KEY, (uint8_t)key, mods, 0, NULL)) {
+        ec_consumed[key] = true;
+        return true;
+    }
+    return false;
+}
+
+static void ec_run_queue(ec_app *a) {
+    int count = ec_queue_count;
+    ec_queue_count = 0;
+    for (int i = 0; i < count; i++) {
+        ec_event *e = &ec_queue[i];
+        ec_document *d = ec_current(a);
+        if (e->kind == EV_COMMAND) ec_app_run(a, e->cmd);
+        else if (d && e->kind == EV_KEY) ec_editor_key(&d->view, e->mods, e->key);
+        else if (d && e->kind == EV_TEXT && e->text) ec_view_type(&d->view, e->text, strlen(e->text));
+        free(e->text);
+        e->text = NULL;
+    }
+}
+
+/* -------------------------------------------------------------- dialogs ---- */
+/* The answer to the question of a document's changes: 1 saves them, 2 throws
+ * them away, 3 closes nothing. The dialog gives it; so may anything else. */
+void ec_app_answer(ec_app *a, int answer) {
+    if (a->ask == EC_ASK_NONE || !ec_doc_at(a, a->ask_doc)) { a->ask = EC_ASK_NONE; return; }
+    if (answer == 3 || (answer == 1 && !ec_app_save(a, a->ask_doc))) { a->ask = EC_ASK_NONE; return; }
+    if (answer == 2) a->discard = a->ask_doc;
+    ec_close_scope(a, a->ask);
+}
+
+static void ec_ask_dialog(cui_ctx *ui, ec_app *a) {
+    int answer = 0;                                 /* 1 save, 2 do not save, 3 cancel */
+    bool open = true;
+    char text[300];
+    if (a->ask == EC_ASK_NONE || !ec_doc_at(a, a->ask_doc)) { a->ask = EC_ASK_NONE; return; }
+    a->dialog_open = true;
+    snprintf(text, sizeof text, "Save the changes to %s before closing it?", a->docs[a->ask_doc].doc.name ? a->docs[a->ask_doc].doc.name : "the document");
+    cui_dialog(ui, "EditCraft", &open, .description = text, .persistent = true, .no_close_button = true) {
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "Save", .variant = CUI_BUTTON_PRIMARY)) answer = 1;
+            if (cui_button(ui, "Don't save")) answer = 2;
+            if (cui_button(ui, "Cancel")) answer = 3;
+        }
+    }
+    ec_app_answer(a, answer);                       /* no answer yet: nothing happens, the question stays */
+}
+
+static void ec_about_dialog(cui_ctx *ui, ec_app *a) {
+    a->dialog_open = true;
+    cui_dialog(ui, "About EditCraft", &a->about_open,
+               .description = "EditCraft 0.1: a text editor with the commands of EditPlus, on the CUI interface library.") {
+        cui_dialog_footer(ui) { if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) a->about_open = false; }
+    }
+}
+
+static void ec_no_document(cui_ctx *ui, ec_app *a) {
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
+        cui_spacer(ui);
+        if (cui_empty_state(ui, "No document is open", .icon = CUI_ICON_FILE_TEXT,
+                            .description = "New creates an empty document. Open shows a file of yours.", .action = "New document"))
+            ec_app_new(a);
+        cui_spacer(ui);
+    }
+}
+
+/* --------------------------------------------------------------- frame ---- */
+void ec_app_frame(cui_ctx *ui, ec_app *a) {
+    static char title[EC_PATH_MAX + 64];
+    char wanted[EC_PATH_MAX + 64];
+    ec_document *d;
+    ec_ui = ui;
+    if (!a->hook_set) { cui_set_input_hook(ui, ec_input, a); a->hook_set = true; }
+
+    /* 1. what the input hook queued */
+    ec_relink(a);
+    ec_run_queue(a);
+
+    /* 2. the editor keeps the keyboard unless a menu, a dialog or a field has it */
+    d = ec_current(a);
+    if (d && a->editor_id && !a->dialog_open && !a->menu_open && !a->editor_focused && !a->field_focused)
+        cui_request_component_focus(ui, a->editor_id);
+
+    /* 3. the interface */
+    a->menu_open = false;
+    a->dialog_open = false;
+    cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
+        ec_menu_bar(ui, a);
+        if (a->show_toolbar) ec_toolbar(ui, a);
+        if (d) ec_editor(ui, a); else ec_no_document(ui, a);
+        if (a->show_tabs) ec_doc_tabs(ui, a);
+        if (a->show_status_bar) ec_status_bar(ui, a);
+    }
+    ec_ask_dialog(ui, a);
+    if (a->about_open) ec_about_dialog(ui, a);
+
+    d = ec_current(a);
+    a->editor_focused = d && a->editor_id && cui_component_has_input(ui, a->editor_id);
+    a->field_focused = cui_wants_keyboard(ui) && !a->editor_focused;
+
+    if (a->set_title) {
+        if (d) snprintf(wanted, sizeof wanted, "%s%s - EditCraft", d->doc.name ? d->doc.name : "Untitled", d->doc.modified ? " *" : "");
+        else snprintf(wanted, sizeof wanted, "EditCraft");
+        if (strcmp(wanted, title) != 0) { snprintf(title, sizeof title, "%s", wanted); a->set_title(a, title); }
+    }
+}
+
+/* --------------------------------------------------------- lifetime ---- */
+void ec_app_init(ec_app *a, const char *config_dir) {
+    memset(a, 0, sizeof *a);
+    a->active = a->last_active = a->ask_doc = a->ask_target = a->keep = a->discard = -1;
+    a->show_toolbar = a->show_status_bar = a->show_tabs = a->show_line_numbers = a->zoom_ctrl_wheel = true;
+    a->font_size = 13;
+    if (config_dir) a->config_dir = ec_strdup(config_dir);
+    ec_commands_init();
+}
+
+void ec_app_free(ec_app *a) {
+    for (int i = 0; i < a->count; i++) ec_doc_free(&a->docs[i].doc);
+    free(a->docs);
+    for (int i = 0; i < a->recent_count; i++) free(a->recent[i]);
+    free(a->config_dir);
+    memset(a, 0, sizeof *a);
+}

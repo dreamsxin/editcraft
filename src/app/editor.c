@@ -1,0 +1,339 @@
+/* ec_editor: the editor widget. It draws one document's view on a canvas and
+ * gives the pointer and the wheel to the view; the keys and the typed text
+ * arrive through the app's input hook (ec_editor_key, ec_view_type).
+ *
+ * Everything is laid out on a fixed grid: a cell is one character wide, a
+ * tab is as wide as the cells up to the next tab stop, and a wide character
+ * of an East Asian script takes two cells. Text is drawn cell by cell for
+ * those, and a run at a time for the rest, so the caret always lands where
+ * the text is. */
+#include "app/app.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    cui_id wheel;               /* the wheel region: the text area takes the wheel */
+    bool dragging;              /* the pointer is down: it selects as it moves */
+    float press_x, press_y;     /* where the pointer went down, in the canvas */
+    float last_x, last_y;       /* where it was last frame */
+    double click_time;
+    int clicks;                 /* 1, 2 (a word) or 3 (a line) */
+    size_t seen_caret, seen_anchor;
+    /* the geometry of the frame being built, in window points */
+    int gutter, ruler_h, line_h;
+    float char_w, size;
+    cui_rect text;              /* where the text starts: after the gutter, under the ruler */
+    int max_scroll;
+    float wheel_lines;          /* fractions of a line a trackpad sends */
+} ec_editor_state;
+
+static ec_editor_state st;
+
+static int ec_digits(size_t n) {
+    int d = 1;
+    while (n >= 10) { n /= 10; d++; }
+    return d;
+}
+
+/* the position in the document under a point of the window */
+static size_t ec_hit(const ec_view *v, float x, float y) {
+    int row = (int)((y - st.text.y) / (float)st.line_h);
+    size_t line = v->top_line + (size_t)(row > 0 ? row : 0);
+    float col = (x - st.text.x + (float)v->scroll_x) / st.char_w;
+    return ec_view_pos_at(v, line, (int)(col > 0 ? col : 0));
+}
+
+static float ec_snap(cui_ctx *ui, float x) {       /* on a pixel edge, so text does not shimmer */
+    float s = cui_dpi_scale(ui);
+    return roundf(x * s) / s;
+}
+
+/* ------------------------------------------------------------- drawing ---- */
+typedef struct { ec_app *a; ec_view *v; ec_doc *d; bool focused; } ec_paint;
+
+static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, float x, float y, cui_color color) {
+    const ec_doc *d = p->d;
+    size_t start = ec_doc_line_start(d, line), end = ec_doc_line_end(d, line) - (size_t)ec_doc_line_term(d, line);
+    int ts = p->v->tab_size > 0 ? p->v->tab_size : 4, col = 0;
+    char run[512];
+    for (size_t i = start; i < end;) {
+        uint32_t cp = 0;
+        size_t len;
+        int w;
+        if (ec_doc_char(d, i) == '\t') { w = ts - col % ts; col += w; x += (float)w * st.char_w; i++; continue; }
+        len = (size_t)ec_doc_decode(d, i, &cp);
+        w = ec_char_width(cp);
+        if (w == 1 && (unsigned char)ec_doc_char(d, i) >= 0x20 && (unsigned char)ec_doc_char(d, i) < 0x7F) {
+            /* a run of one-cell characters that are plain to draw */
+            size_t n = 0;
+            while (i < end && n < sizeof run) {
+                char c = ec_doc_char(d, i);
+                if (c == '\t' || (unsigned char)c < 0x20 || (unsigned char)c >= 0x7F) break;
+                run[n++] = c;
+                i++;
+            }
+            if (x + (float)n * st.char_w > st.text.x && x < st.text.x + st.text.w)
+                cui_draw_text(ui, CUI_FONT_MONO, st.size, (cui_vec2){ ec_snap(ui, x), y }, color, run, (int)n);
+            col += (int)n;
+            x += (float)n * st.char_w;
+            continue;
+        }
+        if (w > 0) {                              /* a wide character: drawn on its own, in its two cells */
+            char one[4];
+            for (size_t k = 0; k < len && k < 4; k++) one[k] = ec_doc_char(d, i + k);
+            if (x + (float)w * st.char_w > st.text.x && x < st.text.x + st.text.w)
+                cui_draw_text(ui, CUI_FONT_MONO, st.size, (cui_vec2){ ec_snap(ui, x), y }, color, one, (int)(len < 4 ? len : 4));
+        }
+        col += w;
+        x += (float)w * st.char_w;
+        i += len;
+    }
+}
+
+static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
+    ec_paint *p = (ec_paint *)user;
+    const ec_view *v = p->v;
+    const ec_doc *d = p->d;
+    size_t first = v->top_line, rows = (size_t)(st.text.h / (float)st.line_h) + 1, n = ec_doc_line_count(d);
+    size_t caret_line = ec_view_caret_line(v), sel_a, sel_b;
+    bool sel = ec_view_has_sel(v);
+    float size = st.size, ty = ((float)st.line_h - size) * 0.5f;
+    cui_color text = CUI_COLOR_FOREGROUND, muted = CUI_COLOR_TEXT_MUTED;
+    char buf[64];
+    ec_view_sel(v, &sel_a, &sel_b);
+    cui_wheel_region(ui, st.wheel, st.text);      /* the text area is where the wheel scrolls (and zooms) */
+    cui_draw_rect(ui, (cui_rect){ r.x, r.y, r.w, r.h }, CUI_CORNERS(0), CUI_COLOR_BACKGROUND);
+    if (st.gutter > 0) {                          /* the line numbers, and the line beside them */
+        cui_draw_rect(ui, (cui_rect){ r.x, r.y, (float)st.gutter, r.h }, CUI_CORNERS(0), CUI_COLOR_SURFACE_MUTED);
+        cui_draw_rect(ui, (cui_rect){ ec_snap(ui, r.x + (float)st.gutter) - 1, r.y, 1, r.h }, CUI_CORNERS(0), CUI_COLOR_BORDER_SUBTLE);
+    }
+    if (p->a->show_ruler) {                       /* a tick at every tab stop, longer every five */
+        int ts = v->tab_size > 0 ? v->tab_size : 4;
+        float x0 = st.text.x;
+        cui_draw_rect(ui, (cui_rect){ st.text.x, r.y, st.text.w, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_SURFACE_MUTED);
+        cui_draw_rect(ui, (cui_rect){ st.text.x, r.y + (float)st.line_h - 1, st.text.w, 1 }, CUI_CORNERS(0), CUI_COLOR_BORDER_SUBTLE);
+        for (int k = 0; ; k++) {
+            float x = ec_snap(ui, x0 + (float)(k * ts) * st.char_w - (float)v->scroll_x);
+            if (x > st.text.x + st.text.w) break;
+            if (x >= st.text.x) cui_draw_rect(ui, (cui_rect){ x, r.y + (k % 5 ? 10.0f : 6.0f), 1, (float)st.line_h - (k % 5 ? 10.0f : 6.0f) - 1 }, CUI_CORNERS(0), CUI_COLOR_BORDER_STRONG);
+        }
+    }
+    for (size_t row = 0; row < rows && first + row < n; row++) {
+        size_t line = first + row, ls = ec_doc_line_start(d, line);
+        size_t le = ls + ec_view_line_len(v, line), lt = ec_doc_line_end(d, line);
+        float y = st.text.y + (float)row * (float)st.line_h;
+        if (line == caret_line && !sel)           /* the line the caret is on */
+            cui_draw_rect(ui, (cui_rect){ st.text.x, y, st.text.w, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_SURFACE_MUTED);
+        if (st.gutter > 0) {
+            int len = snprintf(buf, sizeof buf, "%lu", (unsigned long)(line + 1));
+            float w = cui_measure_text(ui, CUI_FONT_MONO, size, buf, len).width;
+            cui_draw_text(ui, CUI_FONT_MONO, size, (cui_vec2){ ec_snap(ui, r.x + (float)st.gutter - 12 - w), y + ty },
+                          line == caret_line ? text : muted, buf, len);
+        }
+        if (sel && sel_b > ls && sel_a < lt && sel_a < le + (size_t)ec_doc_line_term(d, line)) {
+            /* the part of the selection on this line: from its start, or the end of the line's text */
+            float x1 = sel_a <= ls ? st.text.x : st.text.x + (float)ec_view_col(v, sel_a) * st.char_w - (float)v->scroll_x;
+            float x2 = sel_b >= lt ? st.text.x + (float)ec_view_col(v, le) * st.char_w - (float)v->scroll_x + st.char_w
+                                   : st.text.x + (float)ec_view_col(v, sel_b) * st.char_w - (float)v->scroll_x;
+            if (x1 < st.text.x) x1 = st.text.x;
+            if (x2 > st.text.x + st.text.w) x2 = st.text.x + st.text.w;
+            if (x2 > x1) cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x1), y, ec_snap(ui, x2) - ec_snap(ui, x1), (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_ACCENT_SUBTLE);
+        }
+        ec_draw_line(ui, p, line, st.text.x - (float)v->scroll_x, y + ty, text);
+    }
+    if (p->focused && st.gutter > 0) {            /* a mark in the gutter beside the caret's line */
+        float y = st.text.y + (float)(caret_line - first) * (float)st.line_h;
+        cui_draw_rect(ui, (cui_rect){ r.x, y, 3, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_ACCENT);
+    }
+    if (p->focused && cui_caret_visible(ui) && caret_line >= first && caret_line < first + rows) {
+        float x = st.text.x + (float)ec_view_col(v, v->caret) * st.char_w - (float)v->scroll_x;
+        float y = st.text.y + (float)(caret_line - first) * (float)st.line_h;
+        cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x) - 0.75f, y, 1.5f, (float)st.line_h }, CUI_CORNERS(0.75f), CUI_COLOR_FOREGROUND);
+    }
+}
+
+/* --------------------------------------------------------------- input ---- */
+bool ec_editor_handles(int mods, int key) {
+    int plain = mods & ~CUI_MOD_SHIFT;
+    if (plain == 0) {
+        switch (key) {
+        case CUI_KEY_LEFT: case CUI_KEY_RIGHT: case CUI_KEY_UP: case CUI_KEY_DOWN:
+        case CUI_KEY_HOME: case CUI_KEY_END: case CUI_KEY_PAGE_UP: case CUI_KEY_PAGE_DOWN:
+        case CUI_KEY_BACKSPACE: case CUI_KEY_DELETE: case CUI_KEY_ENTER: case CUI_KEY_TAB: case CUI_KEY_INSERT:
+            return true;
+        default: return false;                    /* the letters, the digits and the signs come as text */
+        }
+    }
+    return plain == CUI_MOD_CTRL && (key == CUI_KEY_LEFT || key == CUI_KEY_RIGHT || key == CUI_KEY_HOME || key == CUI_KEY_END);
+}
+
+bool ec_editor_key(ec_view *v, int mods, int key) {
+    bool shift = (mods & CUI_MOD_SHIFT) != 0;
+    int plain = mods & ~CUI_MOD_SHIFT;
+    if (plain == 0) {
+        switch (key) {
+        case CUI_KEY_LEFT: ec_view_left(v, shift); return true;
+        case CUI_KEY_RIGHT: ec_view_right(v, shift); return true;
+        case CUI_KEY_UP: ec_view_up(v, shift); return true;
+        case CUI_KEY_DOWN: ec_view_down(v, shift); return true;
+        case CUI_KEY_HOME: ec_view_home(v, shift); return true;
+        case CUI_KEY_END: ec_view_end(v, shift); return true;
+        case CUI_KEY_PAGE_UP: ec_view_page_up(v, shift); return true;
+        case CUI_KEY_PAGE_DOWN: ec_view_page_down(v, shift); return true;
+        case CUI_KEY_BACKSPACE: ec_view_backspace(v); return true;
+        case CUI_KEY_DELETE: ec_view_delete(v); return true;
+        case CUI_KEY_ENTER: ec_view_newline(v); return true;
+        case CUI_KEY_TAB:
+            if (shift) ec_view_indent(v, -1);     /* Shift+Tab takes a level of indentation away */
+            else ec_view_tab(v);
+            return true;
+        case CUI_KEY_INSERT: v->overtype = !v->overtype; return true;   /* Insert: write over the text */
+        default: return false;
+        }
+    }
+    if (plain == CUI_MOD_CTRL) {
+        switch (key) {
+        case CUI_KEY_LEFT: ec_view_word_left(v, shift); return true;
+        case CUI_KEY_RIGHT: ec_view_word_right(v, shift); return true;
+        case CUI_KEY_HOME: ec_view_doc_home(v, shift); return true;
+        case CUI_KEY_END: ec_view_doc_end(v, shift); return true;
+        default: return false;
+        }
+    }
+    return false;
+}
+
+/* --------------------------------------------------------------- frame ---- */
+static void ec_editor_menu(cui_ctx *ui, ec_app *a);
+
+void ec_editor(cui_ctx *ui, ec_app *a) {
+    ec_document *doc = &a->docs[a->active];
+    ec_view *v = &doc->view;
+    ec_doc *d = &doc->doc;
+    ec_paint data;
+    cui_id id = cui_make_id(ui, "editor");
+    cui_rect r = cui_get_rect(ui, id);
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MONO, a->font_size, "M", 1);
+    cui_canvas_result res;
+    cui_vec2 wheel;
+    bool focused, shift;
+    size_t n = ec_doc_line_count(d);
+
+    a->editor_id = id;
+    st.wheel = cui_make_id(ui, "editor wheel");
+    if (r.w <= 0 || r.h <= 0) { cui_vec2 s = cui_viewport_size(ui); r = (cui_rect){ 0, 0, s.x, s.y }; }
+
+    /* the grid */
+    st.size = a->font_size;
+    st.char_w = m.width;
+    st.line_h = (int)(m.height + 0.5f);
+    st.gutter = a->show_line_numbers ? (int)((float)(ec_digits(n) + 2) * st.char_w + 12) : 0;
+    st.ruler_h = a->show_ruler ? st.line_h : 0;
+    st.text = (cui_rect){ r.x + (float)st.gutter, r.y + (float)st.ruler_h, r.w - (float)st.gutter, r.h - (float)st.ruler_h };
+    v->m.line_h = st.line_h;
+    v->m.char_w = (int)ceilf(st.char_w);
+    v->m.view_h = (int)st.text.h;
+    v->m.view_w = (int)st.text.w;
+    /* how far the text goes sideways: the longest line in view (and a little more) */
+    {
+        int widest = 0;
+        size_t last = n < v->top_line + 200 ? n : v->top_line + 200;
+        for (size_t l = v->top_line; l < last; l++) { int w = ec_view_col(v, ec_doc_line_start(d, l) + ec_view_line_len(v, l)); if (w > widest) widest = w; }
+        st.max_scroll = (int)((float)widest * st.char_w - st.text.w + 2 * st.char_w);
+        if (st.max_scroll < 0) st.max_scroll = 0;
+    }
+
+    /* the wheel: lines up and down, sideways with Shift or with a trackpad; Ctrl zooms when told to */
+    if (cui_wheel_take(ui, st.wheel, &wheel)) {
+        if (a->zoom_ctrl_wheel && (cui_key_mods(ui) & CUI_MOD_CTRL)) {
+            float size = a->font_size * powf(1.15f, wheel.y);
+            if (size < 6) size = 6;
+            if (size > 72) size = 72;
+            a->font_size = roundf(size);
+        } else {
+            st.wheel_lines += wheel.y;
+            if (cui_key_mods(ui) & CUI_MOD_SHIFT) v->scroll_x += (int)(-wheel.y * 3 * st.char_w);
+            v->scroll_x += (int)(-wheel.x * 3 * st.char_w);
+            if (fabsf(st.wheel_lines) >= 1) { ec_view_scroll_lines(v, (int)st.wheel_lines); st.wheel_lines -= (float)(int)st.wheel_lines; }
+        }
+    }
+    if (v->scroll_x > st.max_scroll) v->scroll_x = st.max_scroll;
+    if (v->scroll_x < 0) v->scroll_x = 0;
+    if (v->top_line + 1 > n) v->top_line = n - 1;
+
+    /* what the painter needs: it runs when the frame is laid out, on a copy of this */
+    focused = cui_component_has_input(ui, id);
+    shift = (cui_key_mods(ui) & CUI_MOD_SHIFT) != 0;
+    data.a = a;
+    data.v = v;
+    data.d = d;
+    data.focused = focused;
+    res = cui_canvas_ex(ui, "editor", CUI_FILL, CUI_FILL, ec_paint_editor, &data, sizeof data,
+                        &(cui_canvas_opts){ .focusable = true, .component_input = true });
+
+    /* the pointer: a click places the caret, the second click selects a word, the third a line; dragging selects */
+    if (res.pressed) {
+        size_t pos = ec_hit(v, r.x + res.mouse.x, r.y + res.mouse.y);
+        double now = cui_time(ui);
+        if (now - st.click_time < 0.4 && fabsf(res.mouse.x - st.press_x) < 4 && fabsf(res.mouse.y - st.press_y) < 4) st.clicks++;
+        else st.clicks = 1;
+        st.click_time = now;
+        st.press_x = st.last_x = res.mouse.x;
+        st.press_y = st.last_y = res.mouse.y;
+        st.dragging = true;
+        ec_view_move(v, pos, shift);
+        if (st.clicks >= 3) ec_view_select_line(v);
+        else if (st.clicks == 2) ec_view_select_word(v);
+        if (!focused) cui_request_component_focus(ui, id);
+    } else if (st.dragging) {
+        if (!cui_mouse_down(ui, CUI_MOUSE_LEFT)) st.dragging = false;
+        else if (res.mouse.x != st.last_x || res.mouse.y != st.last_y) {
+            st.last_x = res.mouse.x;
+            st.last_y = res.mouse.y;
+            ec_view_move(v, ec_hit(v, r.x + res.mouse.x, r.y + res.mouse.y), true);
+        }
+    }
+
+    /* the caret moved: keep it in view, and start the blink again */
+    if (v->caret != st.seen_caret || v->anchor != st.seen_anchor) {
+        bool moved = v->caret != st.seen_caret;
+        st.seen_caret = v->caret;
+        st.seen_anchor = v->anchor;
+        if (moved) cui_caret_moved(ui);
+        ec_view_ensure_visible(v);
+        if (v->scroll_x > st.max_scroll) v->scroll_x = st.max_scroll;
+    }
+
+    if (focused) {
+        float x = st.text.x + (float)ec_view_col(v, v->caret) * st.char_w - (float)v->scroll_x;
+        float y = st.text.y + (float)(ec_view_caret_line(v) - v->top_line) * (float)st.line_h;
+        cui_text_input(ui, (cui_rect){ x, y, 1, (float)st.line_h });   /* the input method's candidates open at the caret */
+    }
+    if (res.hovered) cui_set_cursor(ui, CUI_CURSOR_TEXT);
+
+    /* the right click opens the editor's menu, over the caret or the selection */
+    if (cui_mouse_clicked(ui, CUI_MOUSE_RIGHT) && res.hovered && !focused) cui_request_component_focus(ui, id);
+    cui_context_menu(ui, "editor-menu") {
+        a->menu_open = true;
+        ec_editor_menu(ui, a);
+    }
+}
+
+/* the commands of the editor's menu; the same ones as in the Edit menu */
+static void ec_editor_menu(cui_ctx *ui, ec_app *a) {
+    ec_document *d = &a->docs[a->active];
+    ec_view *v = &d->view;
+    bool sel = ec_view_has_sel(v), ro = d->doc.read_only;
+    if (cui_menu_item(ui, "Undo", .shortcut = "Ctrl+Z", .disabled = ro || !ec_doc_can_undo(&d->doc))) ec_app_run(a, EC_EDIT_UNDO);
+    if (cui_menu_item(ui, "Redo", .shortcut = "Ctrl+Y", .disabled = ro || !ec_doc_can_redo(&d->doc))) ec_app_run(a, EC_EDIT_REDO);
+    cui_menu_separator(ui);
+    if (cui_menu_item(ui, "Cut", .shortcut = "Ctrl+X", .disabled = ro || !sel)) ec_app_run(a, EC_EDIT_CUT);
+    if (cui_menu_item(ui, "Copy", .shortcut = "Ctrl+C", .disabled = !sel)) ec_app_run(a, EC_EDIT_COPY);
+    if (cui_menu_item(ui, "Paste", .shortcut = "Ctrl+V", .disabled = ro)) ec_app_run(a, EC_EDIT_PASTE);
+    if (cui_menu_item(ui, "Delete", .shortcut = "Delete", .disabled = ro)) ec_app_run(a, EC_EDIT_DELETE);
+    cui_menu_separator(ui);
+    if (cui_menu_item(ui, "Select All", .shortcut = "Ctrl+A")) ec_app_run(a, EC_EDIT_SELECT_ALL);
+}

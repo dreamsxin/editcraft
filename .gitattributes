@@ -1,0 +1,12 @@
+# Normalize the project's own text files (LF in the repository).
+* text=auto
+
+# The vendored CUI tree stays byte-exact: no line ending conversion in either
+# direction, so it always matches the upstream checkout it was taken from.
+third_party/cui/** -text
+
+# The research source material is data, not text to normalize.
+docs/附录/原始材料/** -text
+
+# Windows batch script wants CRLF.
+*.bat text eol=crlf

@@ -1,0 +1,35 @@
+# third_party
+
+## cui — [CUI](https://github.com/yappologistic/CUI)
+
+CUI 是本项目的界面库（MIT 许可，见 `cui/LICENSE`；第三方声明见 `cui/THIRD_PARTY.md`）。`cui/` 目录是上游仓库的一份**内嵌副本**，本项目的修改直接做在这份副本上。
+
+| | |
+| --- | --- |
+| 上游提交 | 见 `CUI_UPSTREAM_COMMIT`（`e0124ea`，2026-11-22，版本 1.4.0） |
+| 导出方式 | `git archive <commit>`，内容与上游一致；未带入 `docs/images/`（文档图片，约 39 MB）、`web/`（文档站）、`.github/` |
+| 构建接入 | 顶层 `CMakeLists.txt` 以子工程方式接入（`cui::cui`）；`-DEC_CUI_DIR=<路径>` 可改用别的 CUI 源码树 |
+| 测试 | `-DEC_CUI_TESTS=ON` 会构建并注册 CUI 自带的测试套件，用来检查对内嵌副本的修改有没有破坏原有行为 |
+
+### 本地对 CUI 的修改
+
+每项修改都记在这里，便于日后与上游同步。修改原则：**只做加法或修正错误，不改变既有 API 的行为**；每项都尽量能作为独立补丁提交回上游。
+
+| # | 状态 | 内容 | 原因 |
+| --- | --- | --- | --- |
+| C-1 | 完成 | 扩展 `cui_key`：补上 `[` `]` `\` `;` `'` `` ` ``、Insert、小键盘 0–9 与四则键；五个平台后端的按键映射与键名表同步 | 上游只有约 45 个键，EditPlus 的默认快捷键（`Ctrl+]`、`Ctrl+[`、`Ctrl+Num +/-`、`Ins`）无法识别 |
+| C-2 | 完成 | 新增 `cui_submenu()`：菜单/右键菜单内的多级子菜单（悬停停留展开、点击立即展开、键盘 右/Enter 展开、Left/Esc 收起）；弹出层关闭时连带关闭其子层 | 上游菜单是平铺的，EditPlus 的菜单几乎都是两级 |
+| C-3 | 完成 | 新增 `cui_text_input()` / `cui_caret_moved()` / `cui_caret_visible()`：自绘文本控件声明光标位置（输入法候选窗随之定位、按闪烁节奏唤醒）并查询光标是否可见 | 上游只在内部文本控件里做这两件事，公开 API 下的自绘控件拿不到 |
+| C-4 | 完成 | 菜单内容超过窗口高度时可滚动（面板高度上限改为窗口可用高度，内容装入滚动区；滚轮滚动，键盘高亮自动滚入视野） | 上游菜单面板高度上限固定 420 点，EditPlus 的 File、Edit > Format 等菜单会画出面板之外 |
+
+新增测试：`tests/test_submenu.c`（42 项检查）、`tests/test_text_input.c`（12 项检查）。
+
+### 与上游同步
+
+把上游检出到任意目录后运行：
+
+```
+tools/cui_local_changes.sh <上游源码目录>
+```
+
+它会生成 `third_party/CUI-LOCAL-CHANGES.patch`（内嵌副本相对上游的差异，忽略换行符差异）。
