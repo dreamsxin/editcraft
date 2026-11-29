@@ -50,6 +50,7 @@ endif()
 add_library(editcraft_core STATIC
     src/core/ec_doc.c
     src/core/ec_doc_io.c
+    src/core/ec_cliptext.c
     src/core/ec_view.c
     src/core/ec_view_column.c
     src/core/ec_view_lines.c
@@ -69,7 +70,7 @@ target_link_libraries(editcraft_core PRIVATE ec_warnings)
 function(ec_copy_assets target)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:${target}>/assets"
-        COMMENT "Copying the syntax files next to ${target}" VERBATIM)
+        COMMENT "Copying the assets next to ${target}" VERBATIM)
 endfunction()
 
 if(EC_BUILD_APP)
@@ -82,8 +83,10 @@ add_library(editcraft_app STATIC
     src/app/find.c
     src/app/workspace.c
     src/app/side.c
+    src/app/cliptext.c
     src/app/functions_list.c
     src/app/preferences.c
+    src/app/templates.c
     src/app/session.c
     src/app/inspect.c)
 target_include_directories(editcraft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")

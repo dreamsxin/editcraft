@@ -16,6 +16,7 @@
 #include "app/filetype.h"
 #include "app/workspace.h"
 #include "app/side.h"
+#include "app/cliptext.h"
 #include "app/functions_list.h"
 #include "app/preferences.h"
 #include "app/inspect.h"
@@ -97,6 +98,7 @@ typedef struct ec_app {
     ec_find_files find_files;
     ec_output output;
     ec_side side;
+    ec_cliptext cliptext;
     ec_functions functions;
     ec_preferences prefs;
     ec_preferences_dialog preferences;
@@ -147,6 +149,7 @@ void ec_app_set_recent(ec_app *a, const char *path);
 bool ec_app_run(ec_app *a, int cmd);
 bool ec_app_column_blocks(const ec_view *v, int cmd);
 void ec_app_post_command(int cmd);
+void ec_app_post_template(int index);
 /* Gives a document its file type: the one its name calls for when `type` is
  * below 0. What it remembered of its lines is dropped: they are coloured
  * again from the new syntax. */

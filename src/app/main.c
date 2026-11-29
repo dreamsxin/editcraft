@@ -22,7 +22,7 @@ static bool pick_file(ec_app *a, bool saving, char *path, size_t cap) {
         .kind = saving ? CUI_FILE_SAVE : CUI_FILE_OPEN,
         .title = saving ? "Save As" : "Open",
         .filter_name = "Text files",
-        .filter = "txt;log;md;c;h;cpp;hpp;py;js;html;css;json;ini;xml",
+        .filter = "txt;log;md;c;h;cpp;hpp;py;js;html;css;json;ini;xml;ctl",
         .default_name = saving ? "Untitled.txt" : NULL,
     }, path, cap);
 }

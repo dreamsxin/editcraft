@@ -20,6 +20,8 @@ extern "C" {
 #define EC_FILE_TYPE_STX_MAX 48
 #define EC_FILE_TYPE_COMMENT_MAX 64
 #define EC_FILE_TYPE_CUSTOM_MAX 17
+#define EC_FILE_TYPE_MAX (15 + EC_FILE_TYPE_CUSTOM_MAX)
+#define EC_FUNCTION_PATTERN_MAX 256
 
 typedef struct ec_custom_file_type {
     char name[EC_FILE_TYPE_NAME_MAX];

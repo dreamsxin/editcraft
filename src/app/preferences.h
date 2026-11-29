@@ -3,15 +3,25 @@
 
 #include "app/commands.h"
 #include "app/filetype.h"
+#include "app/templates.h"
 #include <cui/cui.h>
 
 #define EC_SHORTCUT_MAX 48
+
+typedef struct ec_function_profile {
+    char name[EC_FILE_TYPE_NAME_MAX];
+    char pattern[EC_FUNCTION_PATTERN_MAX];
+    bool partial;
+} ec_function_profile;
 
 typedef struct ec_preferences {
     bool reload_files, reload_buffers, create_document;
     int eol, encoding;
     double line_spacing;
     char shortcuts[EC_CMD_COUNT][EC_SHORTCUT_MAX];
+    ec_function_profile function_profiles[EC_FILE_TYPE_MAX];
+    size_t function_profile_count;
+    ec_templates templates;
 } ec_preferences;
 
 typedef struct ec_preferences_dialog {
@@ -19,6 +29,10 @@ typedef struct ec_preferences_dialog {
     double font_size;
     bool open, pending;
     int page, command;
+    int template_index, template_action;
+    unsigned template_generation;
+    char template_error[120];
+    bool template_source_open;
     char filter[96], shortcut[EC_SHORTCUT_MAX], error[128];
     ec_custom_file_type custom_types[EC_FILE_TYPE_CUSTOM_MAX];
     size_t custom_count;
@@ -27,14 +41,23 @@ typedef struct ec_preferences_dialog {
     char type_name[EC_FILE_TYPE_NAME_MAX], type_exts[EC_FILE_TYPE_EXTS_MAX];
     char type_stx[EC_FILE_TYPE_STX_MAX], type_host[EC_FILE_TYPE_STX_MAX];
     char type_comment[EC_FILE_TYPE_COMMENT_MAX], type_error[128];
+    bool function_mode, function_default, function_partial;
+    int function_type;
+    unsigned function_edit_generation;
+    char function_pattern[EC_FUNCTION_PATTERN_MAX], function_error[96];
 } ec_preferences_dialog;
 
 struct ec_app;
 void ec_preferences_open(struct ec_app *a);
+void ec_preferences_open_templates(struct ec_app *a);
 void ec_preferences_panel(cui_ctx *ui, struct ec_app *a);
 void ec_preferences_pending(struct ec_app *a);
 const char *ec_shortcut_display(const struct ec_app *a, int command);
 int ec_shortcut_lookup(const ec_preferences *p, int mods, int key);
 bool ec_shortcut_set(ec_preferences *p, int command, const char *text, char *error, size_t cap);
+const ec_function_profile *ec_function_profile_get(const ec_preferences *prefs, const char *name);
+/* NULL pattern restores the built-in rule. An empty pattern disables scanning. */
+bool ec_function_profile_set(ec_preferences *prefs, const char *name, const char *pattern, bool partial,
+                             char *error, size_t cap);
 
 #endif

@@ -1,6 +1,7 @@
 /* ec_view: the caret, selection and scroll position of one editor pane, and
  * the editing operations on them. See ec_view.h. */
 #include "core/ec_view.h"
+#include "core/ec_cliptext.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -413,6 +414,56 @@ bool ec_view_type(ec_view *v, const char *text, size_t len) {
     bool ok = ec__put(v, norm ? norm : text, nlen, true);
     free(norm);
     return ok;
+}
+
+bool ec_view_insert_clip(ec_view *v, const char *body) {
+    ec_doc *doc = v->doc;
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (!body || !*body || doc->read_only || mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return false;
+    size_t a, b;
+    ec_view_sel(v, &a, &b);
+    size_t n = strlen(body), selected = b - a, length = 0, hotspot = SIZE_MAX;
+    if (selected == SIZE_MAX || n > (SIZE_MAX - selected - 1) / 2) return false;
+    char *out = malloc(2 * n + selected + 1);
+    if (!out) return false;
+    const char *eol = ec_eol_bytes(doc->eol);
+    size_t eol_len = ec_eol_len(doc->eol);
+    for (size_t i = 0; i < n; i++) {
+        if (body[i] == '^' && i + 1 < n) {
+            char next = body[i + 1];
+            if (next == '!') {
+                if (hotspot == SIZE_MAX) {
+                    hotspot = length;
+                    ec_doc_copy(doc, a, b, out + length, selected + 1);
+                    length += selected;
+                }
+                i++;
+                continue;
+            }
+            if (next == '^' || next == '#') i++;
+        }
+        int term;
+        ec_eol_at(body, n, i, &term);
+        if (term) {
+            memcpy(out + length, eol, eol_len);
+            length += eol_len;
+            i += (size_t)term - 1;
+        } else out[length++] = body[i];
+    }
+    if (!length) { free(out); return false; }
+    bool reverse = v->caret < v->anchor, overtype = v->overtype;
+    ec_doc_set_selection(doc, v->anchor, v->caret);
+    ec_doc_break_undo(doc);
+    v->overtype = false;
+    bool ok = ec__put(v, out, length, true);
+    v->overtype = overtype;
+    free(out);
+    if (!ok) return false;
+    if (hotspot != SIZE_MAX) {
+        size_t start = v->caret - length + hotspot;
+        ec_view_select(v, reverse ? start + selected : start, reverse ? start : start + selected);
+    } else ec_doc_break_undo(doc);
+    return true;
 }
 
 /* a new line, with the indentation of the line it breaks when that is on */

@@ -31,13 +31,14 @@ static bool ec_can_run(ec_app *a, int cmd) {
     bool sel = doc && (ec_view_has_sel(&d->view) || ec_view_column_range(&d->view, &first, &left, &last, &right));
     if (!info->ready || (doc && ec_app_column_blocks(&d->view, cmd))) return false;
     switch (cmd) {
-    case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
+    case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_GO_CLIPTEXT_LIST: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
     case EC_VIEW_FUNCTION_LIST: case EC_SEARCH_GO_FUNCTION_LIST:
     case EC_TOOLS_PREFERENCES: case EC_EDIT_FIXED_COLUMN_PASTE:
     case EC_SEARCH_FIND_IN_FILES: case EC_VIEW_OUTPUT_WINDOW: case EC_VIEW_GO_OUTPUT_WINDOW:
         return true;
     case EC_EDIT_UNDO: return doc && !ro && ec_doc_can_undo(&d->doc);
     case EC_EDIT_REDO: return doc && !ro && ec_doc_can_redo(&d->doc);
+    case EC_FILE_NEW_TEMPLATE: return a->prefs.templates.count > 0;
     case EC_EDIT_CUT: return sel && !ro;
     case EC_EDIT_COPY: return sel;
     case EC_EDIT_COLUMN_SELECT: case EC_EDIT_BEGIN_END_COLUMN:
@@ -137,8 +138,14 @@ static void ec_dynamic_menu(cui_ctx *ui, ec_app *a, int cmd, const char *label) 
             }
         }
         break;
-    case EC_FILE_NEW_TEMPLATE:                      /* templates come with milestone 2 */
-        cui_submenu(ui, label, .disabled = true) {}
+    case EC_FILE_NEW_TEMPLATE:
+        cui_submenu(ui, label, .disabled = !ec_can_run(a, cmd)) {
+            for (int i = 0; i < a->prefs.templates.count; i++) {
+                cui_push_id_int(ui, i);
+                if (cui_menu_item(ui, a->prefs.templates.entries[i].name)) ec_app_post_template(i);
+                cui_pop_id(ui);
+            }
+        }
         break;
     case EC_DOC_TYPE_CHANGE: {                      /* the file types; the document's is marked */
         size_t n;

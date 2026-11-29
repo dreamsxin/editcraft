@@ -4,7 +4,7 @@
 #include "app/workspace.h"
 #include "core/ec_search.h"
 
-#define EC_FUNCTION_PATTERN_MAX 256
+#include "app/filetype.h"
 
 typedef struct ec_function_row {
     size_t line;
@@ -30,6 +30,7 @@ typedef struct ec_functions {
 } ec_functions;
 
 struct ec_app;
+const char *ec_function_builtin_pattern(int file_type);
 void ec_functions_init(ec_functions *f);
 void ec_functions_free(ec_functions *f);
 void ec_functions_command(struct ec_app *a, int command);

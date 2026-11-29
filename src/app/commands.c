@@ -20,8 +20,8 @@
     X(EC_FILE_NEW_TEXT, "Normal Text", G, "Ctrl+N", 1) \
     X(EC_FILE_NEW_HTML, "HTML", G, "Ctrl+Shift+N", 1) \
     X(EC_FILE_NEW_BROWSER, "Browser Window", G, "Ctrl+Shift+B", 0) \
-    X(EC_FILE_NEW_TEMPLATE, "Document Template", G, NULL, 0) \
-    X(EC_FILE_NEW_CONFIGURE_TEMPLATES, "Configure Templates", G, NULL, 0) \
+    X(EC_FILE_NEW_TEMPLATE, "Document Template", G, NULL, 1) \
+    X(EC_FILE_NEW_CONFIGURE_TEMPLATES, "Configure Templates", G, NULL, 1) \
     X(EC_FILE_OPEN, "Open", G, "Ctrl+O", 1) \
     X(EC_FILE_CLOSE, "Close", G, "Ctrl+F4", 1) \
     X(EC_FILE_CLOSE_ALL, "Close All", G, NULL, 1) \
@@ -185,7 +185,7 @@
     X(EC_VIEW_FUNCTION_LIST, "Function List", V, "Shift+F11", 1) \
     X(EC_VIEW_GO_SIDE_PANEL, "Go to Side Panel", V, "Alt+F5", 1) \
     X(EC_VIEW_GO_OUTPUT_WINDOW, "Go to Output Window", V, "Shift+F5", 1) \
-    X(EC_VIEW_GO_CLIPTEXT_LIST, "Go to Cliptext List", V, NULL, 0) \
+    X(EC_VIEW_GO_CLIPTEXT_LIST, "Go to Cliptext List", V, NULL, 1) \
     X(EC_VIEW_GO_DRIVE_LIST, "Go to Drive List", V, "Alt+F6", 0) \
     X(EC_VIEW_GO_CUSTOM_FILTER, "Go to Custom Filter", V, "Alt+F7", 0) \
     X(EC_VIEW_FONT_LARGER, "Larger Font Size", V, "Alt+Shift+Num +", 1) \

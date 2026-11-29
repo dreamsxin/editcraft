@@ -1,6 +1,7 @@
 /* Tests for the view model: movement, selection, columns with tabs, and the
  * editing operations, each against the text it must produce. */
 #include "test_util.h"
+#include "core/ec_cliptext.h"
 #include "core/ec_view.h"
 
 #include <stdlib.h>
@@ -982,6 +983,37 @@ static void test_matching(void) {
     ec_syntax_free(&syn);
 }
 
+static void test_cliptext(void) {
+    static const char library[] = "\xef\xbb\xbf#TITLE=Examples\r\n#INFO\r\nnotes\r\n#SORT=y\r\n"
+                                  "#T=Wrap\r\n<^^^#^!>\r\n#\r\n#T=Empty body\r\n#T=Line\rline\rmore";
+    ec_clip_library clips = {0};
+    CHECK(ec_clip_library_parse(&clips, library, sizeof library - 1));
+    CHECK(clips.count == 3 && strcmp(clips.title, "Examples") == 0);
+    if (clips.count == 3) {
+        CHECK(strcmp(clips.entries[0].name, "Empty body") == 0 && strcmp(clips.entries[0].body, "Empty body") == 0);
+        CHECK(strcmp(clips.entries[1].body, "line\rmore") == 0);
+        CHECK(strcmp(clips.entries[2].body, "<^^^#^!>") == 0);
+        open_doc("left 字 right");
+        size_t pos = where("left 字 right", "字");
+        ec_view_select(&g_v, pos + strlen("字"), pos);
+        CHECK(ec_view_insert_clip(&g_v, clips.entries[2].body));
+        CHECK(is_text("left <^#字> right") && g_v.anchor == where("left <^#字> right", ">") &&
+              g_v.caret == where("left <^#字> right", "字"));
+        CHECK(ec_view_undo(&g_v) && is_text("left 字 right"));
+        CHECK(ec_view_redo(&g_v) && is_text("left <^#字> right"));
+    }
+    CHECK(!ec_clip_library_parse(&clips, "#T=invalid", strlen("#T=invalid")) && clips.count == 3);
+    ec_clip_library_free(&clips);
+
+    open_doc("a\r\nb");
+    at(strlen("a"));
+    CHECK(ec_view_insert_clip(&g_v, "\n^!start\n^!end"));
+    CHECK(is_text("a\r\nstart\r\nend\r\nb") && g_v.caret == where("a\r\nstart\r\nend\r\nb", "start"));
+    CHECK(ec_view_undo(&g_v) && is_text("a\r\nb"));
+    g_doc.read_only = true;
+    CHECK(!ec_view_insert_clip(&g_v, "x") && is_text("a\r\nb"));
+}
+
 int main(void) {
     ec_test_start();
     test_columns();
@@ -998,6 +1030,7 @@ int main(void) {
     test_column_selection();
     test_fixed_column_paste();
     test_matching();
+    test_cliptext();
     ec_doc_free(&g_doc);
     return TEST_RESULT("ec_view");
 }

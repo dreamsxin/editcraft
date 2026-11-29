@@ -194,7 +194,23 @@ bool ec_session_load(ec_app *a) {
     if (!a->config_dir) return false;
     snprintf(path, sizeof path, "%s%csession.ini", a->config_dir, EC_DIR_SEP);
     if (!ec_ini_open(&ini, path)) return false;
-    while (ec_ini_next(&ini)) {
+    bool templates_seen = false;
+    int row;
+    while ((row = ec_ini_next(&ini)) != 0) {
+        if (strcmp(ini.section, "templates") == 0) {
+            if (!templates_seen) {
+                a->prefs.templates.count = 0;
+                templates_seen = true;
+            }
+            if (row == 1 && strcmp(ini.key, "entry") == 0) {
+                char *entry_path = strchr(ini.value, '\t');
+                if (entry_path) {
+                    *entry_path++ = 0;
+                    ec_template_add(&a->prefs.templates, ini.value, entry_path);
+                }
+            }
+            continue;
+        }
         char field[EC_FIELD_MAX];
         int index;
         ec_entry *e;
@@ -234,6 +250,12 @@ bool ec_session_load(ec_app *a) {
                 if (size >= EC_ENC_UTF8 && (size <= EC_ENC_UTF16BE || (size == EC_ENC_SYSTEM && ec_io_has_system_codec())))
                     a->prefs.encoding = (int)size;
             }
+        } else if (strcmp(ini.section, "function_patterns") == 0 && strcmp(ini.key, "type") == 0) {
+            char *flag = strchr(ini.value, '\t');
+            if (!flag) continue;
+            *flag++ = 0;
+            if ((flag[0] == '0' || flag[0] == '1') && flag[1] == '\t')
+                ec_function_profile_set(&a->prefs, ini.value, flag + 2, flag[0] == '1', NULL, 0);
         } else if (strcmp(ini.section, "keyboard") == 0) {
             for (int cmd = EC_CMD_NONE + 1; cmd < EC_CMD_COUNT; cmd++) {
                 if (strcmp(ec_command_info(cmd)->id, ini.key) != 0) continue;
@@ -348,6 +370,18 @@ bool ec_session_save(ec_app *a) {
             a->prefs.line_spacing, a->prefs.eol, a->prefs.encoding);
     fprintf(f, "fixed_column_paste=%d\n", a->fixed_column_paste ? 1 : 0);
     fprintf(f, "retain_function_filter=%d\n", a->functions.retain_filter ? 1 : 0);
+    if (a->prefs.function_profile_count) {
+        fprintf(f, "\n[function_patterns]\n");
+        for (size_t i = 0; i < a->prefs.function_profile_count; i++) {
+            const ec_function_profile *profile = &a->prefs.function_profiles[i];
+            fprintf(f, "type=%s\t%d\t%s\n", profile->name, profile->partial ? 1 : 0, profile->pattern);
+        }
+    }
+    fprintf(f, "\n[templates]\n");
+    for (int i = 0; i < a->prefs.templates.count; i++) {
+        const ec_template *entry = &a->prefs.templates.entries[i];
+        fprintf(f, "entry=%s\t%s\n", entry->name, entry->path);
+    }
     fprintf(f, "\n[keyboard]\n");
     for (int cmd = EC_CMD_NONE + 1; cmd < EC_CMD_COUNT; cmd++) {
         if (a->prefs.shortcuts[cmd][0]) fprintf(f, "%s=%s\n", ec_command_info(cmd)->id, a->prefs.shortcuts[cmd]);

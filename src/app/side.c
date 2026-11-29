@@ -104,7 +104,8 @@ static void ec_side_focus(ec_side *s) {
 
 void ec_side_command(ec_app *a, int command) {
     ec_side *s = &a->side;
-    if (command != EC_VIEW_GO_SIDE_PANEL && command != EC_SEARCH_GO_FUNCTION_LIST) {
+    if (command == EC_VIEW_GO_CLIPTEXT_LIST) s->page = EC_SIDE_CLIPTEXT;
+    else if (command != EC_VIEW_GO_SIDE_PANEL && command != EC_SEARCH_GO_FUNCTION_LIST) {
         int page = command == EC_VIEW_FUNCTION_LIST ? EC_SIDE_FUNCTIONS :
                    command == EC_VIEW_CLIPTEXT_WINDOW ? EC_SIDE_CLIPTEXT : EC_SIDE_DIRECTORY;
         if (s->show && s->page == page) { s->action = SIDE_HIDE; return; }
@@ -115,6 +116,10 @@ void ec_side_command(ec_app *a, int command) {
     s->show = true;
     if (s->page == EC_SIDE_DIRECTORY && !s->folder[0]) ec_side_locate(a);
     if (command == EC_VIEW_GO_SIDE_PANEL && s->page == EC_SIDE_DIRECTORY) ec_side_focus(s);
+    if (s->page == EC_SIDE_CLIPTEXT && (command == EC_VIEW_GO_SIDE_PANEL || command == EC_VIEW_GO_CLIPTEXT_LIST)) {
+        ec_cliptext_pending(a);
+        ec_cliptext_focus(a);
+    }
     if ((command == EC_VIEW_GO_SIDE_PANEL || command == EC_SEARCH_GO_FUNCTION_LIST) && s->page == EC_SIDE_FUNCTIONS)
         ec_functions_focus(a);
 }
@@ -137,6 +142,7 @@ void ec_side_pending(ec_app *a) {
         s->show = false;
         s->list.owner = 0;
         a->functions.list.owner = 0;
+        a->cliptext.list.owner = 0;
         a->editor_focus_request = true;
     }
     if (action != SIDE_NONE || !s->show || s->page != EC_SIDE_DIRECTORY || activate < 0 || activate >= s->count) return;
@@ -156,12 +162,14 @@ void ec_side_pending(ec_app *a) {
 
 bool ec_side_has_input(cui_ctx *ui, const ec_app *a) {
     if (!a->side.show) return false;
+    if (a->side.page == EC_SIDE_CLIPTEXT) return ec_row_list_has_input(ui, &a->cliptext.list);
     if (a->side.page == EC_SIDE_FUNCTIONS) return ec_row_list_has_input(ui, &a->functions.list);
     return a->side.page == EC_SIDE_DIRECTORY && ec_row_list_has_input(ui, &a->side.list);
 }
 
 void ec_side_key(ec_app *a, int key) {
     if (a->side.page == EC_SIDE_FUNCTIONS) { ec_functions_key(a, key); return; }
+    if (a->side.page == EC_SIDE_CLIPTEXT) { ec_cliptext_key(a, key); return; }
     if (a->side.page != EC_SIDE_DIRECTORY) return;
     ec_side *s = &a->side;
     if (key == CUI_KEY_ENTER) s->activate = s->list.selected;
@@ -190,7 +198,7 @@ void ec_side_panel(cui_ctx *ui, ec_app *a) {
             if (cui_icon_button(ui, CUI_ICON_X, .tooltip = "Hide Side Panel")) s->action = SIDE_HIDE;
         }
         if (s->page == EC_SIDE_CLIPTEXT) {
-            cui_text(ui, "Cliptext libraries will appear here.", .color = CUI_COLOR_TEXT_MUTED);
+            ec_cliptext_panel(ui, a);
         } else if (s->page == EC_SIDE_FUNCTIONS) {
             ec_functions_panel(ui, a);
         } else {

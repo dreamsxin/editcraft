@@ -483,7 +483,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     if (ec_find_command(a, cmd)) return true;       /* Find, Replace and the Find Next family are the panel's own */
     switch (cmd) {
     case EC_TOOLS_PREFERENCES: ec_preferences_open(a); break;
-    case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
+    case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_GO_CLIPTEXT_LIST: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
     case EC_VIEW_FUNCTION_LIST: case EC_SEARCH_GO_FUNCTION_LIST:
         ec_side_command(a, cmd); break;
     case EC_SEARCH_NEXT_FUNCTION: case EC_SEARCH_PREV_FUNCTION: case EC_DOC_FUNCTION_PATTERN:
@@ -503,6 +503,8 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
     /* ---- File ---- */
     case EC_FILE_NEW_TEXT: ec_app_new(a); break;
+    case EC_FILE_NEW_CONFIGURE_TEMPLATES: ec_preferences_open_templates(a); break;
+    case EC_FILE_NEW_TEMPLATE: done = ec_template_create(a, 0); break;
     case EC_FILE_NEW_HTML:
         /* a new HTML page, the caret on the empty line of its body */
         if (ec_app_new(a) >= 0) {
@@ -779,7 +781,7 @@ bool ec_app_run(ec_app *a, int cmd) {
 
 /* --------------------------------------------------------- input queue ---- */
 /* What the input hook took since the last frame, in order. */
-enum { EV_COMMAND, EV_KEY, EV_TEXT, EV_OUTPUT_KEY, EV_SIDE_KEY };
+enum { EV_COMMAND, EV_KEY, EV_TEXT, EV_OUTPUT_KEY, EV_SIDE_KEY, EV_TEMPLATE };
 #define EC_QUEUE_MAX 1024
 typedef struct { uint8_t kind, key; int16_t mods; int16_t cmd; char *text; } ec_event;
 static ec_event ec_queue[EC_QUEUE_MAX];
@@ -801,6 +803,7 @@ static bool ec_queue_add(uint8_t kind, uint8_t key, int mods, int cmd, const cha
 }
 
 void ec_app_post_command(int cmd) { ec_queue_add(EV_COMMAND, 0, 0, cmd, NULL); }
+void ec_app_post_template(int index) { ec_queue_add(EV_TEMPLATE, 0, 0, index, NULL); }
 
 /* The input hook: it decides who gets each key and queues what it takes. It
  * builds nothing and runs nothing.
@@ -836,7 +839,7 @@ static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
                          cmd == EC_SEARCH_FIND_NEXT || cmd == EC_SEARCH_FIND_PREVIOUS);
         bool show_command = !a->menu_open && !a->dialog_open &&
             (cmd == EC_SEARCH_FIND_IN_FILES || cmd == EC_VIEW_GO_OUTPUT_WINDOW || cmd == EC_VIEW_OUTPUT_WINDOW ||
-             cmd == EC_VIEW_DIRECTORY_WINDOW || cmd == EC_VIEW_CLIPTEXT_WINDOW || cmd == EC_VIEW_GO_SIDE_PANEL ||
+             cmd == EC_VIEW_DIRECTORY_WINDOW || cmd == EC_VIEW_CLIPTEXT_WINDOW || cmd == EC_VIEW_GO_CLIPTEXT_LIST || cmd == EC_VIEW_GO_SIDE_PANEL ||
              cmd == EC_VIEW_FUNCTION_LIST || cmd == EC_SEARCH_GO_FUNCTION_LIST ||
              cmd == EC_SEARCH_NEXT_FUNCTION || cmd == EC_SEARCH_PREV_FUNCTION);
         if (!ec_editor_takes_keys(a) && !find_cmd && !show_command) return false;
@@ -877,6 +880,7 @@ static void ec_run_queue(ec_app *a) {
         ec_event *e = &ec_queue[i];
         ec_document *d = ec_current(a);
         if (e->kind == EV_COMMAND) ec_app_run(a, e->cmd);
+        else if (e->kind == EV_TEMPLATE) ec_template_create(a, e->cmd);
         else if (e->kind == EV_SIDE_KEY) ec_side_key(a, e->key);
         else if (e->kind == EV_OUTPUT_KEY) {
             ec_row_list *list = &a->output.list;
@@ -986,6 +990,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_run_queue(a);
     ec_workspace_pending(a);
     ec_side_pending(a);
+    ec_cliptext_pending(a);
     ec_preferences_pending(a);
     if (a->fill_pending) {
         a->fill_pending = false;
@@ -1069,6 +1074,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     ec_workspace_init(a);
     ec_side_init(&a->side);
     ec_functions_init(&a->functions);
+    ec_templates_defaults(&a->prefs.templates);
 }
 
 void ec_app_free(ec_app *a) {
@@ -1081,6 +1087,7 @@ void ec_app_free(ec_app *a) {
     free(a->config_dir);
     ec_output_clear(&a->output);
     ec_side_free(&a->side);
+    ec_clip_library_free(&a->cliptext.library);
     ec_functions_free(&a->functions);
     ec_inspect_free(&a->inspect);
     memset(a, 0, sizeof *a);

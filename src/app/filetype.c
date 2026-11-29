@@ -45,8 +45,10 @@ static size_t ec_nloaded;
 static char *ec_config_dir, *ec_exe_dir;
 static ec_custom_file_type ec_custom[EC_FILE_TYPE_CUSTOM_MAX];
 static size_t ec_ncustom;
-static ec_file_type ec_types[sizeof ec_builtin_types / sizeof ec_builtin_types[0] +
-                             sizeof ec_fallback_types / sizeof ec_fallback_types[0] + EC_FILE_TYPE_CUSTOM_MAX];
+typedef char ec_file_type_capacity_check[(sizeof ec_builtin_types / sizeof ec_builtin_types[0] +
+                                         sizeof ec_fallback_types / sizeof ec_fallback_types[0] +
+                                         EC_FILE_TYPE_CUSTOM_MAX == EC_FILE_TYPE_MAX) ? 1 : -1];
+static ec_file_type ec_types[EC_FILE_TYPE_MAX];
 static size_t ec_ntypes;
 
 static bool ec_ieq_char(char a, char b) {

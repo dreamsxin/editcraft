@@ -40,6 +40,100 @@ bool ec_shortcut_set(ec_preferences *p, int command, const char *text, char *err
     return true;
 }
 
+const ec_function_profile *ec_function_profile_get(const ec_preferences *prefs, const char *name) {
+    for (size_t i = 0; i < prefs->function_profile_count; i++) {
+        if (strcmp(prefs->function_profiles[i].name, name) == 0) return &prefs->function_profiles[i];
+    }
+    return NULL;
+}
+
+bool ec_function_profile_set(ec_preferences *prefs, const char *name, const char *pattern, bool partial,
+                             char *error, size_t cap) {
+    size_t count;
+    const ec_file_type *types = ec_file_types(&count);
+    int type = ec_file_type_of_name_exact(name);
+    if (type < 0 || (size_t)type >= count) return false;
+    name = types[type].name;
+    const ec_function_profile *prior = ec_function_profile_get(prefs, name);
+    size_t index = prior ? (size_t)(prior - prefs->function_profiles) : prefs->function_profile_count;
+    if (error && cap) error[0] = 0;
+    if (!pattern) {
+        if (prior) {
+            prefs->function_profile_count--;
+            memmove(&prefs->function_profiles[index], &prefs->function_profiles[index + 1],
+                    (prefs->function_profile_count - index) * sizeof prefs->function_profiles[0]);
+        }
+        return true;
+    }
+
+    size_t length = strlen(pattern);
+    if (length >= EC_FUNCTION_PATTERN_MAX || strpbrk(pattern, "\r\n") || !ec_utf8_valid(pattern, length)) {
+        if (error && cap) snprintf(error, cap, "Enter a single line of UTF-8 text within %d bytes.", EC_FUNCTION_PATTERN_MAX - 1);
+        return false;
+    }
+    ec_matcher matcher;
+    if (length && !ec_matcher_init(&matcher, pattern, length, true, false, true)) {
+        if (error && cap) snprintf(error, cap, "%s", matcher.error);
+        return false;
+    }
+    if (!prior && index == EC_FILE_TYPE_MAX) {
+        if (error && cap) snprintf(error, cap, "The file type limit has been reached.");
+        return false;
+    }
+    ec_function_profile *profile = &prefs->function_profiles[index];
+    snprintf(profile->name, sizeof profile->name, "%s", name);
+    snprintf(profile->pattern, sizeof profile->pattern, "%s", pattern);
+    profile->partial = partial;
+    if (!prior) prefs->function_profile_count++;
+    return true;
+}
+
+static void ec_preferences_function_load(ec_preferences_dialog *dlg, int type) {
+    size_t count;
+    const ec_file_type *types = ec_file_types(&count);
+    if (type < 0 || (size_t)type >= count) type = 0;
+    const ec_function_profile *profile = ec_function_profile_get(&dlg->draft, types[type].name);
+    dlg->function_type = type;
+    dlg->function_default = profile == NULL;
+    dlg->function_partial = profile && profile->partial;
+    snprintf(dlg->function_pattern, sizeof dlg->function_pattern, "%s",
+             profile ? profile->pattern : ec_function_builtin_pattern(type));
+    dlg->function_error[0] = 0;
+    dlg->function_edit_generation++;
+}
+
+static bool ec_preferences_function_store(ec_preferences_dialog *dlg) {
+    size_t count;
+    const ec_file_type *types = ec_file_types(&count);
+    if (dlg->function_type < 0 || (size_t)dlg->function_type >= count) return false;
+    return ec_function_profile_set(&dlg->draft, types[dlg->function_type].name,
+                                   dlg->function_default ? NULL : dlg->function_pattern, dlg->function_partial,
+                                   dlg->function_error, sizeof dlg->function_error);
+}
+
+static void ec_preferences_functions(cui_ctx *ui, ec_preferences_dialog *dlg) {
+    size_t count;
+    const ec_file_type *types = ec_file_types(&count);
+    const char *names[EC_FILE_TYPE_MAX];
+    for (size_t i = 0; i < count; i++) names[i] = types[i].name;
+    int type = dlg->function_type;
+    if (cui_select(ui, "function file type", names, (int)count, &type, .label = "File type", .width = CUI_FILL) &&
+        ec_preferences_function_store(dlg)) ec_preferences_function_load(dlg, type);
+    if (cui_checkbox(ui, "Use default", &dlg->function_default)) dlg->function_error[0] = 0;
+    cui_push_id_int(ui, (int)dlg->function_edit_generation);
+    const char *visible_pattern = dlg->function_default ? ec_function_builtin_pattern(dlg->function_type) : dlg->function_pattern;
+    char preview[EC_FUNCTION_PATTERN_MAX];
+    snprintf(preview, sizeof preview, "%s", visible_pattern);
+    if (cui_input(ui, "permanent function pattern", dlg->function_default ? preview : dlg->function_pattern,
+                  sizeof dlg->function_pattern, .label = "Function pattern regular expression", .disabled = dlg->function_default,
+                  .error = dlg->function_error[0] ? dlg->function_error : NULL, .width = CUI_FILL) & CUI_CHANGED)
+        dlg->function_error[0] = 0;
+    cui_pop_id(ui);
+    cui_checkbox(ui, "Partial display", &dlg->function_partial, .disabled = dlg->function_default);
+    if (cui_button(ui, "Back to File Types") && ec_preferences_function_store(dlg)) dlg->function_mode = false;
+    cui_text(ui, "An empty custom pattern turns off the Function List for this type.", .size = 11, .color = CUI_COLOR_TEXT_MUTED);
+}
+
 static void ec_type_form_load(ec_preferences_dialog *dlg, int index) {
     dlg->custom_selected = index;
     dlg->type_error[0] = 0;
@@ -55,7 +149,8 @@ static void ec_type_form_load(ec_preferences_dialog *dlg, int index) {
     snprintf(dlg->type_comment, sizeof dlg->type_comment, "%s", dlg->custom_types[index].comment);
 }
 
-static void ec_preferences_types(cui_ctx *ui, ec_preferences_dialog *dlg, float list_height) {
+static void ec_preferences_types(cui_ctx *ui, ec_app *a, float list_height) {
+    ec_preferences_dialog *dlg = &a->preferences;
     int first = 0, last = -1;
     cui_virtual_list_begin(ui, "custom file types", (int)dlg->custom_count, 28,
                            (cui_size){ CUI_SIZE_FIXED, list_height }, &first, &last);
@@ -114,10 +209,93 @@ static void ec_preferences_types(cui_ctx *ui, ec_preferences_dialog *dlg, float 
             ec_type_form_load(dlg, -1);
             dlg->custom_dirty = true;
         }
+        if (cui_button(ui, "Func Pattern")) {
+            int type = a->active >= 0 ? a->docs[a->active].file_type : 0;
+            if (dlg->custom_selected >= 0) {
+                int selected = ec_file_type_of_name_exact(dlg->custom_types[dlg->custom_selected].name);
+                if (selected >= 0) type = selected;
+            }
+            ec_preferences_function_load(dlg, type);
+            dlg->function_mode = true;
+        }
     }
     cui_text(ui, "STX files are read from EC_SYNTAX_DIR, config/syntax/, then the bundled directory. ACP completion is not implemented yet.",
              .size = 11, .color = CUI_COLOR_TEXT_MUTED);
     if (dlg->type_error[0]) cui_text(ui, dlg->type_error, .color = CUI_COLOR_DANGER);
+}
+
+enum { EC_PREF_TEMPLATES = 5 };
+enum { EC_TEMPLATE_BROWSE = 1, EC_TEMPLATE_OPEN };
+
+static void ec_template_select(ec_preferences_dialog *dlg, int index) {
+    dlg->template_index = index;
+    dlg->template_generation++;
+    dlg->template_error[0] = 0;
+    dlg->template_source_open = false;
+}
+
+static void ec_preferences_templates(cui_ctx *ui, ec_preferences_dialog *dlg, float height) {
+    ec_templates *templates = &dlg->draft.templates;
+    const float row_height = 38; /* matches the single-line cui_list_item height */
+    int first, last;
+    cui_virtual_list_begin(ui, "templates", templates->count, row_height, CUI_PX(height), &first, &last);
+    for (int i = first; i < last; i++) {
+        cui_push_id_int(ui, i);
+        const char *name = templates->entries[i].name;
+        if (cui_list_item(ui, *name ? name : "(Unnamed template)", .selected = dlg->template_index == i))
+            ec_template_select(dlg, i);
+        cui_pop_id(ui);
+    }
+    if (!templates->count) cui_text(ui, "No templates registered.", .color = CUI_COLOR_TEXT_MUTED);
+    cui_virtual_list_end(ui);
+    cui_row(ui, .gap = 6) {
+        if (cui_button(ui, "Add", .disabled = templates->count == EC_TEMPLATE_MAX)) {
+            int index = templates->count++;
+            templates->entries[index] = (ec_template){ .name = "New template" };
+            ec_template_select(dlg, index);
+            cui_scroll_to(ui, "templates", (float)index * row_height - height * 0.5f);
+        }
+        int index = dlg->template_index;
+        if (cui_button(ui, "Remove", .disabled = index < 0) && index >= 0) {
+            templates->count--;
+            memmove(&templates->entries[index], &templates->entries[index + 1],
+                    (size_t)(templates->count - index) * sizeof templates->entries[0]);
+            ec_template_select(dlg, index < templates->count ? index : templates->count - 1);
+        }
+        index = dlg->template_index;
+        bool up = cui_button(ui, "Up", .disabled = index <= 0);
+        bool down = cui_button(ui, "Down", .disabled = index < 0 || index + 1 >= templates->count);
+        if ((up && index > 0) || (down && index >= 0 && index + 1 < templates->count)) {
+            int target = index + (up ? -1 : 1);
+            ec_template swap = templates->entries[index];
+            templates->entries[index] = templates->entries[target];
+            templates->entries[target] = swap;
+            ec_template_select(dlg, target);
+            cui_scroll_to(ui, "templates", (float)target * row_height - height * 0.5f);
+        }
+        if (cui_button(ui, "Reset Default")) {
+            ec_templates_defaults(templates);
+            ec_template_select(dlg, 0);
+            cui_scroll_to(ui, "templates", 0);
+        }
+    }
+    if (dlg->template_index >= 0) {
+        ec_template *entry = &templates->entries[dlg->template_index];
+        cui_push_id_int(ui, (int)dlg->template_generation);
+        int edited = cui_input(ui, "template name", entry->name, sizeof entry->name, .label = "Menu text", .width = CUI_FILL);
+        edited |= cui_input(ui, "template path", entry->path, sizeof entry->path, .label = "File path", .width = CUI_FILL);
+        if (edited & CUI_CHANGED) {
+            dlg->template_error[0] = 0;
+            dlg->template_source_open = false;
+        }
+        cui_pop_id(ui);
+        cui_row(ui, .gap = 6) {
+            if (cui_button(ui, "Browse")) dlg->template_action = EC_TEMPLATE_BROWSE;
+            if (cui_button(ui, "Open", .disabled = !entry->path[0])) dlg->template_action = EC_TEMPLATE_OPEN;
+        }
+    }
+    if (dlg->template_error[0]) cui_text(ui, dlg->template_error, .color = CUI_COLOR_DANGER);
+    else if (dlg->template_source_open) cui_text(ui, "Template file opened in the editor.", .color = CUI_COLOR_TEXT_MUTED);
 }
 
 void ec_preferences_open(ec_app *a) {
@@ -130,13 +308,43 @@ void ec_preferences_open(ec_app *a) {
     dlg->custom_count = ec_file_types_custom_copy(dlg->custom_types, EC_FILE_TYPE_CUSTOM_MAX);
     dlg->custom_selected = -1;
     dlg->custom_dirty = false;
+    dlg->function_mode = false;
+    dlg->template_action = 0;
+    ec_template_select(dlg, dlg->draft.templates.count ? 0 : -1);
     dlg->type_error[0] = 0;
     ec_type_form_load(dlg, -1);
     dlg->open = true;
 }
 
+void ec_preferences_open_templates(ec_app *a) {
+    ec_preferences_open(a);
+    a->preferences.page = EC_PREF_TEMPLATES;
+}
+
 void ec_preferences_pending(ec_app *a) {
     ec_preferences_dialog *dlg = &a->preferences;
+    int action = dlg->template_action;
+    dlg->template_action = 0;
+    if (action && dlg->open && dlg->template_index >= 0 && dlg->template_index < dlg->draft.templates.count) {
+        ec_template *entry = &dlg->draft.templates.entries[dlg->template_index];
+        if (action == EC_TEMPLATE_BROWSE && a->pick_file) {
+            char path[EC_PATH_MAX] = "";
+            if (a->pick_file(a, false, path, sizeof path) && path[0]) {
+                snprintf(entry->path, sizeof entry->path, "%s", path);
+                if (strcmp(entry->name, "New template") == 0 || !entry->name[0]) {
+                    const char *name = ec_path_name(path);
+                    if (strlen(name) < sizeof entry->name) snprintf(entry->name, sizeof entry->name, "%s", name);
+                }
+                ec_template_select(dlg, dlg->template_index);
+            }
+        } else if (action == EC_TEMPLATE_OPEN) {
+            char *path = ec_template_resolve(a, entry->path);
+            dlg->template_source_open = path && ec_app_open(a, path);
+            if (dlg->template_source_open) dlg->template_error[0] = 0;
+            else snprintf(dlg->template_error, sizeof dlg->template_error, "Could not open the template file.");
+            free(path);
+        }
+    }
     if (!dlg->pending) return;
     dlg->pending = false;
     if (dlg->custom_dirty) {
@@ -166,6 +374,16 @@ void ec_preferences_pending(ec_app *a) {
             ec_app_set_file_type(a, &a->docs[i], type);
         }
         free(old_names);
+        types = ec_file_types(NULL);
+        size_t write = 0;
+        for (size_t read = 0; read < dlg->draft.function_profile_count; read++) {
+            int type = ec_file_type_of_name_exact(dlg->draft.function_profiles[read].name);
+            if (type < 0) continue;
+            ec_function_profile *profile = &dlg->draft.function_profiles[write++];
+            *profile = dlg->draft.function_profiles[read];
+            snprintf(profile->name, sizeof profile->name, "%s", types[type].name);
+        }
+        dlg->draft.function_profile_count = write;
     }
     a->prefs = dlg->draft;
     a->font_size = (float)dlg->font_size;
@@ -222,18 +440,18 @@ static void ec_preferences_keyboard(cui_ctx *ui, ec_preferences_dialog *dlg, flo
 
 void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
     ec_preferences_dialog *dlg = &a->preferences;
-    static const char *pages[] = { "General", "Fonts", "File", "Keyboard", "Settings & Syntax" };
+    static const char *pages[] = { "General", "Fonts", "File", "Keyboard", "Settings & Syntax", "Templates" };
     static const char *eols[] = { "PC (CRLF)", "UNIX (LF)", "Mac (CR)" };
     static const char *encs[] = { "UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "ANSI" };
     float height = cui_viewport_size(ui).y;
     float list_height = height < 380 ? 64 : 160;
-    float body_height = dlg->page == 4 ? 368 : list_height + 110;
+    float body_height = dlg->page >= 4 ? 368 : list_height + 110;
     if (!dlg->open) return;
     a->dialog_open = true;
     cui_dialog(ui, "Preferences", &dlg->open, .width = 600) {
         cui_row(ui, .width = CUI_FILL, .height = CUI_PX(body_height), .align = CUI_ALIGN_START, .gap = 16) {
             cui_column(ui, .width = CUI_PX(100), .gap = 4) {
-                for (int i = 0; i < 5; i++) if (cui_nav_item(ui, pages[i], .selected = dlg->page == i)) dlg->page = i;
+                for (int i = 0; i < (int)(sizeof pages / sizeof pages[0]); i++) if (cui_nav_item(ui, pages[i], .selected = dlg->page == i)) dlg->page = i;
             }
             cui_column(ui, .width = CUI_FILL, .gap = 8) {
                 switch (dlg->page) {
@@ -253,13 +471,28 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
                                .label = "Default encoding", .width = CUI_FILL);
                     break;
                 case 3: ec_preferences_keyboard(ui, dlg, list_height); break;
-                case 4: ec_preferences_types(ui, dlg, height < 500 ? 64 : 96); break;
+                case 4:
+                    if (dlg->function_mode) ec_preferences_functions(ui, dlg);
+                    else ec_preferences_types(ui, a, height < 500 ? 64 : 96);
+                    break;
+                case EC_PREF_TEMPLATES: ec_preferences_templates(ui, dlg, height < 500 ? 64 : 120); break;
                 }
             }
         }
         cui_dialog_footer(ui) {
             if (cui_button(ui, "Cancel")) dlg->open = false;
-            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) { dlg->pending = true; dlg->open = false; }
+            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) {
+                int invalid = -1;
+                for (int i = 0; i < dlg->draft.templates.count; i++) {
+                    if (!ec_template_valid(&dlg->draft.templates.entries[i])) { invalid = i; break; }
+                }
+                if (invalid >= 0) {
+                    dlg->page = EC_PREF_TEMPLATES;
+                    ec_template_select(dlg, invalid);
+                    snprintf(dlg->template_error, sizeof dlg->template_error, "Enter valid menu text and a file path for each template.");
+                } else if (dlg->function_mode && !ec_preferences_function_store(dlg)) dlg->page = 4;
+                else { dlg->pending = true; dlg->open = false; }
+            }
         }
     }
 }

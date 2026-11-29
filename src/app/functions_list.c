@@ -10,11 +10,11 @@
 #define EC_FUNCTION_LINE_MAX 4096
 #define EC_FUNCTION_SCAN_LINES 512
 
-static const char *ec_function_default(const ec_document *d) {
+const char *ec_function_builtin_pattern(int file_type) {
     size_t count;
     const ec_file_type *types = ec_file_types(&count);
-    if (!d || d->file_type < 0 || (size_t)d->file_type >= count) return "";
-    const char *syntax = types[d->file_type].stx;
+    if (file_type < 0 || (size_t)file_type >= count) return "";
+    const char *syntax = types[file_type].stx;
     if (!syntax) return "";
     if (strcmp(syntax, "python") == 0)
         return "^[ \\t]*(async[ \\t]+)?def[ \\t]+[A-Za-z_][A-Za-z0-9_]*[ \\t]*\\(";
@@ -27,8 +27,25 @@ static const char *ec_function_default(const ec_document *d) {
     return "";
 }
 
-static const char *ec_function_pattern(const ec_document *d) {
-    return d && d->function_pattern_override ? d->function_pattern : ec_function_default(d);
+static const ec_function_profile *ec_function_document_profile(const ec_app *a, const ec_document *d) {
+    size_t count;
+    const ec_file_type *types = ec_file_types(&count);
+    if (!d || d->file_type < 0 || (size_t)d->file_type >= count) return NULL;
+    return ec_function_profile_get(&a->prefs, types[d->file_type].name);
+}
+
+static const char *ec_function_default(const ec_app *a, const ec_document *d, bool *partial) {
+    const ec_function_profile *profile = ec_function_document_profile(a, d);
+    *partial = profile && profile->partial;
+    return profile ? profile->pattern : ec_function_builtin_pattern(d ? d->file_type : -1);
+}
+
+static const char *ec_function_pattern(const ec_app *a, const ec_document *d, bool *partial) {
+    if (d && d->function_pattern_override) {
+        *partial = d->function_partial;
+        return d->function_pattern;
+    }
+    return ec_function_default(a, d, partial);
 }
 
 static ec_document *ec_function_document(ec_app *a) {
@@ -111,8 +128,8 @@ static void ec_functions_prepare(ec_app *a) {
     ec_functions *f = &a->functions;
     const ec_document *d = ec_function_document(a);
     uint64_t serial = d ? d->serial : 0, revision = d ? d->doc.edit_seq : 0;
-    bool partial = d && d->function_partial;
-    const char *pattern = ec_function_pattern(d);
+    bool partial;
+    const char *pattern = ec_function_pattern(a, d, &partial);
     if (serial == f->document && revision == f->revision && partial == f->indexed_partial &&
         strcmp(pattern, f->indexed_pattern) == 0) return;
 
@@ -185,14 +202,15 @@ void ec_functions_command(ec_app *a, int command) {
     if (!d) return;
     if (command == EC_DOC_FUNCTION_PATTERN) {
         f->draft_document = d->serial;
-        f->draft_partial = d->function_partial;
-        snprintf(f->draft_pattern, sizeof f->draft_pattern, "%s", ec_function_pattern(d));
+        const char *pattern = ec_function_pattern(a, d, &f->draft_partial);
+        snprintf(f->draft_pattern, sizeof f->draft_pattern, "%s", pattern);
         f->dialog_generation++;
         f->error[0] = 0;
         f->dialog_open = true;
         return;
     }
-    const char *pattern = ec_function_pattern(d);
+    bool partial;
+    const char *pattern = ec_function_pattern(a, d, &partial);
     ec_matcher matcher;
     bool next = command == EC_SEARCH_NEXT_FUNCTION;
     if (*pattern && ec_matcher_init(&matcher, pattern, strlen(pattern), true, false, true)) {
@@ -234,7 +252,9 @@ void ec_functions_pending(ec_app *a) {
         f->dialog_pending = false;
         if (d && d->serial == f->draft_document) {
             snprintf(d->function_pattern, sizeof d->function_pattern, "%s", f->draft_pattern);
-            d->function_pattern_override = strcmp(f->draft_pattern, ec_function_default(d)) != 0;
+            bool partial;
+            const char *pattern = ec_function_default(a, d, &partial);
+            d->function_pattern_override = strcmp(f->draft_pattern, pattern) != 0 || f->draft_partial != partial;
             d->function_partial = f->draft_partial;
         }
         a->editor_focus_request = true;
@@ -297,8 +317,8 @@ void ec_functions_dialog(cui_ctx *ui, ec_app *a) {
         cui_checkbox(ui, "Partial display", &f->draft_partial);
         cui_dialog_footer(ui) {
             if (cui_button(ui, "Default")) {
-                snprintf(f->draft_pattern, sizeof f->draft_pattern, "%s", ec_function_default(ec_function_document(a)));
-                f->draft_partial = false;
+                const char *pattern = ec_function_default(a, ec_function_document(a), &f->draft_partial);
+                snprintf(f->draft_pattern, sizeof f->draft_pattern, "%s", pattern);
                 f->error[0] = 0;
                 f->dialog_generation++;
             }

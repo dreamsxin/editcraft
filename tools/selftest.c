@@ -879,9 +879,43 @@ static void test_directory(void) {
     key(CUI_KEY_ESCAPE, 0); run(2);
     key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
     CHECK(app.side.show && app.side.page == EC_SIDE_CLIPTEXT);
-    shot("21-cliptext-placeholder");
+    CHECK(app.cliptext.library.count == 3);
+    shot("21-cliptext-window");
     key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
     CHECK(!app.side.show);
+}
+
+static void test_cliptext(void) {
+    static const char ctl[] = "#TITLE=Test library\n#T=Wrap\n<^!>\n#\n#T=Plain\n";
+    char path[1200], temporary[1240];
+    snprintf(path, sizeof path, "%s%ctest clips.ctl", config, EC_SEP);
+    snprintf(temporary, sizeof temporary, "%s.tmp", path);
+    CHECK(ec_host_publish(path, temporary, ctl, sizeof ctl - 1, true));
+    CHECK(ec_app_open_text(&app, "clip-destination.txt", "item", strlen("item")));
+    run(2);
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
+    test_field(105, 152, path);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(app.cliptext.library.count == 2 && strcmp(app.cliptext.library.title, "Test library") == 0);
+    key(CUI_KEY_F5, CUI_MOD_ALT); run(2);
+    CHECK(ec_row_list_has_input(ui, &app.cliptext.list));
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(text_is("<item>") && ec_view_has_sel(&shown()->view));
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is("item"));
+    click(66, 254);
+    click(66, 254); run(2);
+    CHECK(text_is("<item>"));
+    click(66, 278);
+    click(120, 629); run(2);
+    CHECK(text_is("Plain") && !shown()->doc.path);
+    test_field(105, 152, "missing-cliptext.ctl");
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(app.cliptext.error[0] && app.cliptext.library.count == 2);
+    key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
+    CHECK(!app.side.show);
+    remove(path);
 }
 
 static void open_preferences(void) {
@@ -1436,6 +1470,91 @@ static void test_function_list(void) {
     CHECK(!app.side.show);
 }
 
+static void open_permanent_function_pattern(void) {
+    open_preferences();
+    if (app.preferences.page != 4) click(311, 379);
+    run(2);
+    CHECK(app.preferences.page == 4);
+    click(608, 493); run(2);
+    CHECK(app.preferences.function_mode);
+}
+
+static void test_permanent_function_pattern(void) {
+    static const char source[] = "# SECTION setup\ndef builtin():\n    pass\n# SECTION finish\n";
+    static const char pattern[] = "SECTION [a-z]+";
+    const int command = EC_DOC_FUNCTION_PATTERN;
+    const int modifiers = CUI_MOD_CTRL | CUI_MOD_ALT;
+    ec_preferences_dialog *dlg = &app.preferences;
+    ec_functions *list = &app.functions;
+
+    CHECK(ec_app_open_text(&app, "outline-profile.py", source, sizeof source - 1));
+    run(2);
+    key(CUI_KEY_F11, CUI_MOD_SHIFT); run(2);
+    CHECK(app.side.show && list->count == 1 && strcmp(list->rows[0].text, "def builtin():") == 0);
+    open_permanent_function_pattern();
+    CHECK(dlg->function_default && dlg->function_type == ec_file_type_of_stx("python"));
+    click(407, 252); run(2);
+    CHECK(!dlg->function_default);
+    test_field(539, 311, "[");
+    click(802, 580); run(2);
+    CHECK(dlg->open && dlg->function_error[0] && list->count == 1);
+    test_field(539, 311, pattern);
+    click(407, 346); run(2);
+    CHECK(dlg->function_partial);
+    shot("37-permanent-function-pattern");
+    click(802, 580); run(2);
+    CHECK(!dlg->open);
+    const ec_function_profile *profile = ec_function_profile_get(&app.prefs, "Python");
+    CHECK(profile && profile->partial && strcmp(profile->pattern, pattern) == 0);
+    CHECK(list->count == 2 && strcmp(list->rows[0].text, "SECTION setup") == 0);
+    CHECK(ec_session_save(&app));
+    {
+        ec_app restored;
+        ec_app_init(&restored, config);
+        ec_session_load(&restored);
+        profile = ec_function_profile_get(&restored.prefs, "Python");
+        CHECK(profile && profile->partial && strcmp(profile->pattern, pattern) == 0);
+        ec_app_free(&restored);
+    }
+
+    key(CUI_KEY_F11, CUI_MOD_ALT); run(2);
+    CHECK(shown()->view.caret == (size_t)(strstr(source, "# SECTION finish") - source));
+    CHECK(ec_shortcut_set(&app.prefs, command, "Ctrl+Alt+F10", NULL, 0));
+    key(CUI_KEY_F10, modifiers); run(2);
+    CHECK(list->dialog_open && list->draft_partial && strcmp(list->draft_pattern, pattern) == 0);
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    key(CUI_KEY_BACKSPACE, 0);
+    type("builtin");
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(shown()->function_pattern_override && list->count == 1 && strcmp(list->rows[0].text, "builtin") == 0);
+    CHECK(ec_app_open_text(&app, "outline-profile-other.py", source, sizeof source - 1));
+    run(2);
+    CHECK(!shown()->function_pattern_override && list->count == 2 && strcmp(list->rows[0].text, "SECTION setup") == 0);
+    CHECK(ec_app_open_text(&app, "outline-profile.py", source, sizeof source - 1));
+    run(2);
+    key(CUI_KEY_F10, modifiers); run(2);
+    CHECK(list->dialog_open && strcmp(list->draft_pattern, "builtin") == 0);
+    click(604, 441); run(2);
+    CHECK(strcmp(list->draft_pattern, pattern) == 0 && list->draft_partial);
+    click(752, 441); run(2);
+    CHECK(!list->dialog_open && !shown()->function_pattern_override && list->count == 2);
+
+    open_permanent_function_pattern();
+    CHECK(!dlg->function_default && strcmp(dlg->function_pattern, pattern) == 0);
+    click(407, 252); run(2);
+    CHECK(dlg->function_default);
+    click(735, 580); run(2);
+    CHECK(!dlg->open && ec_function_profile_get(&app.prefs, "Python") && list->count == 2);
+    open_permanent_function_pattern();
+    click(407, 252); run(2);
+    click(802, 580); run(2);
+    CHECK(!dlg->open && !ec_function_profile_get(&app.prefs, "Python"));
+    CHECK(list->count == 1 && strcmp(list->rows[0].text, "def builtin():") == 0);
+    CHECK(ec_shortcut_set(&app.prefs, command, "", NULL, 0));
+    key(CUI_KEY_F11, CUI_MOD_SHIFT); run(2);
+    CHECK(!app.side.show);
+}
+
 static bool syntax_has_token(ec_document *d, const ec_lexer *lexer, size_t line, const char *word, ec_token_kind kind) {
     ec_lex_state state;
     ec_token tokens[64];
@@ -1514,6 +1633,91 @@ static void test_go_and_rust_syntax(void) {
     ec_file_types_init(config, exe);
     free(exe);
     CHECK(ec_file_type_of_name("main.go") == ec_file_type_of_stx("go") && ec_file_type_of_name("lib.rs") == ec_file_type_of_stx("rust"));
+}
+
+static void template_menu(void) {
+    click(EC_MENU_FILE_X, EC_MENU_FILE_Y);
+    mouse(52, 61, 20);
+}
+
+static void choose_template(int index) {
+    template_menu();
+    mouse(248, 163, 20);
+    mouse(444, 169, 2);
+    click(444, 169 + 32 * (float)index);
+    run(2);
+}
+
+static void test_templates(void) {
+    static const char source[] = "# 模板\r\nint ^!value = 0;\r\n// ^^! ^!\r\n";
+    static const char expanded[] = "# 模板\r\nint value = 0;\r\n// ^! \r\n";
+    char path[1200], temporary[1240], restored_source[256];
+    snprintf(path, sizeof path, "%s%ccustom starter.cpp", config, EC_SEP);
+    snprintf(temporary, sizeof temporary, "%s.tmp", path);
+    CHECK(ec_host_publish(path, temporary, source, sizeof source - 1, true));
+    CHECK(app.prefs.templates.count == 4);
+    template_menu();
+    mouse(248, 163, 20);
+    shot("39-template-new-menu");
+    click(250, 196); run(2);
+    CHECK(app.preferences.open && app.preferences.draft.templates.count == 4);
+    click(417, 316); run(2);
+    CHECK(app.preferences.draft.templates.count == 5);
+    click(803, 579); run(2);
+    CHECK(app.preferences.open && app.preferences.template_error[0]);
+    test_field(550, 380, "Custom starter");
+    test_field(550, 449, path);
+    for (int i = 0; i < 4; i++) click(555, 315);
+    CHECK(app.preferences.template_index == 0);
+    shot("38-templates-preferences");
+    click(803, 579); run(2);
+    CHECK(!app.preferences.open && app.prefs.templates.count == 5);
+    CHECK(strcmp(app.prefs.templates.entries[0].name, "Custom starter") == 0);
+    CHECK(strcmp(app.prefs.templates.entries[0].path, path) == 0);
+    CHECK(ec_session_save(&app));
+    {
+        ec_app restored;
+        ec_app_init(&restored, config);
+        ec_session_load(&restored);
+        CHECK(restored.prefs.templates.count == 5);
+        CHECK(strcmp(restored.prefs.templates.entries[0].name, "Custom starter") == 0);
+        CHECK(strcmp(restored.prefs.templates.entries[0].path, path) == 0);
+        ec_app_free(&restored);
+    }
+
+    int recent = app.recent_count;
+    choose_template(0);
+    CHECK(text_is(expanded));
+    CHECK(shown() && !shown()->doc.path && shown()->doc.modified && shown()->file_type == ec_file_type_of_stx("cpp"));
+    CHECK(shown() && shown()->view.caret == (size_t)(strstr(expanded, "value") - expanded));
+    CHECK(app.recent_count == recent);
+    CHECK(read_probe(path, restored_source, sizeof restored_source) == sizeof source - 1 && strcmp(restored_source, source) == 0);
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(""));
+    key(CUI_KEY_Y, CUI_MOD_CTRL);
+    CHECK(text_is(expanded));
+    CHECK(remove(path) == 0);
+    int documents = app.count;
+    choose_template(0);
+    CHECK(app.count == documents && text_is(expanded) && strstr(app.status, "Cannot read template"));
+
+    template_menu();
+    click(250, 196); run(2);
+    CHECK(app.preferences.open);
+    click(710, 316); run(2);
+    CHECK(app.preferences.draft.templates.count == 4);
+    click(735, 579); run(2);
+    CHECK(app.prefs.templates.count == 5);
+    template_menu();
+    click(250, 196); run(2);
+    click(710, 316); run(2);
+    click(803, 579); run(2);
+    CHECK(app.prefs.templates.count == 4);
+    choose_template(1);
+    CHECK(shown() && !shown()->doc.path && shown()->file_type == ec_file_type_of_stx("cpp"));
+    char *result = text();
+    CHECK(result && strstr(result, "int main()") && !strstr(result, "^!"));
+    free(result);
 }
 
 static void test_inspect(void) {
@@ -1605,7 +1809,10 @@ int main(int argc, char **argv) {
     test_column_selection();
     test_fixed_column_paste();
     test_function_list();
+    test_permanent_function_pattern();
     test_go_and_rust_syntax();
+    test_templates();
+    test_cliptext();
     test_inspect();
     test_exit();
     ec_app_free(&app);
