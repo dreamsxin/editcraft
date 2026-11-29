@@ -2,6 +2,7 @@
 #define EC_PREFERENCES_H
 
 #include "app/commands.h"
+#include "app/filetype.h"
 #include <cui/cui.h>
 
 #define EC_SHORTCUT_MAX 48
@@ -19,6 +20,13 @@ typedef struct ec_preferences_dialog {
     bool open, pending;
     int page, command;
     char filter[96], shortcut[EC_SHORTCUT_MAX], error[128];
+    ec_custom_file_type custom_types[EC_FILE_TYPE_CUSTOM_MAX];
+    size_t custom_count;
+    int custom_selected;
+    bool custom_dirty;
+    char type_name[EC_FILE_TYPE_NAME_MAX], type_exts[EC_FILE_TYPE_EXTS_MAX];
+    char type_stx[EC_FILE_TYPE_STX_MAX], type_host[EC_FILE_TYPE_STX_MAX];
+    char type_comment[EC_FILE_TYPE_COMMENT_MAX], type_error[128];
 } ec_preferences_dialog;
 
 struct ec_app;

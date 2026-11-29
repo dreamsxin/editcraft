@@ -9,10 +9,26 @@
 #include "core/ec_syntax.h"
 
 #include <stddef.h>
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#define EC_FILE_TYPES_MAX 30
+#define EC_FILE_TYPE_NAME_MAX 48
+#define EC_FILE_TYPE_EXTS_MAX 192
+#define EC_FILE_TYPE_STX_MAX 48
+#define EC_FILE_TYPE_COMMENT_MAX 64
+#define EC_FILE_TYPE_CUSTOM_MAX 17
+
+typedef struct ec_custom_file_type {
+    char name[EC_FILE_TYPE_NAME_MAX];
+    char exts[EC_FILE_TYPE_EXTS_MAX];
+    char stx[EC_FILE_TYPE_STX_MAX];
+    char host[EC_FILE_TYPE_STX_MAX];
+    char comment[EC_FILE_TYPE_COMMENT_MAX];
+} ec_custom_file_type;
 
 typedef struct ec_file_type {
     const char *name;        /* as the Change File Type menu shows it */
@@ -27,6 +43,11 @@ const ec_file_type *ec_file_types(size_t *count);
 int ec_file_type_of_name(const char *name);
 /* the first type that uses a syntax file ("html": HTML, not XML) */
 int ec_file_type_of_stx(const char *stx);
+int ec_file_type_of_name_exact(const char *name);
+size_t ec_file_types_custom_copy(ec_custom_file_type *out, size_t capacity);
+bool ec_file_types_validate_custom(const ec_custom_file_type *types, size_t count, char *err, size_t err_cap);
+/* Validates and atomically persists the custom types before replacing the live table. */
+bool ec_file_types_set_custom(const ec_custom_file_type *types, size_t count, char *err, size_t err_cap);
 
 /* Where the syntax files are looked for, in this order: the EC_SYNTAX_DIR
  * variable when it is set, `config_dir`/syntax, `exe_dir`/assets/syntax. */

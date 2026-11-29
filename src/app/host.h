@@ -42,6 +42,7 @@ char *ec_host_full_path(const char *path);       /* malloc'd, NULL on failure */
 /* Local snapshot I/O: publish via an exclusive sibling temporary file.
  * The first publication fails rather than replacing an existing destination. */
 bool ec_host_publish(const char *path, const char *temp, const char *data, size_t len, bool replace);
+bool ec_host_make_dir(const char *path);
 FILE *ec_host_open_read(const char *path);
 
 /* A font for the scripts the built-in fonts do not cover, when the system has

@@ -1,13 +1,13 @@
 # AGENTS.md — EditCraft 工作区说明
 
-EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-11-29）：M0 已验收；M1 的 WP-11..19 功能与基线工作已交付，134 条命令就绪，Debug/Release 各五套测试通过。启动 <200 ms 尚未稳定达标。M2 尚未开工；Fill Selection、Virtual Space、Settings & Syntax 等按 `docs/02-功能规格.md` 属 M2。权威进度见 `docs/07-实施路线.md` §3 与 §6。
+EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-11-29）：M0 已验收；M1 的 WP-11..19 功能与基线工作已交付，134 条命令就绪，Debug/Release 各五套测试通过。启动 <200 ms 尚未稳定达标。M2 已启动：Preferences 的 Settings & Syntax 页首个切片支持新增、编辑、删除自定义文件类型，持久化名称、扩展名、STX/Host STX 与行注释。ACP、配色等仍待实现。Fill Selection 与 Virtual Space 按 `docs/02-功能规格.md` 属 M2。权威进度见 `docs/07-实施路线.md` §3 与 §6。
 
 ## 构建与测试（Git Bash / Win32）
 
 ```bash
 cmake -S . -B build && cmake --build build --config Debug   # MSVC /W4 零警告是门禁；assets/ 会复制到 build/Debug/
 ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、ec_syntax、ec_search、selftest 五套
-build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 25 张界面 PNG
+build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 27 张界面 PNG
 build/Debug/editcraft.exe [文件...]                           # 真实窗口；程序旁有 config/ 即便携模式
 build/Debug/test_ec_syntax.exe <某个.stx>                     # 打印一个语法文件的解析结果
 powershell -File tools/perf_win32.ps1                         # Debug/Release Win32 性能复测

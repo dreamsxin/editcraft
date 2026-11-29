@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 const char *ec_shortcut_display(const ec_app *a, int command) {
@@ -39,6 +40,86 @@ bool ec_shortcut_set(ec_preferences *p, int command, const char *text, char *err
     return true;
 }
 
+static void ec_type_form_load(ec_preferences_dialog *dlg, int index) {
+    dlg->custom_selected = index;
+    dlg->type_error[0] = 0;
+    if (index < 0 || (size_t)index >= dlg->custom_count) {
+        dlg->type_name[0] = dlg->type_exts[0] = dlg->type_stx[0] = 0;
+        dlg->type_host[0] = dlg->type_comment[0] = 0;
+        return;
+    }
+    snprintf(dlg->type_name, sizeof dlg->type_name, "%s", dlg->custom_types[index].name);
+    snprintf(dlg->type_exts, sizeof dlg->type_exts, "%s", dlg->custom_types[index].exts);
+    snprintf(dlg->type_stx, sizeof dlg->type_stx, "%s", dlg->custom_types[index].stx);
+    snprintf(dlg->type_host, sizeof dlg->type_host, "%s", dlg->custom_types[index].host);
+    snprintf(dlg->type_comment, sizeof dlg->type_comment, "%s", dlg->custom_types[index].comment);
+}
+
+static void ec_preferences_types(cui_ctx *ui, ec_preferences_dialog *dlg, float list_height) {
+    int first = 0, last = -1;
+    cui_virtual_list_begin(ui, "custom file types", (int)dlg->custom_count, 28,
+                           (cui_size){ CUI_SIZE_FIXED, list_height }, &first, &last);
+    for (int i = first; i < last && (size_t)i < dlg->custom_count; i++) {
+        cui_push_id_int(ui, i);
+        if (cui_list_item(ui, dlg->custom_types[i].name, .selected = dlg->custom_selected == i,
+                          .trailing = dlg->custom_types[i].exts)) ec_type_form_load(dlg, i);
+        cui_pop_id(ui);
+    }
+    if (!dlg->custom_count) cui_text(ui, "No custom file types yet. Add one below.", .color = CUI_COLOR_TEXT_MUTED);
+    cui_virtual_list_end(ui);
+    cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+        cui_input(ui, "custom type name", dlg->type_name, sizeof dlg->type_name, .label = "Name", .width = CUI_FILL);
+        cui_input(ui, "custom type extensions", dlg->type_exts, sizeof dlg->type_exts, .label = "Extensions", .placeholder = "foo;bar", .width = CUI_FILL);
+    }
+    cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+        cui_input(ui, "custom type syntax", dlg->type_stx, sizeof dlg->type_stx, .label = "STX file", .placeholder = "cpp", .width = CUI_FILL);
+        cui_input(ui, "custom type host", dlg->type_host, sizeof dlg->type_host, .label = "Host STX", .placeholder = "html", .width = CUI_FILL);
+    }
+    cui_input(ui, "custom type comment", dlg->type_comment, sizeof dlg->type_comment,
+              .label = "Line comment", .placeholder = "//", .width = CUI_FILL);
+    cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+        if (cui_button(ui, "New")) ec_type_form_load(dlg, -1);
+        if (cui_button(ui, dlg->custom_selected >= 0 ? "Update" : "Add", .variant = CUI_BUTTON_PRIMARY)) {
+            ec_custom_file_type candidate[EC_FILE_TYPE_CUSTOM_MAX];
+            size_t count = dlg->custom_count;
+            int index = dlg->custom_selected;
+            if (count) memcpy(candidate, dlg->custom_types, count * sizeof *candidate);
+            if (index < 0) {
+                if (count == EC_FILE_TYPE_CUSTOM_MAX) {
+                    snprintf(dlg->type_error, sizeof dlg->type_error, "The 30-type limit has been reached.");
+                } else index = (int)count++;
+            }
+            if (index >= 0 && index < EC_FILE_TYPE_CUSTOM_MAX) {
+                ec_custom_file_type *t = &candidate[index];
+                memset(t, 0, sizeof *t);
+                snprintf(t->name, sizeof t->name, "%s", dlg->type_name);
+                snprintf(t->exts, sizeof t->exts, "%s", dlg->type_exts);
+                snprintf(t->stx, sizeof t->stx, "%s", dlg->type_stx);
+                snprintf(t->host, sizeof t->host, "%s", dlg->type_host);
+                snprintf(t->comment, sizeof t->comment, "%s", dlg->type_comment);
+                dlg->type_error[0] = 0;
+                if (ec_file_types_validate_custom(candidate, count, dlg->type_error, sizeof dlg->type_error)) {
+                    memcpy(dlg->custom_types, candidate, count * sizeof *candidate);
+                    dlg->custom_count = count;
+                    dlg->custom_selected = index;
+                    dlg->custom_dirty = true;
+                }
+            }
+        }
+        if (cui_button(ui, "Remove", .disabled = dlg->custom_selected < 0)) {
+            if ((size_t)dlg->custom_selected + 1 < dlg->custom_count)
+                memmove(&dlg->custom_types[dlg->custom_selected], &dlg->custom_types[dlg->custom_selected + 1],
+                        (dlg->custom_count - (size_t)dlg->custom_selected - 1) * sizeof dlg->custom_types[0]);
+            dlg->custom_count--;
+            ec_type_form_load(dlg, -1);
+            dlg->custom_dirty = true;
+        }
+    }
+    cui_text(ui, "STX files are read from EC_SYNTAX_DIR, config/syntax/, then the bundled directory. ACP completion is not implemented yet.",
+             .size = 11, .color = CUI_COLOR_TEXT_MUTED);
+    if (dlg->type_error[0]) cui_text(ui, dlg->type_error, .color = CUI_COLOR_DANGER);
+}
+
 void ec_preferences_open(ec_app *a) {
     ec_preferences_dialog *dlg = &a->preferences;
     dlg->draft = a->prefs;
@@ -46,6 +127,11 @@ void ec_preferences_open(ec_app *a) {
     dlg->error[0] = 0;
     dlg->command = EC_CMD_NONE;
     dlg->filter[0] = dlg->shortcut[0] = 0;
+    dlg->custom_count = ec_file_types_custom_copy(dlg->custom_types, EC_FILE_TYPE_CUSTOM_MAX);
+    dlg->custom_selected = -1;
+    dlg->custom_dirty = false;
+    dlg->type_error[0] = 0;
+    ec_type_form_load(dlg, -1);
     dlg->open = true;
 }
 
@@ -53,6 +139,34 @@ void ec_preferences_pending(ec_app *a) {
     ec_preferences_dialog *dlg = &a->preferences;
     if (!dlg->pending) return;
     dlg->pending = false;
+    if (dlg->custom_dirty) {
+        char (*old_names)[EC_FILE_TYPE_NAME_MAX] = calloc((size_t)a->count, sizeof *old_names);
+        size_t count;
+        const ec_file_type *types = ec_file_types(&count);
+        if (a->count && !old_names) {
+            snprintf(dlg->error, sizeof dlg->error, "Not enough memory to update open documents.");
+            snprintf(dlg->type_error, sizeof dlg->type_error, "%s", dlg->error);
+            dlg->open = true;
+            return;
+        }
+        for (int i = 0; i < a->count; i++) {
+            int old = a->docs[i].file_type;
+            if (old >= 0 && (size_t)old < count) snprintf(old_names[i], EC_FILE_TYPE_NAME_MAX, "%s", types[old].name);
+        }
+        if (!ec_file_types_set_custom(dlg->custom_types, dlg->custom_count, dlg->error, sizeof dlg->error)) {
+            free(old_names);
+            snprintf(dlg->type_error, sizeof dlg->type_error, "%s", dlg->error);
+            dlg->open = true;
+            return;
+        }
+        for (int i = 0; i < a->count; i++) {
+            int type = old_names[i][0] ? ec_file_type_of_name_exact(old_names[i]) : -1;
+            if (type < 0 && a->docs[i].doc.name) type = ec_file_type_of_name(a->docs[i].doc.name);
+            ec_lex_cache_free(&a->docs[i].lex);
+            ec_app_set_file_type(a, &a->docs[i], type);
+        }
+        free(old_names);
+    }
     a->prefs = dlg->draft;
     a->font_size = (float)dlg->font_size;
     a->editor_focus_request = true;
@@ -108,18 +222,18 @@ static void ec_preferences_keyboard(cui_ctx *ui, ec_preferences_dialog *dlg, flo
 
 void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
     ec_preferences_dialog *dlg = &a->preferences;
-    static const char *pages[] = { "General", "Fonts", "File", "Keyboard" };
+    static const char *pages[] = { "General", "Fonts", "File", "Keyboard", "Settings & Syntax" };
     static const char *eols[] = { "PC (CRLF)", "UNIX (LF)", "Mac (CR)" };
     static const char *encs[] = { "UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "ANSI" };
     float height = cui_viewport_size(ui).y;
     float list_height = height < 380 ? 64 : 160;
-    float body_height = list_height + 110;
+    float body_height = dlg->page == 4 ? 368 : list_height + 110;
     if (!dlg->open) return;
     a->dialog_open = true;
     cui_dialog(ui, "Preferences", &dlg->open, .width = 600) {
         cui_row(ui, .width = CUI_FILL, .height = CUI_PX(body_height), .align = CUI_ALIGN_START, .gap = 16) {
             cui_column(ui, .width = CUI_PX(100), .gap = 4) {
-                for (int i = 0; i < 4; i++) if (cui_nav_item(ui, pages[i], .selected = dlg->page == i)) dlg->page = i;
+                for (int i = 0; i < 5; i++) if (cui_nav_item(ui, pages[i], .selected = dlg->page == i)) dlg->page = i;
             }
             cui_column(ui, .width = CUI_FILL, .gap = 8) {
                 switch (dlg->page) {
@@ -139,6 +253,7 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
                                .label = "Default encoding", .width = CUI_FILL);
                     break;
                 case 3: ec_preferences_keyboard(ui, dlg, list_height); break;
+                case 4: ec_preferences_types(ui, dlg, height < 500 ? 64 : 96); break;
                 }
             }
         }

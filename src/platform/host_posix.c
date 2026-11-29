@@ -14,6 +14,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+bool ec_host_make_dir(const char *path) {
+    struct stat st;
+    if (mkdir(path, 0700) == 0 || errno == EEXIST) return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    return false;
+}
+
 bool ec_host_publish(const char *path, const char *temp, const char *data, size_t len, bool replace) {
     int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);
     FILE *out;

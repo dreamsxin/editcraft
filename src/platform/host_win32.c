@@ -33,6 +33,14 @@ static FILE *ec_open_utf8(const char *path, const char *mode) {
     return file;
 }
 
+bool ec_host_make_dir(const char *path) {
+    wchar_t *wide = ec_wide_path(path);
+    bool ok = wide && (CreateDirectoryW(wide, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
+    DWORD attr = wide ? GetFileAttributesW(wide) : INVALID_FILE_ATTRIBUTES;
+    free(wide);
+    return ok && attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
 bool ec_host_publish(const char *path, const char *temp, const char *data, size_t len, bool replace) {
     wchar_t *dest = ec_wide_path(path), *stage = ec_wide_path(temp);
     FILE *out = dest && stage ? _wfopen(stage, L"wbx") : NULL;

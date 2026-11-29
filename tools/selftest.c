@@ -953,6 +953,62 @@ static void test_preferences(void) {
     click(734, 530);         /* Cancel */
     run(2);
     CHECK(!app.preferences.open && !app.prefs.reload_files && strcmp(ec_shortcut_display(&app, EC_VIEW_OUTPUT_WINDOW), "Ctrl+Shift+F10") == 0);
+    CHECK(ec_app_open_text(&app, "sample.ecx", "if True:\n    pass\n", strlen("if True:\n    pass\n")));
+    CHECK(shown()->file_type < 0);
+    open_preferences();
+    click(311, 379); run(2);
+    CHECK(app.preferences.page == 4);
+    shot("26-settings-syntax");
+    test_field(490, 315, "EC Test");
+    test_field(716, 315, "ecx");
+    test_field(490, 382, "python");
+    test_field(610, 449, "#");
+    click(479, 493); run(2);
+    CHECK(app.preferences.custom_count == 1 && app.preferences.custom_dirty);
+    CHECK(strcmp(app.preferences.custom_types[0].name, "EC Test") == 0);
+    test_field(490, 315, "EC Test Renamed");
+    click(488, 493); run(2);
+    CHECK(strcmp(app.preferences.custom_types[0].name, "EC Test Renamed") == 0);
+    test_field(490, 315, "EC Test");
+    click(488, 493); run(2);
+    CHECK(strcmp(app.preferences.custom_types[0].name, "EC Test") == 0);
+    shot("27-settings-syntax-custom");
+    click(802, 580); run(2);
+    CHECK(!app.preferences.open && ec_file_type_of_name("sample.ecx") == 13);
+    CHECK(shown()->file_type == 13);
+    {
+        ec_lexer lx;
+        CHECK(ec_app_lexer(&app, shown(), &lx) && lx.syn && strcmp(lx.syn->title, "Python") == 0);
+    }
+    {
+        ec_custom_file_type custom[EC_FILE_TYPE_CUSTOM_MAX];
+        size_t count = ec_file_types_custom_copy(custom, EC_FILE_TYPE_CUSTOM_MAX);
+        char error[128];
+        CHECK(count == 1 && ec_file_types_validate_custom(custom, count, error, sizeof error));
+        snprintf(custom[0].name, sizeof custom[0].name, "EC Test Renamed");
+        CHECK(ec_file_types_validate_custom(custom, count, error, sizeof error));
+        snprintf(custom[0].name, sizeof custom[0].name, "EC Test");
+        snprintf(custom[0].exts, sizeof custom[0].exts, "c;ecx2");
+        CHECK(!ec_file_types_validate_custom(custom, count, error, sizeof error));
+        snprintf(custom[0].exts, sizeof custom[0].exts, "ecx");
+        {
+            char *exe = ec_host_exe_dir();
+            ec_file_types_init(config, exe);
+            free(exe);
+        }
+        CHECK(ec_file_type_of_name("again.ecx") == 13);
+        CHECK(ec_file_type_syntax(13) && strcmp(ec_file_type_syntax(13)->title, "Python") == 0);
+    }
+    CHECK(ec_file_types_set_custom(NULL, 0, NULL, 0));
+    {
+        char path[1200];
+        snprintf(path, sizeof path, "%s%cfiletypes.tsv", config, EC_SEP);
+        remove(path);
+        char *exe = ec_host_exe_dir();
+        ec_file_types_init(config, exe);
+        free(exe);
+        ec_app_set_file_type(&app, shown(), ec_file_type_of_name(shown()->doc.name));
+    }
     type("usable new file");  /* the next File > New test must make a new tab */
 }
 
