@@ -860,7 +860,7 @@ static void test_directory(void) {
     snprintf(root, sizeof root, "%s%cfind-files", config, EC_SEP);
     snprintf(child, sizeof child, "%s%csub%cchild.txt", root, EC_SEP, EC_SEP);
     key(CUI_KEY_3, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
-    CHECK(app.side.show && !app.side.cliptext);
+    CHECK(app.side.show && app.side.page == EC_SIDE_DIRECTORY);
     test_field(102, 184, root);
     key(CUI_KEY_ENTER, 0); run(2);
     CHECK(strcmp(app.side.folder, root) == 0 && app.side.count == 4);
@@ -878,7 +878,7 @@ static void test_directory(void) {
     key(CUI_KEY_ESCAPE, 0); run(2);
     key(CUI_KEY_ESCAPE, 0); run(2);
     key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
-    CHECK(app.side.show && app.side.cliptext);
+    CHECK(app.side.show && app.side.page == EC_SIDE_CLIPTEXT);
     shot("21-cliptext-placeholder");
     key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
     CHECK(!app.side.show);
@@ -1175,6 +1175,347 @@ static void test_virtual_space(void) {
     CHECK(ec_shortcut_set(&app.prefs, command, "", NULL, 0));
 }
 
+static void test_column_selection(void) {
+    static const char original[] = "abcde\nc\nxyz12";
+    static const char copied[] = "bc\n  \nyz";
+    size_t first, last;
+    int left, right;
+    char path[1200], snapshot[2048];
+    CHECK(ec_app_open_text(&app, "column-selection.txt", original, sizeof original - 1));
+    mouse(850, 600, 2);
+    key(CUI_KEY_RIGHT, 0);
+    key(CUI_KEY_C, CUI_MOD_ALT);
+    CHECK(ec_view_column_mode(&shown()->view) == EC_COLUMN_TRACK);
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_RIGHT, 0);
+    key(CUI_KEY_RIGHT, 0);
+    key(CUI_KEY_ENTER, 0);
+    CHECK(ec_view_column_mode(&shown()->view) == EC_COLUMN_SELECTED && text_is(original));
+    CHECK(ec_view_column_range(&shown()->view, &first, &left, &last, &right));
+    CHECK(first == 0 && last == 2 && left == 1 && right == 3);
+    snprintf(path, sizeof path, "%s%ccolumn-fixture.json", config, EC_SEP);
+    remove(path);
+    CHECK(ec_inspect_start(&app.inspect, path, false));
+    run(2);
+    CHECK(read_probe(path, snapshot, sizeof snapshot) && strstr(snapshot,
+          "\"column_selection\":{\"first_line\":1,\"last_line\":3,\"left_column\":2,\"right_column\":4,\"tracking\":false}"));
+    ec_inspect_free(&app.inspect);
+    remove(path);
+    key(CUI_KEY_DELETE, CUI_MOD_CTRL);  /* stream-only Delete to End of Word */
+    CHECK(text_is(original) && ec_view_column_mode(&shown()->view) == EC_COLUMN_SELECTED);
+    key(CUI_KEY_C, CUI_MOD_CTRL);
+    const char *clip = cui_get_clipboard_text(ui);
+    CHECK(clip && strcmp(clip, copied) == 0);
+    type("!");
+    CHECK(text_is("a!de\nc!\nx!12"));
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(original) && !ec_doc_can_undo(&shown()->doc));
+
+    key(CUI_KEY_HOME, CUI_MOD_CTRL);
+    key(CUI_KEY_E, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    CHECK(ec_view_column_mode(&shown()->view) == EC_COLUMN_MARK);
+    key(CUI_KEY_END, CUI_MOD_CTRL);
+    key(CUI_KEY_LEFT, 0);
+    key(CUI_KEY_E, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    CHECK(ec_view_column_range(&shown()->view, &first, &left, &last, &right));
+    CHECK(first == 0 && last == 2 && left == 0 && right == 4);
+    CHECK(ec_shortcut_set(&app.prefs, EC_EDIT_FILL_SELECTION, "Ctrl+Alt+F10", NULL, 0));
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_ALT); run(2);
+    CHECK(app.fill_open && app.fill_column && app.fill_mode == EC_FILL_INSERT);
+    type("uv");
+    shot("31-column-fill");
+    key(CUI_KEY_TAB, 0);
+    key(CUI_KEY_TAB, 0);
+    key(CUI_KEY_TAB, 0);
+    key(CUI_KEY_SPACE, 0);
+    CHECK(app.fill_mode == EC_FILL_REPEAT);
+    key(CUI_KEY_TAB, CUI_MOD_SHIFT);
+    key(CUI_KEY_TAB, CUI_MOD_SHIFT);
+    key(CUI_KEY_TAB, CUI_MOD_SHIFT);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(!app.fill_open && text_is("uvuve\nuvuv\nuvuv2"));
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(original));
+    CHECK(ec_shortcut_set(&app.prefs, EC_EDIT_FILL_SELECTION, "", NULL, 0));
+
+    key(CUI_KEY_HOME, CUI_MOD_CTRL); run(2);
+    CHECK(app.inspect.has_ime_anchor);
+    cui_rect origin = app.inspect.ime_anchor;
+    float cell = cui_measure_text(ui, CUI_FONT_MONO, app.font_size, "M", 1).width;
+    mouse(origin.x + cell * 1.25f, origin.y + origin.h * .5f, 1);
+    cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_ALT);
+    button(CUI_MOUSE_LEFT, true);
+    mouse(origin.x + cell * 3.25f, origin.y + origin.h * 2.5f, 1);
+    button(CUI_MOUSE_LEFT, false);
+    cui_input_key(ui, CUI_KEY_NONE, false, 0);
+    CHECK(ec_view_column_range(&shown()->view, &first, &left, &last, &right));
+    CHECK(ec_view_column_mode(&shown()->view) == EC_COLUMN_SELECTED);
+    CHECK(first == 0 && last == 2 && left == 1 && right == 3);
+    shot("30-column-drag");
+    cui_set_clipboard_text(ui, "before drag copy");
+    key(CUI_KEY_C, CUI_MOD_CTRL);
+    clip = cui_get_clipboard_text(ui);
+    CHECK(clip && strcmp(clip, copied) == 0);
+    key(CUI_KEY_ESCAPE, 0);
+    CHECK(ec_view_column_mode(&shown()->view) == EC_COLUMN_NONE && text_is(original));
+
+    key(CUI_KEY_HOME, CUI_MOD_CTRL);
+    key(CUI_KEY_C, CUI_MOD_ALT);
+    mouse(origin.x + cell * 2.25f, origin.y + origin.h * 1.5f, 1);
+    CHECK(ec_view_column_mode(&shown()->view) == EC_COLUMN_TRACK && shown()->view.column.col == 2);
+    button(CUI_MOUSE_LEFT, true);
+    run(1);                                             /* holding the button cannot start a stream drag */
+    button(CUI_MOUSE_LEFT, false);
+    CHECK(ec_view_column_range(&shown()->view, &first, &left, &last, &right));
+    CHECK(ec_view_column_mode(&shown()->view) == EC_COLUMN_SELECTED && first == 0 && last == 1 && left == 0 && right == 2);
+}
+
+static void select_paste_fixture(void) {
+    key(CUI_KEY_HOME, CUI_MOD_CTRL);
+    key(CUI_KEY_RIGHT, 0);
+    key(CUI_KEY_C, CUI_MOD_ALT);
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_RIGHT, 0);
+    key(CUI_KEY_RIGHT, 0);
+    key(CUI_KEY_ENTER, 0);
+}
+
+static void test_fixed_column_paste(void) {
+    static const char original[] = "abcde\ncdefg\nxyz12";
+    static const char pasted[] = "aXde\ncYfg\nxZ12";
+    int command = EC_EDIT_FIXED_COLUMN_PASTE;
+    ec_app restored;
+    char path[1200], contents[16384];
+
+    CHECK(!app.fixed_column_paste);
+    CHECK(ec_app_open_text(&app, "fixed-column-paste.txt", original, sizeof original - 1));
+    mouse(850, 600, 2);
+    cui_set_clipboard_text(ui, "X\r\nY\r\nZ");
+    select_paste_fixture();
+    key(CUI_KEY_V, CUI_MOD_CTRL);
+    CHECK(text_is(pasted) && ec_view_caret_line(&shown()->view) == 0 && ec_view_caret_col(&shown()->view) == 2);
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(original));
+
+    CHECK(ec_shortcut_set(&app.prefs, command, "Ctrl+Alt+F10", NULL, 0));
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_ALT);
+    CHECK(app.fixed_column_paste && shown()->view.fixed_column_paste);
+    CHECK(app.count > 1 && app.docs[0].view.fixed_column_paste);
+    select_paste_fixture();
+    key(CUI_KEY_V, CUI_MOD_CTRL);
+    CHECK(text_is(pasted) && ec_view_caret_line(&shown()->view) == 2 && ec_view_caret_col(&shown()->view) == 3);
+    CHECK(ec_view_column_mode(&shown()->view) == EC_COLUMN_NONE && !ec_view_has_sel(&shown()->view));
+    shot("32-fixed-column-paste");
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(original) && !ec_doc_can_undo(&shown()->doc));
+    key(CUI_KEY_Y, CUI_MOD_CTRL);
+    CHECK(text_is(pasted) && ec_view_caret_line(&shown()->view) == 2 && ec_view_caret_col(&shown()->view) == 3);
+
+    CHECK(ec_session_save(&app));
+    snprintf(path, sizeof path, "%s%csession.ini", config, EC_SEP);
+    CHECK(read_probe(path, contents, sizeof contents) && strstr(contents, "fixed_column_paste=1"));
+    ec_app_init(&restored, config);
+    ec_session_load(&restored); /* the return value reports whether tabs were restored */
+    CHECK(restored.fixed_column_paste);
+    CHECK(ec_app_new(&restored) >= 0 && restored.docs[restored.active].view.fixed_column_paste);
+    ec_app_free(&restored);
+
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_ALT);
+    CHECK(!app.fixed_column_paste && !shown()->view.fixed_column_paste);
+    CHECK(ec_shortcut_set(&app.prefs, command, "", NULL, 0));
+}
+
+static void test_function_list(void) {
+    static const char code[] = "# def ignored():\r\nclass Example:\r\n    def alpha(self):\r\n        pass\r\n\r\nasync def bravo(arg):\r\n    return arg\r\n";
+    static const char other[] = "# header\ndef alpha_next():\n    pass\n";
+    static const char cpp[] = "// int hidden() {\nvoid declared();\nstatic int sample(int x) {\n    return x;\n}\n";
+    ec_functions *f = &app.functions;
+    int command = EC_DOC_FUNCTION_PATTERN;
+    int dialog_keys = CUI_MOD_CTRL | CUI_MOD_ALT;
+
+    CHECK(ec_app_open_text(&app, "outline.py", code, sizeof code - 1));
+    run(2);
+    key(CUI_KEY_F11, CUI_MOD_SHIFT); run(2);
+    CHECK(app.side.show && app.side.page == EC_SIDE_FUNCTIONS);
+    CHECK(f->count == 2 && f->visible_count == 2);
+    CHECK(f->count == 2 && strcmp(f->rows[0].text, "def alpha(self):") == 0 && strcmp(f->rows[1].text, "async def bravo(arg):") == 0);
+    shot("33-function-list");
+    key(CUI_KEY_F11, CUI_MOD_ALT);
+    CHECK(shown()->view.caret == (size_t)(strstr(code, "def alpha") - code));
+    key(CUI_KEY_F11, CUI_MOD_ALT);
+    CHECK(shown()->view.caret == (size_t)(strstr(code, "async def") - code));
+    key(CUI_KEY_F11, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    CHECK(shown()->view.caret == (size_t)(strstr(code, "def alpha") - code));
+    key(CUI_KEY_F11, CUI_MOD_CTRL); run(2);
+    CHECK(ec_row_list_has_input(ui, &f->list));
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(shown()->view.caret == (size_t)(strstr(code, "async def") - code));
+    click(82, 216);
+    click(82, 216); run(2);
+    CHECK(shown()->view.caret == (size_t)(strstr(code, "def alpha") - code));
+
+    click(99, 151); run(2);
+    type("ALPHA");
+    CHECK(strcmp(f->filter, "ALPHA") == 0 && f->visible_count == 1);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(ec_row_list_has_input(ui, &f->list));
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(shown()->view.caret == (size_t)(strstr(code, "def alpha") - code));
+    click(18, 185); run(2);
+    CHECK(f->retain_filter);
+    CHECK(ec_session_save(&app));
+    {
+        ec_app restored;
+        ec_app_init(&restored, config);
+        ec_session_load(&restored);
+        CHECK(restored.functions.retain_filter);
+        ec_app_free(&restored);
+    }
+    CHECK(ec_app_open_text(&app, "outline-switch.py", other, sizeof other - 1));
+    run(2);
+    CHECK(strcmp(f->filter, "ALPHA") == 0 && f->visible_count == 1);
+    click(18, 185); run(2);
+    CHECK(!f->retain_filter);
+    CHECK(ec_app_open_text(&app, "outline.py", code, sizeof code - 1));
+    run(2);
+    CHECK(!f->filter[0] && f->visible_count == 2);
+
+    click(570, 252); run(2);
+    key(CUI_KEY_END, CUI_MOD_CTRL);
+    type("def added():\n");
+    CHECK(f->count == 3);
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(f->count == 2 && text_is(code));
+
+    CHECK(ec_shortcut_set(&app.prefs, command, "Ctrl+Alt+F10", NULL, 0));
+    key(CUI_KEY_F10, dialog_keys); run(2);
+    CHECK(f->dialog_open && app.dialog_open && strstr(f->draft_pattern, "def"));
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    key(CUI_KEY_BACKSPACE, 0);
+    type("[");
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(f->dialog_open && f->error[0] && f->count == 2);
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    key(CUI_KEY_BACKSPACE, 0);
+    type("bravo");
+    key(CUI_KEY_TAB, 0);
+    key(CUI_KEY_SPACE, 0);
+    CHECK(f->draft_partial);
+    shot("34-function-pattern");
+    key(CUI_KEY_TAB, CUI_MOD_SHIFT);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(!f->dialog_open && shown()->function_pattern_override);
+    CHECK(f->count == 1 && strcmp(f->rows[0].text, "bravo") == 0 &&
+          f->rows[0].line == ec_doc_line_of(&shown()->doc, (size_t)(strstr(code, "async def") - code)));
+    CHECK(ec_shortcut_set(&app.prefs, command, "", NULL, 0));
+
+    CHECK(ec_app_open_text(&app, "outline-test.c", cpp, sizeof cpp - 1));
+    run(2);
+    CHECK(f->count == 1 && f->rows[0].line == 2);
+    {
+        static const char first[] = "def first():\n    pass\n";
+        static const char middle[] = "# ordinary comment\n";
+        static const char last[] = "def last():\n    pass\n";
+        enum { REPEATS = 1800 };
+        char large[sizeof(first) - 1 + (sizeof(middle) - 1) * REPEATS + sizeof(last)];
+        memcpy(large, first, sizeof(first) - 1);
+        size_t at = sizeof(first) - 1;
+        for (int i = 0; i < REPEATS; i++, at += sizeof(middle) - 1) memcpy(large + at, middle, sizeof(middle) - 1);
+        memcpy(large + at, last, sizeof(last));
+        CHECK(ec_app_open_text(&app, "outline-large.py", large, sizeof large - 1));
+        run(1);
+        CHECK(f->scan_line > 0 && f->scan_line < f->scan_end);
+        run(40);
+        CHECK(f->scan_line == f->scan_end);
+        CHECK(f->count == 2 && strcmp(f->rows[1].text, "def last():") == 0);
+    }
+    key(CUI_KEY_F11, CUI_MOD_SHIFT); run(2);
+    CHECK(!app.side.show);
+}
+
+static bool syntax_has_token(ec_document *d, const ec_lexer *lexer, size_t line, const char *word, ec_token_kind kind) {
+    ec_lex_state state;
+    ec_token tokens[64];
+    char text[256];
+    size_t count, start = ec_doc_line_start(&d->doc, line);
+    size_t len = ec_view_line_len(&d->view, line);
+    if (len >= sizeof text || !ec_lex_state_at(lexer, &d->doc, &d->lex, line, &state)) return false;
+    ec_doc_copy(&d->doc, start, start + len, text, sizeof text);
+    const char *found = strstr(text, word);
+    if (!found || !ec_syntax_line(lexer, text, len, &state, tokens, 64, &count)) return false;
+    for (size_t i = 0; i < count; i++) {
+        if (tokens[i].pos == (size_t)(found - text) && tokens[i].len == strlen(word) && tokens[i].kind == kind) return true;
+    }
+    return false;
+}
+
+static void test_go_and_rust_syntax(void) {
+    static const char go_code[] = "package main\n\n// A Go program.\nfunc main() {\n"
+                                  "    var n int = len(`go\nraw`)\n    println(\"hello\", n, 42, nil)\n}\n";
+    static const char rust_code[] = "/* outer\n   /* inner */\n   still a comment */\n"
+                                    "fn show<'a>(name: &'a str) -> Option<u32> {\n"
+                                    "    println!(\"Hello, {name}\");\n    Some(42)\n}\n";
+    ec_lexer lexer;
+    size_t count;
+
+    ec_file_types(&count);
+    CHECK(count == 15);
+    CHECK(ec_file_type_of_name("dir/main.GO") >= 0 && ec_file_type_of_name("dir/main.GO") == ec_file_type_of_stx("go"));
+    CHECK(ec_file_type_of_name("dir/lib.RS") >= 0 && ec_file_type_of_name("dir/lib.RS") == ec_file_type_of_stx("rust"));
+
+    CHECK(ec_app_open_text(&app, "highlight.go", go_code, sizeof go_code - 1));
+    ec_document *d = shown();
+    bool loaded = ec_app_lexer(&app, d, &lexer);
+    CHECK(loaded && strcmp(lexer.syn->title, "Go") == 0 && lexer.host == NULL);
+    CHECK(loaded && strcmp(ec_app_comment_prefix(d), "//") == 0);
+    CHECK(loaded && syntax_has_token(d, &lexer, 0, "package", EC_TOKEN_KEYWORD));
+    CHECK(loaded && syntax_has_token(d, &lexer, 0, "main", EC_TOKEN_NAMESPACE));
+    CHECK(loaded && syntax_has_token(d, &lexer, 3, "func", EC_TOKEN_KEYWORD));
+    CHECK(loaded && !syntax_has_token(d, &lexer, 3, "main", EC_TOKEN_NAMESPACE));
+    CHECK(loaded && syntax_has_token(d, &lexer, 4, "int", EC_TOKEN_KEYWORD + 1));
+    CHECK(loaded && syntax_has_token(d, &lexer, 4, "len", EC_TOKEN_KEYWORD + 3));
+    CHECK(loaded && syntax_has_token(d, &lexer, 5, "raw`", EC_TOKEN_STRING));
+    CHECK(loaded && syntax_has_token(d, &lexer, 6, "\"hello\"", EC_TOKEN_STRING));
+    CHECK(loaded && syntax_has_token(d, &lexer, 6, "42", EC_TOKEN_NUMBER));
+    CHECK(loaded && syntax_has_token(d, &lexer, 6, "nil", EC_TOKEN_KEYWORD + 2));
+    CHECK(loaded && syntax_has_token(d, &lexer, 2, "// A Go program.", EC_TOKEN_COMMENT));
+    shot("35-syntax-go");
+
+    CHECK(ec_app_open_text(&app, "highlight.rs", rust_code, sizeof rust_code - 1));
+    d = shown();
+    loaded = ec_app_lexer(&app, d, &lexer);
+    CHECK(loaded && strcmp(lexer.syn->title, "Rust") == 0 && lexer.host == NULL);
+    CHECK(loaded && strcmp(ec_app_comment_prefix(d), "//") == 0);
+    CHECK(loaded && syntax_has_token(d, &lexer, 2, "   still a comment */", EC_TOKEN_COMMENT));
+    CHECK(loaded && syntax_has_token(d, &lexer, 3, "fn", EC_TOKEN_KEYWORD));
+    CHECK(loaded && syntax_has_token(d, &lexer, 3, "str", EC_TOKEN_KEYWORD + 1));
+    CHECK(loaded && syntax_has_token(d, &lexer, 3, "Option", EC_TOKEN_KEYWORD + 3));
+    CHECK(loaded && syntax_has_token(d, &lexer, 4, "println", EC_TOKEN_KEYWORD + 5));
+    CHECK(loaded && syntax_has_token(d, &lexer, 4, "\"Hello, {name}\"", EC_TOKEN_STRING));
+    CHECK(loaded && syntax_has_token(d, &lexer, 5, "Some", EC_TOKEN_KEYWORD + 2));
+    shot("36-syntax-rust");
+
+    /* Old custom associations can use these names or extensions. A reload
+     * must accept the saved table and custom entries take precedence. */
+    const ec_custom_file_type custom[] = {
+        { "Go", "go", "cpp", "", "//" }, { "My Rust", "rs", "cpp", "", "//" },
+    };
+    char *exe = ec_host_exe_dir();
+    CHECK(ec_file_types_set_custom(custom, 2, NULL, 0));
+    ec_file_types_init(config, exe);
+    int user_go = ec_file_type_of_name_exact("Go"), user_rust = ec_file_type_of_name_exact("My Rust");
+    CHECK(ec_file_types_custom_copy(NULL, 0) == 2);
+    CHECK(user_go >= 0 && ec_file_type_of_name("main.go") == user_go && ec_file_type_of_stx("go") == -1);
+    CHECK(user_rust >= 0 && ec_file_type_of_name("lib.rs") == user_rust && ec_file_type_of_stx("rust") != user_rust);
+    CHECK(ec_file_types_set_custom(NULL, 0, NULL, 0));
+    ec_file_types_init(config, exe);
+    free(exe);
+    CHECK(ec_file_type_of_name("main.go") == ec_file_type_of_stx("go") && ec_file_type_of_name("lib.rs") == ec_file_type_of_stx("rust"));
+}
+
 static void test_inspect(void) {
     char path[1200], text[2048];
     ec_inspector second = { 0 };
@@ -1261,6 +1602,10 @@ int main(int argc, char **argv) {
     test_fill_selection();
     test_wheel();
     test_virtual_space();
+    test_column_selection();
+    test_fixed_column_paste();
+    test_function_list();
+    test_go_and_rust_syntax();
     test_inspect();
     test_exit();
     ec_app_free(&app);

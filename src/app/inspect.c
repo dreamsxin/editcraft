@@ -89,6 +89,14 @@ void ec_inspect_stage(cui_ctx *ui, ec_app *a) {
             "\"selection\":{\"start_byte\":%zu,\"end_byte\":%zu},\"top_line\":%zu",
             a->active + 1, d->doc.len, d->doc.modified ? "true" : "false", d->view.caret, line + 1,
             ec_view_caret_col(&d->view) + 1, start, end, d->view.top_line + 1);
+        size_t first, last;
+        int left, right;
+        if (ec_view_column_range(&d->view, &first, &left, &last, &right)) {
+            pos += (size_t)snprintf(json + pos, sizeof json - pos,
+                ",\"column_selection\":{\"first_line\":%zu,\"last_line\":%zu,\"left_column\":%d,\"right_column\":%d,\"tracking\":%s}",
+                first + 1, last + 1, left + 1, right + 1,
+                ec_view_column_mode(&d->view) == EC_COLUMN_TRACK ? "true" : "false");
+        }
         if (s->text) {
             char text[EC_INSPECT_TEXT_MAX + 1];
             size_t from = ec_doc_line_start(&d->doc, line), total = ec_view_line_len(&d->view, line);

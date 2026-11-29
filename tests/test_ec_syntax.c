@@ -92,7 +92,7 @@ static void record(const ec_token *tok, size_t k, size_t ln) {
 }
 
 /* '.' plain, 'c' comment, 's' string, 'n' number, '0'..'9' keyword group,
- * 'm' markup; a line break is '|'. */
+ * 'm' markup, 'p' package name, '|' line break. */
 static const char *picture(const ec_syntax *host, const char *text) {
     ec_lexer lx;
     ec_lex_state st;
@@ -110,7 +110,7 @@ static const char *picture(const ec_syntax *host, const char *text) {
         memset(g_pic + w, '.', n);
         for (size_t i = 0; i < k; i++) {
             char kind = (int)tok[i].kind < EC_SYNTAX_GROUPS ? (char)('0' + tok[i].kind) : tok[i].kind == EC_TOKEN_COMMENT ? 'c' : tok[i].kind == EC_TOKEN_STRING ? 's'
-                      : tok[i].kind == EC_TOKEN_NUMBER ? 'n' : 'm';
+                      : tok[i].kind == EC_TOKEN_NUMBER ? 'n' : tok[i].kind == EC_TOKEN_NAMESPACE ? 'p' : 'm';
             if (tok[i].pos + tok[i].len <= n) memset(g_pic + w + tok[i].pos, kind, tok[i].len);
         }
         record(tok, k, ln);
@@ -249,6 +249,26 @@ static void test_rules(void) {
     lex(NULL, "x? k? y", "mm.0...");
 }
 
+static void test_go_packages(void) {
+    load("#TITLE=Go\n#SPECIAL_STX=go\n#CASE=y\n#LINECOMMENT=//\n#COMMENTON=/*\n#COMMENTOFF=*/\n"
+         "#KEYWORD=Keywords\npackage\nreturn\nimport\n#KEYWORD=Builtins\nlen\n");
+    CHECK(g_s.special == EC_SPECIAL_GO);
+    lex(NULL, "package main", "0000000.pppp");
+    lex(NULL, "package\tlen; len", "0000000.ppp..111");
+    lex(NULL, "package /* docs\n */ café_2", "0000000.ccccccc|ccc.ppppppp");
+    lex(NULL, "package // docs\n\nexample", "0000000.ccccccc||ppppppp");
+    lex(NULL, "// package skipped\nplain", "cccccccccccccccccc|.....");
+    lex(NULL, "\"package ignored\"\nplain", "sssssssssssssssss|.....");
+    lex(NULL, "package 0 name", "0000000.n.....");
+    lex(NULL, "package return name", "0000000.000000.....");
+    lex(NULL, "package; body", "0000000......");
+    lex(NULL, "package _\nimport \"fmt\"\nfmt.Println()", "0000000..|000000.sssss|.............");
+    lex(NULL, "package \"bad\" name", "0000000.sssss.....");
+    lex(NULL, "Package name\nsubpackage other", "............|................");
+    load("#TITLE=Other\n#KEYWORD=Keywords\npackage\n");
+    lex(NULL, "package plain", "0000000......");
+}
+
 static void test_html(void) {
     char err[128] = "";
     load(STX_HTML);
@@ -375,6 +395,7 @@ int main(int argc, char **argv) {
     test_comments_and_strings();
     test_numbers();
     test_rules();
+    test_go_packages();
     test_html();
     test_tokens();
     test_cache();

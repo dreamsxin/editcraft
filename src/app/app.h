@@ -16,6 +16,7 @@
 #include "app/filetype.h"
 #include "app/workspace.h"
 #include "app/side.h"
+#include "app/functions_list.h"
 #include "app/preferences.h"
 #include "app/inspect.h"
 #include "core/ec_doc.h"
@@ -39,6 +40,9 @@ typedef struct ec_document {
     ec_doc doc;
     ec_view view;
     int file_type;              /* one of ec_file_types(): the syntax that colours it */
+    uint64_t serial;           /* identity across array moves and reloads */
+    char function_pattern[EC_FUNCTION_PATTERN_MAX];
+    bool function_pattern_override, function_partial;
     ec_lex_cache lex;           /* what the lexer remembers of each line; follows the document when the tab moves */
 } ec_document;
 
@@ -68,10 +72,11 @@ typedef struct ec_app {
     int active;                /* the document shown; -1 when there is none */
     int last_active;           /* the one shown before, for Window > Last Visited */
     int untitled_no;
+    uint64_t next_document_serial;
 
     /* what is shown, and how */
     bool show_toolbar, show_status_bar, show_tabs, show_line_numbers, show_ruler, zoom_ctrl_wheel;
-    bool allow_virtual_space;
+    bool allow_virtual_space, fixed_column_paste;
     bool show_syntax, show_brace;   /* syntax colours; the bracket that goes with the one at the caret */
     float font_size;           /* of the editor, in points */
     int format_col;            /* the Format column: split, reformat and align to it (EditPlus: 80) */
@@ -86,10 +91,13 @@ typedef struct ec_app {
     bool fill_open, fill_pending;
     unsigned fill_generation;
     char fill_text[512];
+    int fill_mode;
+    bool fill_column;
     ec_find find;
     ec_find_files find_files;
     ec_output output;
     ec_side side;
+    ec_functions functions;
     ec_preferences prefs;
     ec_preferences_dialog preferences;
     ec_inspector inspect;
@@ -137,6 +145,7 @@ void ec_app_set_recent(ec_app *a, const char *path);
 
 /* Runs a command on the active document. false when it cannot (yet) run. */
 bool ec_app_run(ec_app *a, int cmd);
+bool ec_app_column_blocks(const ec_view *v, int cmd);
 void ec_app_post_command(int cmd);
 /* Gives a document its file type: the one its name calls for when `type` is
  * below 0. What it remembered of its lines is dropped: they are coloured

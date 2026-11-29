@@ -218,7 +218,9 @@ bool ec_session_load(ec_app *a) {
                 if (size >= 6 && size <= 72) a->font_size = (float)size;
             }
         } else if (strcmp(ini.section, "preferences") == 0) {
-            if (strcmp(ini.key, "reload_files") == 0) a->prefs.reload_files = ec_flag(ini.value, true);
+            if (strcmp(ini.key, "fixed_column_paste") == 0) a->fixed_column_paste = ec_flag(ini.value, a->fixed_column_paste);
+            else if (strcmp(ini.key, "retain_function_filter") == 0) a->functions.retain_filter = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "reload_files") == 0) a->prefs.reload_files = ec_flag(ini.value, true);
             else if (strcmp(ini.key, "reload_buffers") == 0) a->prefs.reload_buffers = ec_flag(ini.value, true);
             else if (strcmp(ini.key, "create_document") == 0) a->prefs.create_document = ec_flag(ini.value, true);
             else if (strcmp(ini.key, "line_spacing") == 0) {
@@ -262,7 +264,11 @@ bool ec_session_load(ec_app *a) {
         }
     }
     ec_ini_close(&ini);
-    for (int i = 0; i < a->count; i++) ec_view_set_virtual_space(&a->docs[i].view, a->allow_virtual_space);
+    for (int i = 0; i < a->count; i++) {
+        ec_view *v = &a->docs[i].view;
+        ec_view_set_virtual_space(v, a->allow_virtual_space);
+        v->fixed_column_paste = a->fixed_column_paste;
+    }
     if (a->prefs.reload_buffers) ec_read_recover(a, recover, &recover_count);
 
     /* the documents that were open, in their order */
@@ -340,6 +346,8 @@ bool ec_session_save(ec_app *a) {
     fprintf(f, "\n[preferences]\nreload_files=%d\nreload_buffers=%d\ncreate_document=%d\nline_spacing=%.0f\ndefault_eol=%d\ndefault_encoding=%d\n",
             a->prefs.reload_files, a->prefs.reload_buffers, a->prefs.create_document,
             a->prefs.line_spacing, a->prefs.eol, a->prefs.encoding);
+    fprintf(f, "fixed_column_paste=%d\n", a->fixed_column_paste ? 1 : 0);
+    fprintf(f, "retain_function_filter=%d\n", a->functions.retain_filter ? 1 : 0);
     fprintf(f, "\n[keyboard]\n");
     for (int cmd = EC_CMD_NONE + 1; cmd < EC_CMD_COUNT; cmd++) {
         if (a->prefs.shortcuts[cmd][0]) fprintf(f, "%s=%s\n", ec_command_info(cmd)->id, a->prefs.shortcuts[cmd]);

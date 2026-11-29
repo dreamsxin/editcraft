@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define EC_SIDE_WIDTH 264
+#define EC_SIDE_WIDTH 280
 
 enum { SIDE_NONE, SIDE_PATH, SIDE_UP, SIDE_REFRESH, SIDE_LOCATE, SIDE_FIND, SIDE_HIDE };
 
@@ -104,16 +104,19 @@ static void ec_side_focus(ec_side *s) {
 
 void ec_side_command(ec_app *a, int command) {
     ec_side *s = &a->side;
-    bool cliptext = command == EC_VIEW_CLIPTEXT_WINDOW;
-    if ((cliptext || command == EC_VIEW_DIRECTORY_WINDOW) && s->show && s->cliptext == cliptext) {
-        s->action = SIDE_HIDE;
-        return;
+    if (command != EC_VIEW_GO_SIDE_PANEL && command != EC_SEARCH_GO_FUNCTION_LIST) {
+        int page = command == EC_VIEW_FUNCTION_LIST ? EC_SIDE_FUNCTIONS :
+                   command == EC_VIEW_CLIPTEXT_WINDOW ? EC_SIDE_CLIPTEXT : EC_SIDE_DIRECTORY;
+        if (s->show && s->page == page) { s->action = SIDE_HIDE; return; }
+        s->page = page;
+    } else if (command == EC_SEARCH_GO_FUNCTION_LIST) {
+        s->page = EC_SIDE_FUNCTIONS;
     }
     s->show = true;
-    if (command != EC_VIEW_GO_SIDE_PANEL) s->cliptext = cliptext;
-
-    if (!s->cliptext && !s->folder[0]) ec_side_locate(a);
-    if (command == EC_VIEW_GO_SIDE_PANEL && !s->cliptext) ec_side_focus(s);
+    if (s->page == EC_SIDE_DIRECTORY && !s->folder[0]) ec_side_locate(a);
+    if (command == EC_VIEW_GO_SIDE_PANEL && s->page == EC_SIDE_DIRECTORY) ec_side_focus(s);
+    if ((command == EC_VIEW_GO_SIDE_PANEL || command == EC_SEARCH_GO_FUNCTION_LIST) && s->page == EC_SIDE_FUNCTIONS)
+        ec_functions_focus(a);
 }
 
 void ec_side_pending(ec_app *a) {
@@ -133,9 +136,10 @@ void ec_side_pending(ec_app *a) {
     else if (action == SIDE_HIDE) {
         s->show = false;
         s->list.owner = 0;
+        a->functions.list.owner = 0;
         a->editor_focus_request = true;
     }
-    if (action != SIDE_NONE || !s->show || s->cliptext || activate < 0 || activate >= s->count) return;
+    if (action != SIDE_NONE || !s->show || s->page != EC_SIDE_DIRECTORY || activate < 0 || activate >= s->count) return;
     {
         bool directory = s->entries[activate].directory;
         char *child = ec_path_join(s->folder, s->entries[activate].name);
@@ -150,7 +154,15 @@ void ec_side_pending(ec_app *a) {
     }
 }
 
+bool ec_side_has_input(cui_ctx *ui, const ec_app *a) {
+    if (!a->side.show) return false;
+    if (a->side.page == EC_SIDE_FUNCTIONS) return ec_row_list_has_input(ui, &a->functions.list);
+    return a->side.page == EC_SIDE_DIRECTORY && ec_row_list_has_input(ui, &a->side.list);
+}
+
 void ec_side_key(ec_app *a, int key) {
+    if (a->side.page == EC_SIDE_FUNCTIONS) { ec_functions_key(a, key); return; }
+    if (a->side.page != EC_SIDE_DIRECTORY) return;
     ec_side *s = &a->side;
     if (key == CUI_KEY_ENTER) s->activate = s->list.selected;
     else if (key == CUI_KEY_BACKSPACE) s->action = SIDE_UP;
@@ -168,19 +180,19 @@ void ec_side_key(ec_app *a, int key) {
 
 void ec_side_panel(cui_ctx *ui, ec_app *a) {
     ec_side *s = &a->side;
-    static const char *pages[] = { "Directory", "Cliptext" };
-    int page = s->cliptext ? 1 : 0;
+    static const char *pages[] = { "Directory", "Cliptext", "Functions" };
     if (!s->show) return;
     cui_column(ui, .width = CUI_PX(EC_SIDE_WIDTH), .height = CUI_FILL, .bg = CUI_COLOR_SURFACE_RAISED, .border = 1, .pad = 8, .gap = 6) {
         cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 6) {
-            if (cui_segmented(ui, "side pages", pages, 2, &page, .size = CUI_SIZE_SM)) {
-                s->cliptext = page == 1;
-                if (!s->cliptext && !s->folder[0]) s->action = SIDE_LOCATE;
+            if (cui_segmented(ui, "side pages", pages, 3, &s->page, .size = CUI_SIZE_SM)) {
+                if (s->page == EC_SIDE_DIRECTORY && !s->folder[0]) s->action = SIDE_LOCATE;
             }
             if (cui_icon_button(ui, CUI_ICON_X, .tooltip = "Hide Side Panel")) s->action = SIDE_HIDE;
         }
-        if (s->cliptext) {
+        if (s->page == EC_SIDE_CLIPTEXT) {
             cui_text(ui, "Cliptext libraries will appear here.", .color = CUI_COLOR_TEXT_MUTED);
+        } else if (s->page == EC_SIDE_FUNCTIONS) {
+            ec_functions_panel(ui, a);
         } else {
             float height = cui_get_rect(ui, cui_make_id(ui, "directory entries")).h;
             int first, last, path_flags, mask_flags;

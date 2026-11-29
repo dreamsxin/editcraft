@@ -729,6 +729,8 @@ bool ec_view_duplicate_char(ec_view *v) {
 }
 
 bool ec_view_paste_column(ec_view *v) {
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return ec_view_paste(v);
     ec_doc *d = v->doc;
     char *text;
     const char *chunk[256];

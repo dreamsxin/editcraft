@@ -1,13 +1,13 @@
 # AGENTS.md — EditCraft 工作区说明
 
-EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-11-29）：M0 已验收；M1 的 WP-11..19 功能与基线工作已交付，136 条命令就绪，Debug/Release 各五套测试通过。启动 <200 ms 尚未稳定达标。M2 已启动：Preferences 的 Settings & Syntax 页首个切片支持新增、编辑、删除自定义文件类型，持久化名称、扩展名、STX/Host STX 与行注释。ACP、配色等仍待实现。Fill Selection 已支持普通选区的 Insert 模式。Virtual Space 已支持行尾外移动和输入时补齐空白。列选区及其 Replace 和 Repeat 模式仍待实施。权威进度见 `docs/07-实施路线.md` §3 与 §6。
+EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-11-29）：M0 已验收；M1 的 WP-11..19 功能与基线工作已交付，144 条命令就绪，Debug/Release 各五套测试通过。启动 <200 ms 尚未稳定达标。M2 已启动：Preferences 的 Settings & Syntax 页首个切片支持新增、编辑、删除自定义文件类型，持久化名称、扩展名、STX/Host STX 与行注释。ACP、配色等仍待实现。已支持基本列选区、Fill Selection 的 Insert、Replace 和 Repeat 模式、Virtual Space、Fixed Column Paste 和 Function List。多输入点和自动换行布局中的列选仍待实施。权威进度见 `docs/07-实施路线.md` §3 与 §6。
 
 ## 构建与测试（Git Bash / Win32）
 
 ```bash
 cmake -S . -B build && cmake --build build --config Debug   # MSVC /W4 零警告是门禁；assets/ 会复制到 build/Debug/
 ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、ec_syntax、ec_search、selftest 五套
-build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 29 张界面 PNG
+build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 36 张界面 PNG
 build/Debug/editcraft.exe [文件...]                           # 真实窗口；程序旁有 config/ 即便携模式
 build/Debug/test_ec_syntax.exe <某个.stx>                     # 打印一个语法文件的解析结果
 powershell -File tools/perf_win32.ps1                         # Debug/Release Win32 性能复测

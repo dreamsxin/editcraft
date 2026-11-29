@@ -89,9 +89,9 @@
     X(EC_EDIT_SELECT_WORD, "Select Word", E, "Ctrl+W", 1) \
     X(EC_EDIT_SELECT_LINE, "Select Line", E, "Ctrl+R", 1) \
     X(EC_EDIT_SELECT_ALL, "Select All", E, "Ctrl+A", 1) \
-    X(EC_EDIT_COLUMN_SELECT, "Column Select", E, "Alt+C", 0) \
+    X(EC_EDIT_COLUMN_SELECT, "Column Select", E, "Alt+C", 1) \
     X(EC_EDIT_BEGIN_END_SELECTION, "Begin/End Selection", E, "Alt+Shift+B", 0) \
-    X(EC_EDIT_BEGIN_END_COLUMN, "Begin/End Column", E, "Alt+Shift+E", 0) \
+    X(EC_EDIT_BEGIN_END_COLUMN, "Begin/End Column", E, "Alt+Shift+E", 1) \
     X(EC_EDIT_SELECT_WORD_ALL, "Select Word All", E, NULL, 0) \
     X(EC_EDIT_CUT_APPEND, "Cut Append", E, "Ctrl+Shift+C", 0) \
     X(EC_EDIT_COPY_APPEND, "Copy Append", E, "Ctrl+Shift+X", 0) \
@@ -105,7 +105,7 @@
     X(EC_EDIT_UNDO_REDO_LAST_SAVE, "Undo/Redo to Last Save", E, NULL, 0) \
     X(EC_EDIT_COPY_ON_MOUSE_SELECT, "Copy on Mouse Select", E, NULL, 0) \
     X(EC_EDIT_PASTE_ON_RIGHT_CLICK, "Paste on Right Click", E, NULL, 0) \
-    X(EC_EDIT_FIXED_COLUMN_PASTE, "Fixed Column Paste", E, NULL, 0) \
+    X(EC_EDIT_FIXED_COLUMN_PASTE, "Fixed Column Paste", E, NULL, 1) \
     X(EC_EDIT_COPY_ON_SELECTION_ONLY, "Copy on Selection Only", E, NULL, 0) \
     X(EC_EDIT_AUTO_INDENT_ON_PASTE, "Auto Indent on Paste", E, NULL, 0) \
     X(EC_EDIT_PASTE_WITH_FILTER, "Paste with Filter", E, NULL, 0) \
@@ -182,7 +182,7 @@
     X(EC_VIEW_OUTPUT_WINDOW, "Output Window", V, "Alt+Shift+2", 1) \
     X(EC_VIEW_DIRECTORY_WINDOW, "Directory Window", V, "Alt+Shift+3", 1) \
     X(EC_VIEW_DOCUMENT_TABS, "Document Tabs", V, NULL, 1) \
-    X(EC_VIEW_FUNCTION_LIST, "Function List", V, "Shift+F11", 0) \
+    X(EC_VIEW_FUNCTION_LIST, "Function List", V, "Shift+F11", 1) \
     X(EC_VIEW_GO_SIDE_PANEL, "Go to Side Panel", V, "Alt+F5", 1) \
     X(EC_VIEW_GO_OUTPUT_WINDOW, "Go to Output Window", V, "Shift+F5", 1) \
     X(EC_VIEW_GO_CLIPTEXT_LIST, "Go to Cliptext List", V, NULL, 0) \
@@ -245,16 +245,16 @@
     X(EC_SEARCH_CTAGS_RUN, "Run Ctags", E, NULL, 0) \
     X(EC_SEARCH_CTAGS_CONFIGURE, "Configure Tag Files", E, NULL, 0) \
     X(EC_SEARCH_CTAGS_CATEGORY, "Select Tag Category", E, NULL, 0) \
-    X(EC_SEARCH_GO_FUNCTION_LIST, "Go to Function List", E, "Ctrl+F11", 0) \
-    X(EC_SEARCH_NEXT_FUNCTION, "Next Function", E, "Alt+F11", 0) \
-    X(EC_SEARCH_PREV_FUNCTION, "Prev Function", E, "Alt+Shift+F11", 0) \
+    X(EC_SEARCH_GO_FUNCTION_LIST, "Go to Function List", E, "Ctrl+F11", 1) \
+    X(EC_SEARCH_NEXT_FUNCTION, "Next Function", E, "Alt+F11", 1) \
+    X(EC_SEARCH_PREV_FUNCTION, "Prev Function", E, "Alt+Shift+F11", 1) \
     /* Document */ \
     X(EC_DOC_WORD_WRAP, "Word-wrap", V, "Ctrl+Shift+W", 0) \
     X(EC_DOC_AUTO_INDENT, "Auto Indent", V, NULL, 1) \
     X(EC_DOC_AUTO_COMPLETION, "Auto Completion", V, NULL, 0) \
     X(EC_DOC_WORD_WRAP_OPTIONS, "Word-warp Options", V, NULL, 0) \
     X(EC_DOC_TAB_INDENT, "Tab/Indent", V, NULL, 0) \
-    X(EC_DOC_FUNCTION_PATTERN, "Function Pattern", V, NULL, 0) \
+    X(EC_DOC_FUNCTION_PATTERN, "Function Pattern", V, NULL, 1) \
     X(EC_DOC_COLUMN_MARKER_SET, "Set Column Marker", V, NULL, 0) \
     X(EC_DOC_COLUMN_MARKER_SHOW, "Show Column Marker", V, "Alt+Shift+M", 0) \
     X(EC_DOC_COLUMN_MARKER_NEXT, "Next Column Marker", V, NULL, 0) \

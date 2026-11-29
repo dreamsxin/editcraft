@@ -110,6 +110,8 @@ int ec_view_virtual_cells(const ec_view *v) {
 }
 
 int ec_view_caret_col(const ec_view *v) {
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return v->column.col;
     int column = ec_view_col(v, v->caret), cells = ec_view_virtual_cells(v);
     return cells <= INT_MAX - 1 - column ? column + cells : INT_MAX - 1;
 }
@@ -124,6 +126,7 @@ void ec_view_set_virtual_space(ec_view *v, bool enabled) {
 /* -------------------------------------------------------- movement */
 
 void ec_view_move(ec_view *v, size_t pos, bool extend) {
+    if (ec_view_column_mode(v) != EC_COLUMN_MARK) ec_view_column_clear(v);
     if (pos > v->doc->len) pos = v->doc->len;
     v->caret = pos;
     v->virtual_cells = 0;
@@ -253,6 +256,7 @@ void ec_view_doc_end(ec_view *v, bool extend) { ec_view_move(v, v->doc->len, ext
 /* ------------------------------------------------------- selections */
 
 void ec_view_select(ec_view *v, size_t a, size_t b) {
+    if (ec_view_column_mode(v) != EC_COLUMN_MARK) ec_view_column_clear(v);
     if (a > v->doc->len) a = v->doc->len;
     if (b > v->doc->len) b = v->doc->len;
     v->anchor = a;
@@ -400,6 +404,9 @@ static char *ec__normalize(const ec_doc *d, const char *text, size_t len, size_t
 
 bool ec_view_type(ec_view *v, const char *text, size_t len) {
     if (v->doc->read_only || !text) return false;
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED)
+        return ec_view_column_replace(v, text, len);
     size_t nlen = len;
     char *norm = ec__normalize(v->doc, text, len, &nlen);
     if (nlen != len && !norm) return false;
@@ -453,6 +460,9 @@ static bool ec__kill(ec_view *v, size_t a, size_t b) {
 }
 
 bool ec_view_backspace(ec_view *v) {
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED)
+        return ec_view_column_replace(v, "", 0);
     size_t a, b;
     if (ec_view_virtual_cells(v)) {
         if (v->doc->read_only) return false;
@@ -465,6 +475,9 @@ bool ec_view_backspace(ec_view *v) {
 }
 
 bool ec_view_delete(ec_view *v) {
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED)
+        return ec_view_column_replace(v, "", 0);
     if (ec_view_virtual_cells(v)) return false;
     size_t a, b;
     ec_view_sel(v, &a, &b);
@@ -580,6 +593,10 @@ bool ec_view_tab(ec_view *v) {
 }
 
 bool ec_view_cut(ec_view *v) {
+    if (v->doc->read_only) return false;
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED)
+        return ec_view_column_copy(v) && ec_view_column_replace(v, "", 0);
     size_t a, b;
     ec_view_sel(v, &a, &b);
     if (a == b || !v->clip.set || !ec_view_copy(v)) return false;
@@ -587,6 +604,8 @@ bool ec_view_cut(ec_view *v) {
 }
 
 bool ec_view_copy(ec_view *v) {
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return ec_view_column_copy(v);
     size_t a, b;
     char *t;
     ec_view_sel(v, &a, &b);
@@ -604,7 +623,11 @@ bool ec_view_paste(ec_view *v) {
     if (!v->clip.get) return false;
     t = v->clip.get(v->clip.user);
     if (!t) return false;
-    ok = ec_view_type(v, t, strlen(t));
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED)
+        ok = ec_view_column_paste(v, t, strlen(t));
+    else
+        ok = ec_view_type(v, t, strlen(t));
     free(t);
     return ok;
 }
@@ -792,6 +815,7 @@ bool ec_view_change_case(ec_view *v, int mode) {
 bool ec_view_undo(ec_view *v) {
     ec_sel s;
     if (!ec_doc_undo(v->doc, &s)) return false;
+    ec_view_column_clear(v);
     v->caret = s.caret;
     v->anchor = s.anchor;
     v->virtual_cells = 0;
@@ -803,6 +827,7 @@ bool ec_view_undo(ec_view *v) {
 bool ec_view_redo(ec_view *v) {
     ec_sel s;
     if (!ec_doc_redo(v->doc, &s)) return false;
+    ec_view_column_clear(v);
     v->caret = s.caret;
     v->anchor = s.anchor;
     v->virtual_cells = 0;

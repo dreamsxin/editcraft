@@ -27,6 +27,13 @@ static const ec_file_type ec_builtin_types[] = {
     { "INI",            "ini",        NULL,   "ini;cfg;inf;reg;properties", ";" },
 };
 
+/* These defaults come after the custom entries so existing Go and Rust
+ * associations keep taking precedence. */
+static const ec_file_type ec_fallback_types[] = {
+    { "Go",   "go",   NULL, "go", "//" },
+    { "Rust", "rust", NULL, "rs", "//" },
+};
+
 typedef struct ec_loaded {
     char *name;
     ec_syntax syntax;
@@ -38,7 +45,8 @@ static size_t ec_nloaded;
 static char *ec_config_dir, *ec_exe_dir;
 static ec_custom_file_type ec_custom[EC_FILE_TYPE_CUSTOM_MAX];
 static size_t ec_ncustom;
-static ec_file_type ec_types[EC_FILE_TYPES_MAX];
+static ec_file_type ec_types[sizeof ec_builtin_types / sizeof ec_builtin_types[0] +
+                             sizeof ec_fallback_types / sizeof ec_fallback_types[0] + EC_FILE_TYPE_CUSTOM_MAX];
 static size_t ec_ntypes;
 
 static bool ec_ieq_char(char a, char b) {
@@ -60,20 +68,32 @@ static bool ec_ieq(const char *a, const char *b) {
 
 static void ec_rebuild_types(void) {
     size_t builtin_count = sizeof ec_builtin_types / sizeof ec_builtin_types[0];
-    ec_ntypes = builtin_count + ec_ncustom;
+    ec_ntypes = builtin_count;
     memcpy(ec_types, ec_builtin_types, builtin_count * sizeof *ec_types);
     for (size_t i = 0; i < ec_ncustom; i++) {
-        ec_types[builtin_count + i] = (ec_file_type){
+        ec_types[ec_ntypes++] = (ec_file_type){
             ec_custom[i].name, ec_custom[i].stx[0] ? ec_custom[i].stx : NULL,
             ec_custom[i].host[0] ? ec_custom[i].host : NULL, ec_custom[i].exts,
             ec_custom[i].comment[0] ? ec_custom[i].comment : NULL
         };
     }
+    for (size_t i = 0; i < sizeof ec_fallback_types / sizeof ec_fallback_types[0]; i++) {
+        const ec_file_type *fallback = &ec_fallback_types[i];
+        bool overridden = false;
+        for (size_t j = 0; j < ec_ncustom; j++) {
+            if (ec_ieq(ec_custom[j].name, fallback->name)) {
+                overridden = true;
+                break;
+            }
+        }
+        if (!overridden) ec_types[ec_ntypes++] = *fallback;
+    }
 }
 
 const ec_file_type *ec_file_types(size_t *count) {
-    if (count) *count = ec_ntypes ? ec_ntypes : sizeof ec_builtin_types / sizeof *ec_builtin_types;
-    return ec_ntypes ? ec_types : ec_builtin_types;
+    if (!ec_ntypes) ec_rebuild_types();
+    if (count) *count = ec_ntypes;
+    return ec_types;
 }
 
 /* The extension after the final dot, regardless of directory separator/case. */
@@ -180,7 +200,7 @@ static bool ec_extension_conflict(const ec_custom_file_type *types, size_t count
 }
 
 static bool ec_custom_valid(const ec_custom_file_type *types, size_t count, char *err, size_t err_cap) {
-    if (count > EC_FILE_TYPE_CUSTOM_MAX) { ec_error(err, err_cap, "At most 30 file types are supported."); return false; }
+    if (count > EC_FILE_TYPE_CUSTOM_MAX) { ec_error(err, err_cap, "The custom file type limit has been reached."); return false; }
     for (size_t i = 0; i < count; i++) {
         const ec_custom_file_type *t = &types[i];
         if (!ec_plain_field(t->name, sizeof t->name, false) || t->name[0] == '#' ||

@@ -202,7 +202,9 @@ static bool ec__statement(ec_syntax *s, const char *line, size_t n, size_t *grou
         ec_number_pattern p = EC_NUMBER_PLAIN;
         if (ec__pattern(vbuf, vn, &p)) s->number_pattern = p;
     } else if (ec__name_is(name, name_n, "SPECIAL_STX")) {
-        s->special = ec__name_is(vbuf, vn, "html") ? EC_SPECIAL_HTML : EC_SPECIAL_NONE;
+        if (ec__name_is(vbuf, vn, "html")) s->special = EC_SPECIAL_HTML;
+        else if (ec__name_is(vbuf, vn, "go")) s->special = EC_SPECIAL_GO;
+        else s->special = EC_SPECIAL_NONE;
     } else if (ec__name_is(name, name_n, "KEYWORD")) {
         if (*group < EC_SYNTAX_GROUPS) ok = ec__put(&s->group_name[*group], vbuf, vn);
         (*group)++;

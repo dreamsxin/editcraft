@@ -25,16 +25,23 @@ static const char *ec_enc_name(ec_enc enc) {
 static bool ec_can_run(ec_app *a, int cmd) {
     const ec_command *info = ec_command_info(cmd);
     ec_document *d = ec_shown(a);
-    bool doc = d != NULL, sel = doc && ec_view_has_sel(&d->view), ro = doc && d->doc.read_only;
-    if (!info->ready) return false;
+    size_t first, last;
+    int left, right;
+    bool doc = d != NULL, ro = doc && d->doc.read_only;
+    bool sel = doc && (ec_view_has_sel(&d->view) || ec_view_column_range(&d->view, &first, &left, &last, &right));
+    if (!info->ready || (doc && ec_app_column_blocks(&d->view, cmd))) return false;
     switch (cmd) {
     case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
-    case EC_TOOLS_PREFERENCES:
+    case EC_VIEW_FUNCTION_LIST: case EC_SEARCH_GO_FUNCTION_LIST:
+    case EC_TOOLS_PREFERENCES: case EC_EDIT_FIXED_COLUMN_PASTE:
     case EC_SEARCH_FIND_IN_FILES: case EC_VIEW_OUTPUT_WINDOW: case EC_VIEW_GO_OUTPUT_WINDOW:
         return true;
     case EC_EDIT_UNDO: return doc && !ro && ec_doc_can_undo(&d->doc);
     case EC_EDIT_REDO: return doc && !ro && ec_doc_can_redo(&d->doc);
-    case EC_EDIT_CUT: case EC_EDIT_COPY: return sel;
+    case EC_EDIT_CUT: return sel && !ro;
+    case EC_EDIT_COPY: return sel;
+    case EC_EDIT_COLUMN_SELECT: case EC_EDIT_BEGIN_END_COLUMN:
+    case EC_SEARCH_NEXT_FUNCTION: case EC_SEARCH_PREV_FUNCTION: case EC_DOC_FUNCTION_PATTERN: return doc;
     case EC_EDIT_SPLIT_LINES: case EC_EDIT_REFORMAT: case EC_EDIT_ALIGN_LEFT: case EC_EDIT_ALIGN_CENTER:
     case EC_EDIT_ALIGN_RIGHT: case EC_EDIT_ALIGN_EQUAL_SIGNS:
         return doc && !ro;
@@ -75,15 +82,19 @@ static bool ec_can_run(ec_app *a, int cmd) {
 static bool ec_is_on(ec_app *a, int cmd) {
     ec_document *d = ec_shown(a);
     switch (cmd) {
+    case EC_EDIT_COLUMN_SELECT: return d && ec_view_column_mode(&d->view) == EC_COLUMN_TRACK;
+    case EC_EDIT_BEGIN_END_COLUMN: return d && ec_view_column_mode(&d->view) == EC_COLUMN_MARK;
     case EC_VIEW_TOOLBAR: return a->show_toolbar;
     case EC_VIEW_STATUS_BAR: return a->show_status_bar;
-    case EC_VIEW_CLIPTEXT_WINDOW: return a->side.show && a->side.cliptext;
-    case EC_VIEW_DIRECTORY_WINDOW: return a->side.show && !a->side.cliptext;
+    case EC_VIEW_CLIPTEXT_WINDOW: return a->side.show && a->side.page == EC_SIDE_CLIPTEXT;
+    case EC_VIEW_DIRECTORY_WINDOW: return a->side.show && a->side.page == EC_SIDE_DIRECTORY;
+    case EC_VIEW_FUNCTION_LIST: return a->side.show && a->side.page == EC_SIDE_FUNCTIONS;
     case EC_VIEW_OUTPUT_WINDOW: return a->output.show;
     case EC_VIEW_DOCUMENT_TABS: return a->show_tabs;
     case EC_VIEW_LINE_NUMBER: return a->show_line_numbers;
     case EC_VIEW_RULER: return a->show_ruler;
     case EC_EDIT_ALLOW_VIRTUAL_SPACE: return a->allow_virtual_space;
+    case EC_EDIT_FIXED_COLUMN_PASTE: return a->fixed_column_paste;
     case EC_VIEW_ZOOM_CTRL_WHEEL: return a->zoom_ctrl_wheel;
     case EC_VIEW_SYNTAX_HIGHLIGHTING: return a->show_syntax;
     case EC_VIEW_BRACE_HIGHLIGHTING: return a->show_brace;

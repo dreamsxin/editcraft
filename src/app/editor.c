@@ -18,12 +18,14 @@
 typedef struct {
     cui_id wheel;               /* the wheel region: the text area takes the wheel */
     bool dragging;              /* the pointer is down: it selects as it moves */
+    bool column_drag;
+    float hover_x, hover_y;
     float press_x, press_y;     /* where the pointer went down, in the canvas */
     float last_x, last_y;       /* where it was last frame */
     double click_time;
     int clicks;                 /* 1, 2 (a word) or 3 (a line) */
     size_t seen_caret, seen_anchor;
-    int seen_virtual_cells;
+    int seen_column;
     /* the geometry of the frame being built, in window points */
     int gutter, ruler_h, line_h;
     float char_w, size;
@@ -41,11 +43,14 @@ static int ec_digits(size_t n) {
 }
 
 /* Place the caret on the editor grid, including any virtual space. */
-static void ec_editor_move_at(ec_view *v, float x, float y, bool extend) {
+static void ec_editor_move_at(ec_view *v, float x, float y, bool extend, bool column, bool start) {
     int row = (int)((y - st.text.y) / (float)st.line_h);
     size_t line = v->top_line + (size_t)(row > 0 ? row : 0);
     double col = ((double)x - st.text.x + v->scroll_x) / st.char_w;
-    ec_view_move_to_column(v, line, (int)fmin(fmax(col, 0), INT_MAX - 1), extend);
+    int cell = (int)fmin(fmax(col, 0), INT_MAX - 1);
+    if (!column) ec_view_move_to_column(v, line, cell, extend);
+    else if (start) ec_view_column_start(v, line, cell);
+    else ec_view_column_to(v, line, cell);
 }
 
 static int ec_editor_scroll_limit(int column) {
@@ -94,7 +99,8 @@ static cui_color ec_kind_color(int kind) {
     case EC_TOKEN_COMMENT: return CUI_COLOR_TEXT_MUTED;
     case EC_TOKEN_STRING: return CUI_COLOR_SUCCESS;
     case EC_TOKEN_NUMBER: return CUI_COLOR_WARNING;
-    default: return CUI_COLOR_INFO;                       /* markup */
+    case EC_TOKEN_NAMESPACE: case EC_TOKEN_MARKUP: return CUI_COLOR_INFO;
+    default: return CUI_COLOR_FOREGROUND;
     }
 }
 
@@ -154,6 +160,9 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
     size_t first = v->top_line, rows = (size_t)(st.text.h / (float)st.line_h) + 1, n = ec_doc_line_count(d);
     size_t caret_line = ec_view_caret_line(v), sel_a, sel_b;
     bool sel = ec_view_has_sel(v);
+    size_t col_first, col_last;
+    int col_left, col_right;
+    bool column = ec_view_column_range(v, &col_first, &col_left, &col_last, &col_right);
     float size = st.size, ty = ((float)st.line_h - size) * 0.5f;
     cui_color text = CUI_COLOR_FOREGROUND, muted = CUI_COLOR_TEXT_MUTED;
     char buf[64];
@@ -181,7 +190,7 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
         size_t line = first + row, ls = ec_doc_line_start(d, line);
         size_t le = ls + ec_view_line_len(v, line), lt = ec_doc_line_end(d, line);
         float y = st.text.y + (float)row * (float)st.line_h;
-        if (line == caret_line && !sel)           /* the line the caret is on */
+        if (line == caret_line && !sel && !column)           /* the line the caret is on */
             cui_draw_rect(ui, (cui_rect){ st.text.x, y, st.text.w, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_SURFACE_MUTED);
         if (st.gutter > 0) {
             if (ec_doc_marker_has(d, line))           /* a marker on this line: the bookmark in the gutter */
@@ -192,7 +201,12 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
             cui_draw_text(ui, CUI_FONT_MONO, size, (cui_vec2){ ec_snap(ui, r.x + (float)st.gutter - 12 - w), y + ty },
                           line == caret_line ? text : muted, buf, len);
         }
-        if (sel && sel_b > ls && sel_a < lt && sel_a < le + (size_t)ec_doc_line_term(d, line)) {
+        int left, right;
+        if (column && ec_view_column_cells(v, line, &left, &right)) {
+            float x1 = fmaxf(st.text.x, st.text.x + (float)((double)left * st.char_w - v->scroll_x));
+            float x2 = fminf(st.text.x + st.text.w, st.text.x + (float)((double)right * st.char_w - v->scroll_x));
+            if (x2 > x1) cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x1), y, ec_snap(ui, x2) - ec_snap(ui, x1), (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_ACCENT_SUBTLE);
+        } else if (sel && sel_b > ls && sel_a < lt && sel_a < le + (size_t)ec_doc_line_term(d, line)) {
             /* the part of the selection on this line: from its start, or the end of the line's text */
             float x1 = sel_a <= ls ? st.text.x : st.text.x + (float)ec_view_col(v, sel_a) * st.char_w - (float)v->scroll_x;
             float x2 = sel_b >= lt ? st.text.x + (float)ec_view_col(v, le) * st.char_w - (float)v->scroll_x + st.char_w
@@ -269,6 +283,21 @@ bool ec_editor_handles(int mods, int key) {
 bool ec_editor_key(ec_view *v, int mods, int key) {
     bool shift = (mods & CUI_MOD_SHIFT) != 0;
     int plain = mods & ~CUI_MOD_SHIFT;
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (mode == EC_COLUMN_TRACK && plain == 0) {
+        size_t line = v->column.line;
+        int col = v->column.col;
+        switch (key) {
+        case CUI_KEY_LEFT: ec_view_column_to(v, line, col - 1); return true;
+        case CUI_KEY_RIGHT: ec_view_column_to(v, line, col + 1); return true;
+        case CUI_KEY_UP: ec_view_column_to(v, line ? line - 1 : 0, col); return true;
+        case CUI_KEY_DOWN: ec_view_column_to(v, line + 1, col); return true;
+        case CUI_KEY_ENTER: ec_view_column_finish(v); return true;
+        default: break;
+        }
+    }
+    if (plain == 0 && (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) &&
+        (key == CUI_KEY_ENTER || key == CUI_KEY_TAB)) return true;
     if (plain == 0) {
         switch (key) {
         case CUI_KEY_LEFT: ec_view_left(v, shift); return true;
@@ -339,10 +368,13 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
         size_t last = n < v->top_line + 200 ? n : v->top_line + 200;
         for (size_t l = v->top_line; l < last; l++) { int w = ec_view_col(v, ec_doc_line_start(d, l) + ec_view_line_len(v, l)); if (w > widest) widest = w; }
         st.max_scroll = ec_editor_scroll_limit(widest);
-        if (ec_view_virtual_cells(v)) {
-            int virtual_limit = ec_editor_scroll_limit(ec_view_caret_col(v));
-            if (virtual_limit > st.max_scroll) st.max_scroll = virtual_limit;
+        int column = ec_view_caret_col(v);
+        ec_column_mode mode = ec_view_column_mode(v);
+        if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) {
+            if (v->column.origin_col > column) column = v->column.origin_col;
         }
+        int caret_limit = ec_editor_scroll_limit(column);
+        if (caret_limit > st.max_scroll) st.max_scroll = caret_limit;
     }
 
     /* the wheel: lines up and down, sideways with Shift or with a trackpad; Ctrl zooms when told to */
@@ -379,40 +411,65 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
     res = cui_canvas_ex(ui, "editor", CUI_FILL, CUI_FILL, ec_paint_editor, &data, sizeof data,
                         &(cui_canvas_opts){ .focusable = true, .component_input = true });
 
-    /* the pointer: a click places the caret, the second click selects a word, the third a line; dragging selects */
-    if (res.pressed) {
-        double now = cui_time(ui);
-        if (now - st.click_time < 0.4 && fabsf(res.mouse.x - st.press_x) < 4 && fabsf(res.mouse.y - st.press_y) < 4) st.clicks++;
-        else st.clicks = 1;
-        st.click_time = now;
-        st.press_x = st.last_x = res.mouse.x;
-        st.press_y = st.last_y = res.mouse.y;
-        st.dragging = true;
-        ec_editor_move_at(v, r.x + res.mouse.x, r.y + res.mouse.y, shift);
-        if (st.clicks >= 3) ec_view_select_line(v);
-        else if (st.clicks == 2) ec_view_select_word(v);
+    /* Alt+drag starts at the pointer. Alt+C previews on hover and accepts a click. */
+    float pointer_x = r.x + res.mouse.x, pointer_y = r.y + res.mouse.y;
+    bool pointer_moved = pointer_x != st.hover_x || pointer_y != st.hover_y;
+    ec_column_mode mode = ec_view_column_mode(v);
+    if (res.pressed && !st.dragging) {
+        if (cui_key_mods(ui) & CUI_MOD_ALT) {
+            ec_editor_move_at(v, pointer_x, pointer_y, false, true, true);
+            st.dragging = st.column_drag = true;
+            st.clicks = 0;
+        } else if (mode == EC_COLUMN_TRACK) {
+            ec_editor_move_at(v, pointer_x, pointer_y, false, true, false);
+            ec_view_column_finish(v);
+            st.dragging = st.column_drag = true;
+            st.clicks = 0;
+        } else {
+            double now = cui_time(ui);
+            if (now - st.click_time < 0.4 && fabsf(res.mouse.x - st.press_x) < 4 && fabsf(res.mouse.y - st.press_y) < 4) st.clicks++;
+            else st.clicks = 1;
+            st.click_time = now;
+            st.press_x = res.mouse.x;
+            st.press_y = res.mouse.y;
+            st.dragging = true;
+            st.column_drag = false;
+            ec_editor_move_at(v, pointer_x, pointer_y, shift, false, false);
+            if (st.clicks >= 3) ec_view_select_line(v);
+            else if (st.clicks == 2) ec_view_select_word(v);
+        }
+        st.last_x = res.mouse.x;
+        st.last_y = res.mouse.y;
         if (!focused) cui_request_component_focus(ui, id);
     } else if (st.dragging) {
-        if (!cui_mouse_down(ui, CUI_MOUSE_LEFT)) st.dragging = false;
-        else if (res.mouse.x != st.last_x || res.mouse.y != st.last_y) {
+        if (res.mouse.x != st.last_x || res.mouse.y != st.last_y) {
             st.last_x = res.mouse.x;
             st.last_y = res.mouse.y;
-            ec_editor_move_at(v, r.x + res.mouse.x, r.y + res.mouse.y, true);
+            if (st.column_drag || cui_mouse_down(ui, CUI_MOUSE_LEFT))
+                ec_editor_move_at(v, pointer_x, pointer_y, true, st.column_drag, false);
         }
+    } else if (mode == EC_COLUMN_TRACK && res.hovered && pointer_moved) {
+        ec_editor_move_at(v, pointer_x, pointer_y, false, true, false);
     }
+    if (st.dragging && !cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
+        if (st.column_drag && ec_view_column_mode(v) == EC_COLUMN_TRACK) ec_view_column_finish(v);
+        st.dragging = st.column_drag = false;
+    }
+    st.hover_x = pointer_x;
+    st.hover_y = pointer_y;
 
-    /* the caret moved: keep it in view, and start the blink again */
-    int virtual_cells = ec_view_virtual_cells(v);
-    if (v->caret != st.seen_caret || v->anchor != st.seen_anchor || virtual_cells != st.seen_virtual_cells) {
-        bool moved = v->caret != st.seen_caret || virtual_cells != st.seen_virtual_cells;
+    /* The caret can cross cells without changing its byte offset. */
+    int column = ec_view_caret_col(v);
+    if (v->caret != st.seen_caret || v->anchor != st.seen_anchor || column != st.seen_column) {
+        bool moved = v->caret != st.seen_caret || column != st.seen_column;
         st.seen_caret = v->caret;
         st.seen_anchor = v->anchor;
-        st.seen_virtual_cells = virtual_cells;
+        st.seen_column = column;
         if (moved) cui_caret_moved(ui);
         int previous_scroll = v->scroll_x;
         ec_view_ensure_visible(v);
-        if (virtual_cells) {
-            int column = ec_view_caret_col(v);
+        mode = ec_view_column_mode(v);
+        if (ec_view_virtual_cells(v) || mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) {
             int virtual_limit = ec_editor_scroll_limit(column);
             if (virtual_limit > st.max_scroll) st.max_scroll = virtual_limit;
             /* Use the actual grid width for the caret drawn beyond the line. */
@@ -453,7 +510,10 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
 static void ec_editor_menu(cui_ctx *ui, ec_app *a) {
     ec_document *d = &a->docs[a->active];
     ec_view *v = &d->view;
-    bool sel = ec_view_has_sel(v), ro = d->doc.read_only;
+    size_t first, last;
+    int left, right;
+    bool sel = ec_view_has_sel(v) || ec_view_column_range(v, &first, &left, &last, &right);
+    bool ro = d->doc.read_only;
     if (cui_menu_item(ui, "Undo", .shortcut = "Ctrl+Z", .disabled = ro || !ec_doc_can_undo(&d->doc))) ec_app_post_command(EC_EDIT_UNDO);
     if (cui_menu_item(ui, "Redo", .shortcut = "Ctrl+Y", .disabled = ro || !ec_doc_can_redo(&d->doc))) ec_app_post_command(EC_EDIT_REDO);
     cui_menu_separator(ui);

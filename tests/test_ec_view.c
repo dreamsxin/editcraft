@@ -794,6 +794,122 @@ static void test_fill_selection(void) {
     CHECK(sel_is(0, strlen("[ alpha\n[ beta")));
 }
 
+static void select_column(size_t first, int left, size_t last, int right) {
+    ec_view_column_start(&g_v, first, left);
+    ec_view_column_to(&g_v, last, right);
+    ec_view_column_finish(&g_v);
+}
+
+static void test_column_selection(void) {
+    size_t first, last;
+    int left, right;
+    open_doc("abcd\r\na\r\nxyzw\r\n");
+    ec_doc_marker_set(&g_doc, 1, true);
+    select_column(2, 3, 0, 1);                         /* reversed endpoints */
+    CHECK(ec_view_column_range(&g_v, &first, &left, &last, &right));
+    CHECK(first == 0 && last == 2 && left == 1 && right == 3);
+    CHECK(!ec_view_has_sel(&g_v));
+    CHECK(ec_view_copy(&g_v) && strcmp(g_clip, "bc\r\n  \r\nyz") == 0);
+    CHECK(ec_view_fill_column(&g_v, "中", EC_FILL_REPLACE));
+    CHECK(is_text("a中d\r\na中\r\nx中w\r\n"));
+    CHECK(ec_doc_marker_has(&g_doc, 1));
+    CHECK(ec_view_undo(&g_v) && is_text("abcd\r\na\r\nxyzw\r\n"));
+    CHECK(!ec_doc_can_undo(&g_doc) && ec_doc_marker_has(&g_doc, 1));
+    CHECK(ec_view_redo(&g_v) && is_text("a中d\r\na中\r\nx中w\r\n"));
+
+    open_doc("abcdef\n\tZ\n一ก\n");
+    g_v.tab_size = 4;
+    select_column(0, 1, 3, 3);                         /* split tab, wide glyph, empty line */
+    CHECK(ec_view_column_cells(&g_v, 2, &left, &right) && left == 0 && right == 3);
+    CHECK(ec_view_copy(&g_v) && strcmp(g_clip, "bc\n  \n一ก\n  ") == 0);
+    CHECK(ec_view_delete(&g_v) && is_text("adef\n  Z\n\n"));
+    CHECK(ec_view_undo(&g_v) && is_text("abcdef\n\tZ\n一ก\n"));
+
+    open_doc("a12345Z\n\nabcdefg");
+    select_column(0, 1, 2, 6);
+    CHECK(ec_view_fill_column(&g_v, "中", EC_FILL_REPEAT));
+    CHECK(is_text("a中中 Z\n 中中 \na中中 g"));
+    CHECK(ec_view_undo(&g_v));
+    select_column(0, 1, 2, 6);
+    CHECK(ec_view_fill_column(&g_v, ">", EC_FILL_INSERT) && is_text(">a12345Z\n>\n>abcdefg"));
+
+    open_doc("ab\n\ncd");
+    select_column(0, 1, 2, 2);
+    CHECK(!ec_view_type(&g_v, "one\ntwo", strlen("one\ntwo")) && is_text("ab\n\ncd"));
+    g_doc.read_only = true;
+    CHECK(!ec_view_cut(&g_v) && !ec_view_delete(&g_v));
+    g_doc.read_only = false;
+    strcpy(g_clip, "x\r\n\rZ");
+    CHECK(ec_view_paste(&g_v) && is_text("ax\n\ncZ"));
+    CHECK(ec_view_undo(&g_v));
+    select_column(0, 1, 2, 2);
+    CHECK(ec_view_cut(&g_v) && strcmp(g_clip, "b\n \nd") == 0 && is_text("a\n\nc"));
+
+    open_doc("abc\ndef");
+    ec_view_move_to_column(&g_v, 0, 1, false);
+    ec_view_column_begin(&g_v, true);
+    ec_view_move_to_column(&g_v, 1, 3, false);
+    ec_view_column_finish(&g_v);
+    CHECK(ec_view_column_range(&g_v, &first, &left, &last, &right));
+    CHECK(first == 0 && last == 1 && left == 1 && right == 3);
+    ec_view_move(&g_v, 0, false);
+    CHECK(ec_view_column_mode(&g_v) == EC_COLUMN_NONE);
+    select_column(0, 1, 1, 1);
+    CHECK(ec_view_column_mode(&g_v) == EC_COLUMN_NONE);
+    select_column(0, 1, 1, 3);
+    CHECK(ec_doc_insert(&g_doc, 0, "!", strlen("!")));
+    CHECK(ec_view_column_mode(&g_v) == EC_COLUMN_NONE);   /* external revision invalidates the rectangle */
+}
+
+static void test_fixed_column_paste(void) {
+    static const char original[] = "abcde\ncdefg\nxyz12";
+    static const char pasted[] = "aXde\ncYfg\nxZ12";
+    open_doc(original);
+    strcpy(g_clip, "X\r\nY\nZ");
+    select_column(0, 1, 2, 3);
+    CHECK(ec_view_paste(&g_v) && is_text(pasted));
+    CHECK(ec_view_caret_line(&g_v) == 0 && ec_view_caret_col(&g_v) == 2);
+    CHECK(ec_view_undo(&g_v) && is_text(original));
+
+    g_v.fixed_column_paste = true;
+    select_column(0, 1, 2, 3);
+    CHECK(ec_view_paste(&g_v) && is_text(pasted));
+    CHECK(ec_view_column_mode(&g_v) == EC_COLUMN_NONE);
+    CHECK(ec_view_caret_line(&g_v) == 2 && ec_view_caret_col(&g_v) == 3);
+    CHECK(sel_is(where(pasted, "2"), where(pasted, "2")));
+    CHECK(ec_view_undo(&g_v) && is_text(original) && !ec_doc_can_undo(&g_doc));
+    CHECK(sel_is(where(original, "12"), where(original, "12")));
+    CHECK(ec_view_redo(&g_v) && is_text(pasted) && sel_is(where(pasted, "2"), where(pasted, "2")));
+
+    open_doc("abcd\nxy");
+    g_v.fixed_column_paste = true;
+    g_v.allow_virtual_space = true;
+    select_column(1, 1, 0, 4);                         /* the active end is above the origin */
+    strcpy(g_clip, "A\n界");
+    CHECK(ec_view_paste_column(&g_v) && is_text("aA\nx界"));
+    CHECK(ec_view_caret_line(&g_v) == 0 && ec_view_caret_col(&g_v) == 4 && ec_view_virtual_cells(&g_v) == 2);
+    CHECK(g_v.caret == strlen("aA"));
+
+    open_doc("abcd\nxy");
+    g_v.fixed_column_paste = true;
+    select_column(1, 1, 0, 4);
+    strcpy(g_clip, "A\n界");
+    g_doc.read_only = true;
+    CHECK(!ec_view_paste(&g_v) && is_text("abcd\nxy"));
+    CHECK(ec_view_column_mode(&g_v) == EC_COLUMN_SELECTED && !ec_doc_can_undo(&g_doc));
+    g_doc.read_only = false;
+    CHECK(ec_view_paste(&g_v) && is_text("aA\nx界"));
+    CHECK(ec_view_caret_line(&g_v) == 0 && g_v.caret == strlen("aA") && ec_view_caret_col(&g_v) == 2);
+
+    open_doc("abcde\nxyz12");
+    g_v.fixed_column_paste = true;
+    select_column(0, 1, 1, 3);
+    CHECK(ec_view_type(&g_v, "!", strlen("!")) && is_text("a!de\nx!12"));
+    CHECK(ec_view_caret_line(&g_v) == 0 && ec_view_caret_col(&g_v) == 2);
+    strcpy(g_clip, "+");
+    CHECK(ec_view_paste(&g_v) && is_text("a!+de\nx!12") && ec_view_caret_col(&g_v) == 3);
+}
+
 static void test_matching(void) {
     static const char stx[] = "#TITLE=T\n#QUOTATION1='\n#QUOTATION2=\"\n#LINECOMMENT=//\n#COMMENTON=/*\n#COMMENTOFF=*/\n#CASE=y\n#KEYWORD=K\nif\n";
     static const char code[] = "if (a[0] == \"(\") { f(\"x\"); }";
@@ -879,6 +995,8 @@ int main(void) {
     test_more_line_commands();
     test_transforms();
     test_fill_selection();
+    test_column_selection();
+    test_fixed_column_paste();
     test_matching();
     ec_doc_free(&g_doc);
     return TEST_RESULT("ec_view");

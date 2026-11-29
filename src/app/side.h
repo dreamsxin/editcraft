@@ -8,11 +8,14 @@ typedef struct ec_side_entry {
     bool directory;
 } ec_side_entry;
 
+enum { EC_SIDE_DIRECTORY, EC_SIDE_CLIPTEXT, EC_SIDE_FUNCTIONS };
+
 typedef struct ec_side {
     ec_side_entry *entries;
     int count, cap;
     ec_row_list list;
-    bool show, cliptext, focus_path, reset_scroll;
+    bool show, focus_path, reset_scroll;
+    int page;
     int action, activate;
     char folder[EC_PATH_MAX], path[EC_PATH_MAX], masks[128], note[100];
 } ec_side;
@@ -24,5 +27,6 @@ void ec_side_command(struct ec_app *a, int command);
 void ec_side_panel(cui_ctx *ui, struct ec_app *a);
 void ec_side_pending(struct ec_app *a);
 void ec_side_key(struct ec_app *a, int key);
+bool ec_side_has_input(cui_ctx *ui, const struct ec_app *a);
 
 #endif

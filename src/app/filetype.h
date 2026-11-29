@@ -15,7 +15,6 @@
 extern "C" {
 #endif
 
-#define EC_FILE_TYPES_MAX 30
 #define EC_FILE_TYPE_NAME_MAX 48
 #define EC_FILE_TYPE_EXTS_MAX 192
 #define EC_FILE_TYPE_STX_MAX 48

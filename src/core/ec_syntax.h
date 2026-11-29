@@ -25,7 +25,8 @@ typedef enum ec_token_kind {
     EC_TOKEN_COMMENT = EC_SYNTAX_GROUPS,   /* line and block comments */
     EC_TOKEN_STRING,                 /* text in either quotation mark */
     EC_TOKEN_NUMBER,
-    EC_TOKEN_MARKUP                  /* the delimiters of an embedded script, prefix/suffix words */
+    EC_TOKEN_MARKUP,                 /* the delimiters of an embedded script, prefix/suffix words */
+    EC_TOKEN_NAMESPACE               /* a declared Go package name */
 } ec_token_kind;
 
 /* A highlighted span of one line, in bytes from the start of the line's text. */
@@ -37,15 +38,15 @@ typedef struct ec_lex_state {
     unsigned char comment;           /* 0: none; 1 or 2: inside block comment 1 / 2 */
     unsigned char quote;             /* the quotation mark a string that ran on began with; 0: none */
     unsigned char script;            /* inside the embedded script (#HTML_EMBEDDED); always 1 otherwise */
-    unsigned char tag;               /* (#SPECIAL_STX=html) between < and > */
-    unsigned char hcomment, hquote, htag;   /* the same for the host syntax while inside the script */
+    unsigned char context;           /* HTML: inside a tag. Go: expecting the package name */
+    unsigned char hcomment, hquote, hcontext;   /* saved host state while inside the script */
     unsigned short depth;            /* how many nested block comments are open */
 } ec_lex_state;
 
 typedef struct ec_word { char *text; unsigned char group; } ec_word;
 
 typedef enum ec_number_pattern { EC_NUMBER_PLAIN = 0, EC_NUMBER_CPP, EC_NUMBER_PAS, EC_NUMBER_ASM, EC_NUMBER_CSS } ec_number_pattern;
-typedef enum ec_special { EC_SPECIAL_NONE = 0, EC_SPECIAL_HTML } ec_special;
+typedef enum ec_special { EC_SPECIAL_NONE = 0, EC_SPECIAL_HTML, EC_SPECIAL_GO } ec_special;
 
 typedef struct ec_syntax {
     char *title;

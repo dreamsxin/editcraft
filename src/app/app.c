@@ -79,6 +79,7 @@ static bool ec_room_for(ec_app *a, int count) {
 static void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
     ec_view_init(v, d);
     ec_view_set_virtual_space(v, a->allow_virtual_space);
+    v->fixed_column_paste = a->fixed_column_paste;
     v->clip.user = NULL;
     v->clip.get = ec_clip_get;
     v->clip.set = ec_clip_set;
@@ -177,6 +178,7 @@ int ec_app_new(ec_app *a) {
         memset(d, 0, sizeof *d);
         ec_doc_init(&d->doc);
         ec_view_start(a, &d->view, &d->doc);
+        d->serial = ++a->next_document_serial;
         d->file_type = -1;                        /* no name yet: no type chosen for it */
         a->count++;
     }
@@ -217,6 +219,7 @@ static bool ec_attach(ec_app *a, ec_doc *doc) {
     }
     memset(d, 0, sizeof *d);
     d->doc = *doc;
+    d->serial = ++a->next_document_serial;
     ec_view_start(a, &d->view, &d->doc);
     ec_app_set_file_type(a, d, ec_file_type_of_name(d->doc.name));
     ec_restore_place(a, d);
@@ -283,6 +286,7 @@ static bool ec_reload(ec_app *a, int index) {
     ec_doc_free(&d->doc);
     ec_lex_cache_free(&d->lex);                      /* the text is new: nothing of it is known */
     d->doc = doc;
+    d->serial = ++a->next_document_serial;
     d->view.doc = &d->doc;
     if (caret > doc.len) caret = doc.len;
     if (anchor > doc.len) anchor = doc.len;
@@ -434,6 +438,31 @@ bool ec_app_lexer(const ec_app *a, const ec_document *d, ec_lexer *lx) {
     return lx->syn != NULL;
 }
 
+/* Commands that only understand a stream selection must not use a column
+ * selection as a caret-only or whole-document operation. */
+bool ec_app_column_blocks(const ec_view *v, int cmd) {
+    ec_column_mode mode = v ? ec_view_column_mode(v) : EC_COLUMN_NONE;
+    if (mode != EC_COLUMN_TRACK && mode != EC_COLUMN_SELECTED) return false;
+    switch (cmd) {
+    case EC_EDIT_DELETE_WORD: case EC_EDIT_DELETE_LINE: case EC_EDIT_DELETE_TO_END_WORD:
+    case EC_EDIT_DELETE_TO_END_LINE: case EC_EDIT_DELETE_WORD_BACK:
+    case EC_EDIT_DELETE_DUPLICATED_LINES: case EC_EDIT_DELETE_BLANK_LINES:
+    case EC_EDIT_TRIM_TRAILING: case EC_EDIT_TABS_TO_SPACES: case EC_EDIT_SPACES_TO_TABS:
+    case EC_EDIT_LEADING_SPACES_TO_TABS: case EC_EDIT_REMOVE_LEADING: case EC_EDIT_JOIN_LINES:
+    case EC_EDIT_INCREASE_INDENT: case EC_EDIT_DECREASE_INDENT:
+    case EC_EDIT_UPPER: case EC_EDIT_LOWER: case EC_EDIT_INVERT_CASE: case EC_EDIT_CAPITALIZE:
+    case EC_EDIT_TRANSPOSE: case EC_EDIT_DUPLICATE_LINE: case EC_EDIT_DUPLICATE_CHAR: case EC_EDIT_DUPLICATE_SELECTION:
+    case EC_EDIT_MOVE_UP: case EC_EDIT_MOVE_DOWN: case EC_EDIT_SPLIT_LINES: case EC_EDIT_REFORMAT:
+    case EC_EDIT_LINE_COMMENT: case EC_EDIT_LINE_COMMENT_INDENT: case EC_EDIT_LINE_UNCOMMENT:
+    case EC_EDIT_ALIGN_LEFT: case EC_EDIT_ALIGN_CENTER: case EC_EDIT_ALIGN_RIGHT: case EC_EDIT_ALIGN_EQUAL_SIGNS:
+    case EC_EDIT_BASE64_ENCODE: case EC_EDIT_BASE64_DECODE: case EC_EDIT_URL_ENCODE: case EC_EDIT_URL_DECODE:
+    case EC_EDIT_CHARACTER_COUNT:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool ec_app_run(ec_app *a, int cmd) {
     const ec_command *info = ec_command_info(cmd);
     ec_document *d = ec_current(a);
@@ -443,12 +472,23 @@ bool ec_app_run(ec_app *a, int cmd) {
     bool done = true;
     if (cmd <= EC_CMD_NONE || cmd >= EC_CMD_COUNT) return false;
     if (!info->ready) { ec_app_statusf(a, "%s is not in this build yet", info->label ? info->label : "That"); return false; }
-    if (cmd == EC_SEARCH_FIND || cmd == EC_SEARCH_REPLACE) a->find_files.show = false;
+    if (ec_app_column_blocks(v, cmd)) {
+        ec_status(a, "This command requires a regular selection or caret. Press Esc to clear the column selection.");
+        return false;
+    }
+    if (cmd == EC_SEARCH_FIND || cmd == EC_SEARCH_REPLACE) {
+        a->find_files.show = false;
+        if (v) ec_view_column_clear(v);
+    }
     if (ec_find_command(a, cmd)) return true;       /* Find, Replace and the Find Next family are the panel's own */
     switch (cmd) {
     case EC_TOOLS_PREFERENCES: ec_preferences_open(a); break;
     case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
+    case EC_VIEW_FUNCTION_LIST: case EC_SEARCH_GO_FUNCTION_LIST:
         ec_side_command(a, cmd); break;
+    case EC_SEARCH_NEXT_FUNCTION: case EC_SEARCH_PREV_FUNCTION: case EC_DOC_FUNCTION_PATTERN:
+        if (!d) return false;
+        ec_functions_command(a, cmd); break;
     case EC_SEARCH_FIND_IN_FILES: ec_find_files_open(a, NULL); break;
     case EC_VIEW_OUTPUT_WINDOW:
         a->output.show = !a->output.show;
@@ -529,6 +569,16 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_SELECT_WORD: if (v) ec_view_select_word(v); break;
     case EC_EDIT_SELECT_LINE: if (v) ec_view_select_line(v); break;
     case EC_EDIT_SELECT_ALL: if (v) ec_view_select_all(v); break;
+    case EC_EDIT_COLUMN_SELECT:
+        if (!v) return false;
+        if (ec_view_column_mode(v) == EC_COLUMN_TRACK) ec_view_column_finish(v);
+        else ec_view_column_begin(v, false);
+        break;
+    case EC_EDIT_BEGIN_END_COLUMN:
+        if (!v) return false;
+        if (ec_view_column_mode(v) == EC_COLUMN_MARK) ec_view_column_finish(v);
+        else ec_view_column_begin(v, true);
+        break;
     case EC_EDIT_TRIM_TRAILING: done = v && ec_view_map_lines(v, EC_LINES_TRIM_TRAILING); break;
     case EC_EDIT_TABS_TO_SPACES: done = v && ec_view_map_lines(v, EC_LINES_TABS_TO_SPACES); break;
     case EC_EDIT_SPACES_TO_TABS: done = v && ec_view_map_lines(v, EC_LINES_SPACES_TO_TABS); break;
@@ -553,6 +603,11 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_DUPLICATE_CHAR: done = v && ec_view_duplicate_char(v); break;
     case EC_EDIT_DUPLICATE_SELECTION: done = v && ec_view_duplicate_selection(v); break;
     case EC_EDIT_PASTE_AS_COLUMN: done = v && ec_view_paste_column(v); break;
+    case EC_EDIT_FIXED_COLUMN_PASTE:
+        a->fixed_column_paste = !a->fixed_column_paste;
+        for (int i = 0; i < a->count; i++) a->docs[i].view.fixed_column_paste = a->fixed_column_paste;
+        ec_status(a, a->fixed_column_paste ? "Fixed Column Paste on." : "Fixed Column Paste off.");
+        break;
     case EC_EDIT_MOVE_UP: done = v && ec_view_move_lines(v, true); break;
     case EC_EDIT_MOVE_DOWN: done = v && ec_view_move_lines(v, false); break;
     case EC_EDIT_SPLIT_LINES: done = v && ec_view_split_lines(v, a->format_col); break;
@@ -569,13 +624,20 @@ bool ec_app_run(ec_app *a, int cmd) {
         a->allow_virtual_space = !a->allow_virtual_space;
         for (int i = 0; i < a->count; i++) ec_view_set_virtual_space(&a->docs[i].view, a->allow_virtual_space);
         break;
-    case EC_EDIT_FILL_SELECTION:
-        if (v && !d->doc.read_only && ec_view_has_sel(v)) {
+    case EC_EDIT_FILL_SELECTION: {
+        size_t first, last;
+        int left, right;
+        bool column = v && ec_view_column_range(v, &first, &left, &last, &right);
+        if (v && !d->doc.read_only && (column || ec_view_has_sel(v))) {
+            if (column && ec_view_column_mode(v) == EC_COLUMN_TRACK) ec_view_column_finish(v);
             a->fill_text[0] = 0;
+            a->fill_column = column;
+            a->fill_mode = EC_FILL_INSERT;
             a->fill_generation++;
             a->fill_open = true;
         } else done = false;
         break;
+    }
     case EC_EDIT_ALIGN_LEFT: done = v && ec_view_align(v, EC_ALIGN_LEFT, a->format_col); break;
     case EC_EDIT_ALIGN_CENTER: done = v && ec_view_align(v, EC_ALIGN_CENTER, a->format_col); break;
     case EC_EDIT_ALIGN_RIGHT: done = v && ec_view_align(v, EC_ALIGN_RIGHT, a->format_col); break;
@@ -755,7 +817,7 @@ static bool ec_editor_takes_keys(const ec_app *a) {
 static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
     ec_app *a = (ec_app *)user;
     int key = ev->key, mods, cmd;
-    bool side_input = a->side.show && !a->side.cliptext && ec_row_list_has_input(ui, &a->side.list);
+    bool side_input = ec_side_has_input(ui, a);
     bool output_input = a->output.show && ec_row_list_has_input(ui, &a->output.list);
     if (ev->kind == CUI_INPUT_TEXT) {
         ec_document *d = ec_current(a);
@@ -774,7 +836,9 @@ static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
                          cmd == EC_SEARCH_FIND_NEXT || cmd == EC_SEARCH_FIND_PREVIOUS);
         bool show_command = !a->menu_open && !a->dialog_open &&
             (cmd == EC_SEARCH_FIND_IN_FILES || cmd == EC_VIEW_GO_OUTPUT_WINDOW || cmd == EC_VIEW_OUTPUT_WINDOW ||
-             cmd == EC_VIEW_DIRECTORY_WINDOW || cmd == EC_VIEW_CLIPTEXT_WINDOW || cmd == EC_VIEW_GO_SIDE_PANEL);
+             cmd == EC_VIEW_DIRECTORY_WINDOW || cmd == EC_VIEW_CLIPTEXT_WINDOW || cmd == EC_VIEW_GO_SIDE_PANEL ||
+             cmd == EC_VIEW_FUNCTION_LIST || cmd == EC_SEARCH_GO_FUNCTION_LIST ||
+             cmd == EC_SEARCH_NEXT_FUNCTION || cmd == EC_SEARCH_PREV_FUNCTION);
         if (!ec_editor_takes_keys(a) && !find_cmd && !show_command) return false;
     }
     if (cmd != EC_CMD_NONE) {
@@ -795,7 +859,7 @@ static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
         return true;
     }
     if (output_input || side_input) return false;
-    if (key == CUI_KEY_ESCAPE && (a->find.open || a->find_files.show) && ec_queue_add(EV_KEY, (uint8_t)key, mods, 0, NULL)) {
+    if (key == CUI_KEY_ESCAPE && (a->find.open || a->find_files.show || ec_current(a)) && ec_queue_add(EV_KEY, (uint8_t)key, mods, 0, NULL)) {
         ec_consumed[key] = true;
         return true;
     }
@@ -827,7 +891,9 @@ static void ec_run_queue(ec_app *a) {
             }
         }
         else if (e->kind == EV_KEY) {
-            if (e->key == CUI_KEY_ESCAPE && a->find_files.show) a->find_files.show = false;
+            if (e->key == CUI_KEY_ESCAPE && d && ec_view_column_mode(&d->view) != EC_COLUMN_NONE)
+                ec_view_column_clear(&d->view);
+            else if (e->key == CUI_KEY_ESCAPE && a->find_files.show) a->find_files.show = false;
             else if (e->key == CUI_KEY_ESCAPE && a->find.open) a->find.open = false;   /* the Find panel's own Escape */
             else if (d) ec_editor_key(&d->view, e->mods, e->key);
         }
@@ -868,12 +934,16 @@ static void ec_fill_dialog(cui_ctx *ui, ec_app *a) {
     bool submit = false;
     if (!a->fill_open) return;
     a->dialog_open = true;
-    cui_dialog(ui, "Fill Selection", &a->fill_open, .width = 440,
-               .description = "Insert the string at the beginning of each selected line.") {
+    cui_dialog(ui, "Fill Selection", &a->fill_open, .width = 440) {
         cui_push_id_int(ui, (int)a->fill_generation);
         submit = (cui_input(ui, "fill selection text", a->fill_text, sizeof a->fill_text,
                             .label = "Enter character or string", .autofocus = true, .width = CUI_FILL) & CUI_SUBMITTED) != 0;
         cui_pop_id(ui);
+        cui_row(ui, .gap = 16) {
+            cui_radio(ui, "Insert", &a->fill_mode, EC_FILL_INSERT);
+            cui_radio(ui, "Replace", &a->fill_mode, EC_FILL_REPLACE, .disabled = !a->fill_column);
+            cui_radio(ui, "Repeat", &a->fill_mode, EC_FILL_REPEAT, .disabled = !a->fill_column);
+        }
         cui_dialog_footer(ui) {
             if (cui_button(ui, "Cancel")) a->fill_open = false;
             if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY, .disabled = !a->fill_text[0])) submit = true;
@@ -920,16 +990,19 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     if (a->fill_pending) {
         a->fill_pending = false;
         d = ec_current(a);
-        if (d && !ec_view_fill_selection(&d->view, a->fill_text))
-            ec_app_statusf(a, "Could not fill the selection.");
+        bool ok = d && (a->fill_column ? ec_view_fill_column(&d->view, a->fill_text, (ec_fill_mode)a->fill_mode)
+                                       : ec_view_fill_selection(&d->view, a->fill_text));
+        if (!ok) ec_status(a, "Could not fill the selection.");
     }
+
+    ec_functions_pending(a);
 
     /* 2. the editor keeps the keyboard unless a menu, a dialog or a field has it */
     d = ec_current(a);
     if (d && a->editor_id && !a->fill_open && !a->dialog_open && !a->menu_open &&
         (a->editor_focus_request || (!a->editor_focused && !a->field_focused &&
          !(a->output.show && ec_row_list_has_input(ui, &a->output.list)) &&
-         !(a->side.show && !a->side.cliptext && ec_row_list_has_input(ui, &a->side.list)))))
+         !ec_side_has_input(ui, a))))
         cui_request_component_focus(ui, a->editor_id);
     a->editor_focus_request = false;
 
@@ -958,6 +1031,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_find_marker_list(ui, a);
     ec_preferences_panel(ui, a);
     ec_fill_dialog(ui, a);
+    ec_functions_dialog(ui, a);
 
     d = ec_current(a);
     a->editor_focused = d && a->editor_id && cui_component_has_input(ui, a->editor_id);
@@ -994,6 +1068,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     ec_commands_init();
     ec_workspace_init(a);
     ec_side_init(&a->side);
+    ec_functions_init(&a->functions);
 }
 
 void ec_app_free(ec_app *a) {
@@ -1006,6 +1081,7 @@ void ec_app_free(ec_app *a) {
     free(a->config_dir);
     ec_output_clear(&a->output);
     ec_side_free(&a->side);
+    ec_functions_free(&a->functions);
     ec_inspect_free(&a->inspect);
     memset(a, 0, sizeof *a);
 }

@@ -51,6 +51,16 @@ static bool ec__oct(char c) { return c >= '0' && c <= '7'; }
 static bool ec__letter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 static bool ec__csuffix(char c) { return c == 'u' || c == 'U' || c == 'l' || c == 'L' || c == 'f' || c == 'F'; }
 
+
+/* Like the general word scanner, treat non-ASCII bytes as part of words. */
+static bool ec__go_name_start(char c) {
+    return c == '_' || ec__letter(c) || (unsigned char)c >= 0x80;
+}
+
+static bool ec__go_name_continue(char c) {
+    return ec__go_name_start(c) || ec__digit(c);
+}
+
 static size_t ec__run(const char *t, size_t limit, size_t i, bool (*is)(char)) {
     while (i < limit && is(t[i])) i++;
     return i;
@@ -164,8 +174,11 @@ static size_t ec__word(const ec_syntax *s, const char *t, size_t i, ec_lex_state
         if (s->special == EC_SPECIAL_HTML) {
             /* a tag name is a keyword only after < or </; the groups after the first are attributes, inside the tag */
             bool name = (i >= 1 && t[i - 1] == '<') || (i >= 2 && t[i - 1] == '/' && t[i - 2] == '<');
-            if (!name && !st->tag) return j;
-            if (name) st->tag = 1;
+            if (!name && !st->context) return j;
+            if (name) st->context = 1;
+        } else if (s->special == EC_SPECIAL_GO && j - i == sizeof("package") - 1 &&
+                   memcmp(t + i, "package", j - i) == 0) {
+            st->context = 1;
         }
         ec__emit(o, i, j, (ec_token_kind)(EC_TOKEN_KEYWORD + w->group));
         return j;
@@ -234,6 +247,19 @@ static void ec__scan(const ec_syntax *s, const char *t, size_t limit, size_t *ip
             i = j;
             continue;
         }
+        /* Comments and line breaks are allowed between package and its name. */
+        if (s->special == EC_SPECIAL_GO && st->context && (unsigned char)c > ' ') {
+            st->context = 0;
+            if (ec__go_name_start(c)) {
+                size_t end = ec__run(t, limit, i + 1, ec__go_name_continue);
+                const ec_word *word = ec__lookup(s, t + i, end - i);
+                if ((!word || word->group != 0) && !(c == '_' && end == i + 1)) {
+                    ec__emit(o, i, end, EC_TOKEN_NAMESPACE);
+                    i = end;
+                    continue;
+                }
+            }
+        }
         if ((s->quote1 && c == s->quote1) || (s->quote2 && c == s->quote2)) {
             bool closed = false;
             size_t j = ec__string_end(s, t, limit, i + 1, c, &closed);
@@ -255,19 +281,19 @@ static void ec__scan(const ec_syntax *s, const char *t, size_t limit, size_t *ip
             i = ec__word(s, t, i, st, o, limit);
             continue;
         }
-        if (s->special == EC_SPECIAL_HTML && c == '>') st->tag = 0;
+        if (s->special == EC_SPECIAL_HTML && c == '>') st->context = 0;
         i++;
     }
     *ip = i;
 }
 
 /* The embedded script and the text around it each keep their own comment,
- * string and tag state; the one not in use waits in the h fields. */
+ * string and syntax-specific state. The inactive side waits in the h fields. */
 static void ec__swap(ec_lex_state *st) {
     unsigned char t;
     t = st->comment; st->comment = st->hcomment; st->hcomment = t;
     t = st->quote; st->quote = st->hquote; st->hquote = t;
-    t = st->tag; st->tag = st->htag; st->htag = t;
+    t = st->context; st->context = st->hcontext; st->hcontext = t;
 }
 
 ec_lex_state ec_lex_start(const ec_lexer *lx) {

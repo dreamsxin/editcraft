@@ -86,7 +86,7 @@ static void ec_preferences_types(cui_ctx *ui, ec_preferences_dialog *dlg, float 
             if (count) memcpy(candidate, dlg->custom_types, count * sizeof *candidate);
             if (index < 0) {
                 if (count == EC_FILE_TYPE_CUSTOM_MAX) {
-                    snprintf(dlg->type_error, sizeof dlg->type_error, "The 30-type limit has been reached.");
+                    snprintf(dlg->type_error, sizeof dlg->type_error, "The custom file type limit has been reached.");
                 } else index = (int)count++;
             }
             if (index >= 0 && index < EC_FILE_TYPE_CUSTOM_MAX) {

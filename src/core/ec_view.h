@@ -27,6 +27,19 @@ typedef struct ec_clipboard {
     void (*set)(void *user, const char *text, size_t len);
 } ec_clipboard;
 
+typedef enum ec_column_mode {
+    EC_COLUMN_NONE, EC_COLUMN_TRACK, EC_COLUMN_MARK, EC_COLUMN_SELECTED
+} ec_column_mode;
+
+typedef struct ec_column_selection {
+    ec_column_mode mode;
+    uint64_t seq;
+    size_t origin_line, line;
+    int origin_col, col;
+} ec_column_selection;
+
+typedef enum ec_fill_mode { EC_FILL_INSERT, EC_FILL_REPLACE, EC_FILL_REPEAT } ec_fill_mode;
+
 typedef struct ec_view {
     ec_doc *doc;
     size_t caret, anchor;      /* the selection runs from one to the other; equal = none */
@@ -34,6 +47,8 @@ typedef struct ec_view {
     uint64_t virtual_seq;      /* the document revision when the position was set */
     int virtual_cells;         /* extra display columns past the physical end of the line */
     bool allow_virtual_space;
+    bool fixed_column_paste;   /* preserve the active end when pasting into a rectangle */
+    ec_column_selection column;
     int want_col;              /* the column vertical moves come back to; -1 = none */
     size_t top_line;           /* the first line shown */
     int scroll_x;              /* pixels scrolled off the left edge */
@@ -50,7 +65,7 @@ enum { EC_CASE_UPPER, EC_CASE_LOWER, EC_CASE_INVERT, EC_CASE_CAPITALIZE };
 void ec_view_init(ec_view *v, ec_doc *doc);
 
 /* Selection and geometry */
-bool ec_view_has_sel(const ec_view *v);
+bool ec_view_has_sel(const ec_view *v);                           /* stream selection */
 void ec_view_sel(const ec_view *v, size_t *a, size_t *b);         /* ordered */
 size_t ec_view_caret_line(const ec_view *v);
 int ec_view_col(const ec_view *v, size_t pos);                    /* the column of pos on its line, tabs expanded */
@@ -81,6 +96,20 @@ void ec_view_select(ec_view *v, size_t a, size_t b);             /* the selectio
 void ec_view_select_word(ec_view *v);
 void ec_view_select_line(ec_view *v);
 void ec_view_select_all(ec_view *v);
+
+/* Rectangles use display cells. Their byte caret and anchor stay together. */
+ec_column_mode ec_view_column_mode(const ec_view *v);
+void ec_view_column_begin(ec_view *v, bool mark);    /* mark keeps the origin during normal navigation */
+void ec_view_column_start(ec_view *v, size_t line, int col);
+void ec_view_column_to(ec_view *v, size_t line, int col);
+void ec_view_column_finish(ec_view *v);
+void ec_view_column_clear(ec_view *v);
+bool ec_view_column_range(const ec_view *v, size_t *first, int *left, size_t *last, int *right);
+bool ec_view_column_cells(const ec_view *v, size_t line, int *left, int *right);
+bool ec_view_column_copy(ec_view *v);
+bool ec_view_column_replace(ec_view *v, const char *text, size_t len);
+bool ec_view_column_paste(ec_view *v, const char *text, size_t len);
+bool ec_view_fill_column(ec_view *v, const char *text, ec_fill_mode mode);
 
 /* Scrolling */
 void ec_view_ensure_visible(ec_view *v);
