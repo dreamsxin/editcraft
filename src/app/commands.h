@@ -122,6 +122,7 @@ typedef struct ec_command {
     const char *label;         /* the EditPlus menu label, verbatim */
     ec_cmd_kind kind;
     const char *key;           /* EditPlus's default shortcut, in cui_key_name words ("Ctrl+Shift+F"), or NULL */
+    const char *id;            /* stable name for persisted shortcut overrides */
     bool ready;                /* implemented; a command that is not shows disabled */
 } ec_command;
 

@@ -79,7 +79,11 @@ add_library(editcraft_app STATIC
     src/app/editor.c
     src/app/filetype.c
     src/app/find.c
-    src/app/session.c)
+    src/app/workspace.c
+    src/app/side.c
+    src/app/preferences.c
+    src/app/session.c
+    src/app/inspect.c)
 target_include_directories(editcraft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_app PUBLIC editcraft_core cui::cui PRIVATE ec_warnings)
 
@@ -95,6 +99,9 @@ add_executable(editcraft WIN32 src/app/main.c)
 target_link_libraries(editcraft PRIVATE editcraft_app ec_warnings)
 cui_app_target(editcraft)
 ec_copy_assets(editcraft)
+add_executable(editcraft_cli src/app/cli.c)
+set_target_properties(editcraft_cli PROPERTIES OUTPUT_NAME editcraft-cli)
+target_link_libraries(editcraft_cli PRIVATE editcraft_app ec_warnings)
 endif()
 
 # ---------------------------------------------------------------------------

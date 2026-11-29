@@ -178,13 +178,13 @@
     X(EC_VIEW_HTML_TOOLBAR, "HTML Toolbar", V, NULL, 0) \
     X(EC_VIEW_BROWSER_TOOLBAR, "Browser Toolbar", V, NULL, 0) \
     X(EC_VIEW_STATUS_BAR, "Status Bar", V, NULL, 1) \
-    X(EC_VIEW_CLIPTEXT_WINDOW, "Cliptext Window", V, "Alt+Shift+1", 0) \
-    X(EC_VIEW_OUTPUT_WINDOW, "Output Window", V, "Alt+Shift+2", 0) \
-    X(EC_VIEW_DIRECTORY_WINDOW, "Directory Window", V, "Alt+Shift+3", 0) \
+    X(EC_VIEW_CLIPTEXT_WINDOW, "Cliptext Window", V, "Alt+Shift+1", 1) \
+    X(EC_VIEW_OUTPUT_WINDOW, "Output Window", V, "Alt+Shift+2", 1) \
+    X(EC_VIEW_DIRECTORY_WINDOW, "Directory Window", V, "Alt+Shift+3", 1) \
     X(EC_VIEW_DOCUMENT_TABS, "Document Tabs", V, NULL, 1) \
     X(EC_VIEW_FUNCTION_LIST, "Function List", V, "Shift+F11", 0) \
-    X(EC_VIEW_GO_SIDE_PANEL, "Go to Side Panel", V, "Alt+F5", 0) \
-    X(EC_VIEW_GO_OUTPUT_WINDOW, "Go to Output Window", V, "Shift+F5", 0) \
+    X(EC_VIEW_GO_SIDE_PANEL, "Go to Side Panel", V, "Alt+F5", 1) \
+    X(EC_VIEW_GO_OUTPUT_WINDOW, "Go to Output Window", V, "Shift+F5", 1) \
     X(EC_VIEW_GO_CLIPTEXT_LIST, "Go to Cliptext List", V, NULL, 0) \
     X(EC_VIEW_GO_DRIVE_LIST, "Go to Drive List", V, "Alt+F6", 0) \
     X(EC_VIEW_GO_CUSTOM_FILTER, "Go to Custom Filter", V, "Alt+F7", 0) \
@@ -223,7 +223,7 @@
     X(EC_SEARCH_FIND_PREVIOUS, "Find Previous", E, "Shift+F3", 1) \
     X(EC_SEARCH_FIND_NEXT_WORD, "Find Next Word", E, "Ctrl+F3", 1) \
     X(EC_SEARCH_FIND_PREVIOUS_WORD, "Find Previous Word", E, "Ctrl+Shift+F3", 1) \
-    X(EC_SEARCH_FIND_IN_FILES, "Find in Files", E, "Ctrl+Shift+F", 0) \
+    X(EC_SEARCH_FIND_IN_FILES, "Find in Files", E, "Ctrl+Shift+F", 1) \
     X(EC_SEARCH_WEB, "Search Web", E, "Shift+F8", 0) \
     X(EC_SEARCH_GO_LINE, "Go to Line/Offset", E, "Ctrl+G", 0) \
     X(EC_SEARCH_GO_COLUMN, "Go to Column", E, "Ctrl+Shift+G", 0) \
@@ -281,7 +281,7 @@
     X(EC_DOC_ENC_UTF16BE, "UTF-16 BE", V, NULL, 1) \
     X(EC_DOC_ENC_SYSTEM, "System code page", V, NULL, 1) \
     /* Tools */ \
-    X(EC_TOOLS_PREFERENCES, "Preferences", G, NULL, 0) \
+    X(EC_TOOLS_PREFERENCES, "Preferences", G, NULL, 1) \
     X(EC_TOOLS_SET_DIRECTORIES, "Set Directories", G, NULL, 0) \
     X(EC_TOOLS_SPELL_CHECK, "Spell Check", G, NULL, 0) \
     X(EC_TOOLS_SORT, "Sort", G, NULL, 0) \
@@ -352,12 +352,12 @@
     X(EC_HELP_ABOUT, "About EditCraft", G, NULL, 1)
 
 static const ec_command ec_commands[EC_CMD_COUNT] = {
-#define EC_ROW(id, label, kind, key, ready) [id] = { label, kind, key, ready },
+#define EC_ROW(id, label, kind, key, ready) [id] = { label, kind, key, #id, ready },
     EC_COMMANDS(EC_ROW)
 };
 
 const ec_command *ec_command_info(int cmd) {
-    static const ec_command none = { "", EC_CMD_GLOBAL, NULL, false };
+    static const ec_command none = { "", EC_CMD_GLOBAL, NULL, "", false };
     return cmd > EC_CMD_NONE && cmd < EC_CMD_COUNT ? &ec_commands[cmd] : &none;
 }
 

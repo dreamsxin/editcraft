@@ -6,9 +6,109 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include <fcntl.h>
+#include <io.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static wchar_t *ec_wide_path(const char *path) {
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    wchar_t *wide = n > 0 ? malloc((size_t)n * sizeof *wide) : NULL;
+    if (wide) MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n);
+    return wide;
+}
+
+static char *ec_utf8_path(const wchar_t *wide) {
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL);
+    char *path = n > 0 ? malloc((size_t)n) : NULL;
+    if (path) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, path, n, NULL, NULL);
+    return path;
+}
+
+static FILE *ec_open_utf8(const char *path, const char *mode) {
+    wchar_t *wide = ec_wide_path(path);
+    FILE *file = wide ? _wfopen(wide, mode[0] == 'r' ? L"rb" : L"wb") : NULL;
+    free(wide);
+    return file;
+}
+
+bool ec_host_publish(const char *path, const char *temp, const char *data, size_t len, bool replace) {
+    wchar_t *dest = ec_wide_path(path), *stage = ec_wide_path(temp);
+    FILE *out = dest && stage ? _wfopen(stage, L"wbx") : NULL;
+    bool ok = false;
+    if (out) {
+        ok = fwrite(data, 1, len, out) == len;
+        if (fclose(out) != 0) ok = false;
+        if (ok) ok = MoveFileExW(stage, dest, replace ? MOVEFILE_REPLACE_EXISTING : 0) != 0;
+        if (!ok) DeleteFileW(stage);
+    }
+    free(dest);
+    free(stage);
+    return ok;
+}
+
+FILE *ec_host_open_read(const char *path) {
+    wchar_t *wide = ec_wide_path(path);
+    HANDLE h = wide ? CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
+    int fd;
+    FILE *file;
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
+    if (fd < 0) { CloseHandle(h); return NULL; }
+    file = _fdopen(fd, "rb");
+    if (!file) _close(fd);
+    return file;
+}
+
+char *ec_host_full_path(const char *path) {
+    wchar_t *wide = ec_wide_path(path);
+    DWORD n = wide ? GetFullPathNameW(wide, 0, NULL, NULL) : 0;
+    wchar_t *full = n ? malloc((size_t)n * sizeof *full) : NULL;
+    DWORD used = full ? GetFullPathNameW(wide, n, full, NULL) : 0;
+    char *result = used && used < n ? ec_utf8_path(full) : NULL;
+    free(full);
+    free(wide);
+    return result;
+}
+
+bool ec_host_list(const char *folder, ec_host_entry_fn entry, void *user) {
+    size_t n = strlen(folder);
+    char *glob = malloc(n + 3);
+    wchar_t *wide;
+    WIN32_FIND_DATAW data;
+    HANDLE search;
+    bool ok = true;
+    if (!glob) return false;
+    snprintf(glob, n + 3, "%s%s*", folder, n && (folder[n-1] == '/' || folder[n-1] == '\\') ? "" : "\\");
+    wide = ec_wide_path(glob);
+    free(glob);
+    if (!wide) return false;
+    search = FindFirstFileW(wide, &data);
+    if (search == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        free(wide);
+        return error == ERROR_FILE_NOT_FOUND;
+    }
+    free(wide);
+    for (;;) {
+        DWORD attr = data.dwFileAttributes;
+        if (!(attr & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) &&
+            wcscmp(data.cFileName, L".") != 0 && wcscmp(data.cFileName, L"..") != 0) {
+            char *name = ec_utf8_path(data.cFileName);
+            bool more;
+            if (!name) { ok = false; break; }
+            more = entry(name, (attr & FILE_ATTRIBUTE_DIRECTORY) != 0, user);
+            free(name);
+            if (!more) break;
+        }
+        if (!FindNextFileW(search, &data)) { ok = GetLastError() == ERROR_NO_MORE_FILES; break; }
+    }
+    FindClose(search);
+    return ok;
+}
 
 /* ------------------------------------------- the system code page ---- */
 /* A file that is not UTF-8 is taken to be in the code page of the system:
@@ -60,6 +160,7 @@ static bool ec_from_utf8(const char *src, size_t len, char **out, size_t *out_le
 }
 
 void ec_host_init(void) {
+    ec_io_set_file_opener(ec_open_utf8);
     ec_io_set_system_codec(ec_to_utf8, ec_from_utf8);
 }
 

@@ -9,6 +9,7 @@
 #define EC_DOC_H
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -126,6 +127,8 @@ bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap);
 /* The system code page codec (EC_ENC_SYSTEM). The core has none of its own;
  * the platform layer registers one at start-up. */
 typedef bool (*ec_codec_fn)(const char *src, size_t len, char **out, size_t *out_len);
+/* A host may open UTF-8 paths with its native API. NULL restores fopen. */
+void ec_io_set_file_opener(FILE *(*open_file)(const char *path, const char *mode));
 void ec_io_set_system_codec(ec_codec_fn to_utf8, ec_codec_fn from_utf8);
 bool ec_io_has_system_codec(void);
 

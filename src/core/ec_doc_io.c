@@ -9,6 +9,11 @@
 #include <string.h>
 
 static ec_codec_fn ec__to_utf8, ec__from_utf8;
+static FILE *(*ec__open_file)(const char *, const char *);
+
+void ec_io_set_file_opener(FILE *(*open_file)(const char *, const char *)) {
+    ec__open_file = open_file;
+}
 
 void ec_io_set_system_codec(ec_codec_fn to_utf8, ec_codec_fn from_utf8) {
     ec__to_utf8 = to_utf8;
@@ -16,6 +21,10 @@ void ec_io_set_system_codec(ec_codec_fn to_utf8, ec_codec_fn from_utf8) {
 }
 
 bool ec_io_has_system_codec(void) { return ec__to_utf8 && ec__from_utf8; }
+
+static FILE *ec__open(const char *path, const char *mode) {
+    return ec__open_file ? ec__open_file(path, mode) : fopen(path, mode);
+}
 
 static void ec__err(char *err, size_t cap, const char *msg) {
     if (err && cap) snprintf(err, cap, "%s", msg);
@@ -97,7 +106,7 @@ static char *ec__utf8_to_utf16(const char *s, size_t n, int be, size_t *out_len)
 
 bool ec_doc_load(ec_doc *d, const char *path, char *err, size_t err_cap) {
     ec__err(err, err_cap, "");
-    FILE *f = fopen(path, "rb");
+    FILE *f = ec__open(path, "rb");
     if (!f) { ec__err(err, err_cap, "The file could not be opened."); return false; }
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); ec__err(err, err_cap, "The file could not be read."); return false; }
     long size = ftell(f);
@@ -193,7 +202,7 @@ bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap) {
         break;
     }
     bool ok = bytes != NULL;
-    FILE *f = ok ? fopen(path, "wb") : NULL;
+    FILE *f = ok ? ec__open(path, "wb") : NULL;
     if (!f) {
         ok = false;
         ec__err(err, err_cap, bytes ? "The file could not be created. Check the path and your permissions."

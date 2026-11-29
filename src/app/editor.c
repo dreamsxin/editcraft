@@ -316,7 +316,7 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
     /* the grid */
     st.size = a->font_size;
     st.char_w = m.width;
-    st.line_h = (int)(m.height + 0.5f);
+    st.line_h = (int)(m.height * (float)(a->prefs.line_spacing / 100.0) + 0.5f);
     st.gutter = a->show_line_numbers ? (int)((float)(ec_digits(n) + 2) * st.char_w + 12) : 0;
     st.ruler_h = a->show_ruler ? st.line_h : 0;
     st.text = (cui_rect){ r.x + (float)st.gutter, r.y + (float)st.ruler_h, r.w - (float)st.gutter, r.h - (float)st.ruler_h };
@@ -341,7 +341,7 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
             if (size > 72) size = 72;
             a->font_size = roundf(size);
         } else {
-            st.wheel_lines += wheel.y;
+            st.wheel_lines -= wheel.y;   /* CUI positive is up; document lines increase down. */
             if (cui_key_mods(ui) & CUI_MOD_SHIFT) v->scroll_x += (int)(-wheel.y * 3 * st.char_w);
             v->scroll_x += (int)(-wheel.x * 3 * st.char_w);
             if (fabsf(st.wheel_lines) >= 1) { ec_view_scroll_lines(v, (int)st.wheel_lines); st.wheel_lines -= (float)(int)st.wheel_lines; }
@@ -402,8 +402,17 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
 
     if (focused) {
         float x = st.text.x + (float)ec_view_col(v, v->caret) * st.char_w - (float)v->scroll_x;
-        float y = st.text.y + (float)(ec_view_caret_line(v) - v->top_line) * (float)st.line_h;
-        cui_text_input(ui, (cui_rect){ x, y, 1, (float)st.line_h });   /* the input method's candidates open at the caret */
+        float y = st.text.y + ((float)ec_view_caret_line(v) - (float)v->top_line) * (float)st.line_h;
+        cui_rect anchor = { x, y, 1, (float)st.line_h };
+        /* A scroll can hide the caret. Keep the reported position within the
+         * editor, never at a wrapped unsigned row coordinate. */
+        if (st.text.w > 1 && st.text.h > 1) {
+            anchor.x = fmaxf(st.text.x, fminf(x, st.text.x + st.text.w - 1));
+            anchor.y = fmaxf(st.text.y, fminf(y, st.text.y + st.text.h - anchor.h));
+            cui_text_input(ui, anchor);
+            a->inspect.ime_anchor = anchor;
+            a->inspect.has_ime_anchor = true;
+        }
     }
     if (res.hovered) cui_set_cursor(ui, CUI_CURSOR_TEXT);
 
@@ -420,13 +429,13 @@ static void ec_editor_menu(cui_ctx *ui, ec_app *a) {
     ec_document *d = &a->docs[a->active];
     ec_view *v = &d->view;
     bool sel = ec_view_has_sel(v), ro = d->doc.read_only;
-    if (cui_menu_item(ui, "Undo", .shortcut = "Ctrl+Z", .disabled = ro || !ec_doc_can_undo(&d->doc))) ec_app_run(a, EC_EDIT_UNDO);
-    if (cui_menu_item(ui, "Redo", .shortcut = "Ctrl+Y", .disabled = ro || !ec_doc_can_redo(&d->doc))) ec_app_run(a, EC_EDIT_REDO);
+    if (cui_menu_item(ui, "Undo", .shortcut = "Ctrl+Z", .disabled = ro || !ec_doc_can_undo(&d->doc))) ec_app_post_command(EC_EDIT_UNDO);
+    if (cui_menu_item(ui, "Redo", .shortcut = "Ctrl+Y", .disabled = ro || !ec_doc_can_redo(&d->doc))) ec_app_post_command(EC_EDIT_REDO);
     cui_menu_separator(ui);
-    if (cui_menu_item(ui, "Cut", .shortcut = "Ctrl+X", .disabled = ro || !sel)) ec_app_run(a, EC_EDIT_CUT);
-    if (cui_menu_item(ui, "Copy", .shortcut = "Ctrl+C", .disabled = !sel)) ec_app_run(a, EC_EDIT_COPY);
-    if (cui_menu_item(ui, "Paste", .shortcut = "Ctrl+V", .disabled = ro)) ec_app_run(a, EC_EDIT_PASTE);
-    if (cui_menu_item(ui, "Delete", .shortcut = "Delete", .disabled = ro)) ec_app_run(a, EC_EDIT_DELETE);
+    if (cui_menu_item(ui, "Cut", .shortcut = "Ctrl+X", .disabled = ro || !sel)) ec_app_post_command(EC_EDIT_CUT);
+    if (cui_menu_item(ui, "Copy", .shortcut = "Ctrl+C", .disabled = !sel)) ec_app_post_command(EC_EDIT_COPY);
+    if (cui_menu_item(ui, "Paste", .shortcut = "Ctrl+V", .disabled = ro)) ec_app_post_command(EC_EDIT_PASTE);
+    if (cui_menu_item(ui, "Delete", .shortcut = "Delete", .disabled = ro)) ec_app_post_command(EC_EDIT_DELETE);
     cui_menu_separator(ui);
-    if (cui_menu_item(ui, "Select All", .shortcut = "Ctrl+A")) ec_app_run(a, EC_EDIT_SELECT_ALL);
+    if (cui_menu_item(ui, "Select All", .shortcut = "Ctrl+A")) ec_app_post_command(EC_EDIT_SELECT_ALL);
 }

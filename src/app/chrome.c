@@ -28,6 +28,10 @@ static bool ec_can_run(ec_app *a, int cmd) {
     bool doc = d != NULL, sel = doc && ec_view_has_sel(&d->view), ro = doc && d->doc.read_only;
     if (!info->ready) return false;
     switch (cmd) {
+    case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
+    case EC_TOOLS_PREFERENCES:
+    case EC_SEARCH_FIND_IN_FILES: case EC_VIEW_OUTPUT_WINDOW: case EC_VIEW_GO_OUTPUT_WINDOW:
+        return true;
     case EC_EDIT_UNDO: return doc && !ro && ec_doc_can_undo(&d->doc);
     case EC_EDIT_REDO: return doc && !ro && ec_doc_can_redo(&d->doc);
     case EC_EDIT_CUT: case EC_EDIT_COPY: return sel;
@@ -73,6 +77,9 @@ static bool ec_is_on(ec_app *a, int cmd) {
     switch (cmd) {
     case EC_VIEW_TOOLBAR: return a->show_toolbar;
     case EC_VIEW_STATUS_BAR: return a->show_status_bar;
+    case EC_VIEW_CLIPTEXT_WINDOW: return a->side.show && a->side.cliptext;
+    case EC_VIEW_DIRECTORY_WINDOW: return a->side.show && !a->side.cliptext;
+    case EC_VIEW_OUTPUT_WINDOW: return a->output.show;
     case EC_VIEW_DOCUMENT_TABS: return a->show_tabs;
     case EC_VIEW_LINE_NUMBER: return a->show_line_numbers;
     case EC_VIEW_RULER: return a->show_ruler;
@@ -99,8 +106,8 @@ static bool ec_is_on(ec_app *a, int cmd) {
 
 static void ec_command_item(cui_ctx *ui, ec_app *a, int cmd, const char *label) {
     const char *name = label ? label : ec_command_info(cmd)->label;
-    if (cui_menu_item(ui, name, .shortcut = ec_command_key(cmd), .checked = ec_is_on(a, cmd), .disabled = !ec_can_run(a, cmd)))
-        ec_app_run(a, cmd);
+    if (cui_menu_item(ui, name, .shortcut = ec_shortcut_display(a, cmd), .checked = ec_is_on(a, cmd), .disabled = !ec_can_run(a, cmd)))
+        ec_app_post_command(cmd);
 }
 
 /* ------------------------------------------------------------ the menus ---- */
@@ -186,22 +193,22 @@ void ec_toolbar(cui_ctx *ui, ec_app *a) {
     ec_document *d = ec_shown(a);
     bool sel = d && ec_view_has_sel(&d->view), ro = d && d->doc.read_only;
     cui_toolbar(ui, "standard", .style = CUI_TOOLBAR_PLAIN) {
-        if (cui_toolbar_button(ui, CUI_ICON_FILE, .tooltip = "New", .shortcut = "Ctrl+N")) ec_app_run(a, EC_FILE_NEW_TEXT);
-        if (cui_toolbar_button(ui, CUI_ICON_FOLDER_OPEN, .tooltip = "Open", .shortcut = "Ctrl+O")) ec_app_run(a, EC_FILE_OPEN);
-        if (cui_toolbar_button(ui, CUI_ICON_SAVE, .tooltip = "Save", .shortcut = "Ctrl+S", .disabled = !d)) ec_app_run(a, EC_FILE_SAVE);
-        if (cui_toolbar_button(ui, CUI_ICON_SAVE, .label = "All", .tooltip = "Save All", .disabled = !d)) ec_app_run(a, EC_FILE_SAVE_ALL);
+        if (cui_toolbar_button(ui, CUI_ICON_FILE, .tooltip = "New", .shortcut = "Ctrl+N")) ec_app_post_command(EC_FILE_NEW_TEXT);
+        if (cui_toolbar_button(ui, CUI_ICON_FOLDER_OPEN, .tooltip = "Open", .shortcut = "Ctrl+O")) ec_app_post_command(EC_FILE_OPEN);
+        if (cui_toolbar_button(ui, CUI_ICON_SAVE, .tooltip = "Save", .shortcut = "Ctrl+S", .disabled = !d)) ec_app_post_command(EC_FILE_SAVE);
+        if (cui_toolbar_button(ui, CUI_ICON_SAVE, .label = "All", .tooltip = "Save All", .disabled = !d)) ec_app_post_command(EC_FILE_SAVE_ALL);
         cui_toolbar_separator(ui);
         if (cui_toolbar_button(ui, CUI_ICON_UNDO_2, .tooltip = "Undo", .shortcut = "Ctrl+Z", .disabled = !ec_can_run(a, EC_EDIT_UNDO)))
-            ec_app_run(a, EC_EDIT_UNDO);
+            ec_app_post_command(EC_EDIT_UNDO);
         if (cui_toolbar_button(ui, CUI_ICON_REDO_2, .tooltip = "Redo", .shortcut = "Ctrl+Y", .disabled = !ec_can_run(a, EC_EDIT_REDO)))
-            ec_app_run(a, EC_EDIT_REDO);
+            ec_app_post_command(EC_EDIT_REDO);
         cui_toolbar_separator(ui);
-        if (cui_toolbar_button(ui, CUI_ICON_SCISSORS, .tooltip = "Cut", .shortcut = "Ctrl+X", .disabled = ro || !sel)) ec_app_run(a, EC_EDIT_CUT);
-        if (cui_toolbar_button(ui, CUI_ICON_COPY, .tooltip = "Copy", .shortcut = "Ctrl+C", .disabled = !sel)) ec_app_run(a, EC_EDIT_COPY);
-        if (cui_toolbar_button(ui, CUI_ICON_CLIPBOARD, .tooltip = "Paste", .shortcut = "Ctrl+V", .disabled = ro)) ec_app_run(a, EC_EDIT_PASTE);
+        if (cui_toolbar_button(ui, CUI_ICON_SCISSORS, .tooltip = "Cut", .shortcut = "Ctrl+X", .disabled = ro || !sel)) ec_app_post_command(EC_EDIT_CUT);
+        if (cui_toolbar_button(ui, CUI_ICON_COPY, .tooltip = "Copy", .shortcut = "Ctrl+C", .disabled = !sel)) ec_app_post_command(EC_EDIT_COPY);
+        if (cui_toolbar_button(ui, CUI_ICON_CLIPBOARD, .tooltip = "Paste", .shortcut = "Ctrl+V", .disabled = ro)) ec_app_post_command(EC_EDIT_PASTE);
         cui_toolbar_separator(ui);
-        if (cui_toolbar_button(ui, CUI_ICON_ZOOM_IN, .tooltip = "Larger font", .shortcut = "Alt+Shift+Num +")) ec_app_run(a, EC_VIEW_FONT_LARGER);
-        if (cui_toolbar_button(ui, CUI_ICON_ZOOM_OUT, .tooltip = "Smaller font", .shortcut = "Alt+Shift+Num -")) ec_app_run(a, EC_VIEW_FONT_SMALLER);
+        if (cui_toolbar_button(ui, CUI_ICON_ZOOM_IN, .tooltip = "Larger font", .shortcut = "Alt+Shift+Num +")) ec_app_post_command(EC_VIEW_FONT_LARGER);
+        if (cui_toolbar_button(ui, CUI_ICON_ZOOM_OUT, .tooltip = "Smaller font", .shortcut = "Alt+Shift+Num -")) ec_app_post_command(EC_VIEW_FONT_SMALLER);
     }
 }
 
@@ -221,7 +228,7 @@ void ec_doc_tabs(cui_ctx *ui, ec_app *a) {
     }
     cui_row(ui, .gap = 4, .pad_x = 6, .pad_y = 3, .align = CUI_ALIGN_CENTER) {
         r = cui_doc_tabs(ui, "docs", tabs, count, &selected);
-        if (cui_icon_button(ui, CUI_ICON_PLUS, .tooltip = "New document", .shortcut = "Ctrl+N")) ec_app_run(a, EC_FILE_NEW_TEXT);
+        if (cui_icon_button(ui, CUI_ICON_PLUS, .tooltip = "New document", .shortcut = "Ctrl+N")) ec_app_post_command(EC_FILE_NEW_TEXT);
     }
     if (r.changed && selected >= 0 && selected < a->count) ec_app_activate(a, selected);
     if (r.close >= 0 && r.close < a->count) ec_app_close_tab(a, r.close);

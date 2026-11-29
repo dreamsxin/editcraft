@@ -1,7 +1,7 @@
 /* EditCraft: the program. It brings the application (ec_app) together with a
  * window of the interface library and the services of the platform.
  *
- *   editcraft [file ...]
+ *   editcraft [--inspect-file PATH [--inspect-text]] [--] [file ...]
  *
  * The documents of the last session are opened first, as EditPlus does with
  * its "Reload working files on startup"; the files of the command line follow. */
@@ -42,11 +42,35 @@ int main(int argc, char **argv) {
     char **args;
     cui_app *app;
     cui_window_placement *placement;
-    int files = 0;
+    char *config;
+    const char *inspect_path = NULL;
+    bool inspect_text = false;
+    int first_file = 1;
 
     ec_host_init();
     args = ec_host_args(argc, argv);
-    ec_app_init(&a, ec_host_config_dir(args && args[0] ? args[0] : NULL));
+    if (args) {
+        for (; args[first_file] && args[first_file][0] == '-'; first_file++) {
+            const char *arg = args[first_file];
+            if (strcmp(arg, "--") == 0) { first_file++; break; }
+            if (strcmp(arg, "--inspect-file") == 0 && !inspect_path && args[first_file + 1] && args[first_file + 1][0] != '-') {
+                inspect_path = args[++first_file];
+            } else if (strcmp(arg, "--inspect-text") == 0) inspect_text = true;
+            else {
+                fputs("Usage: editcraft [--inspect-file PATH [--inspect-text]] [--] [file ...]\n", stderr);
+                return 2;
+            }
+        }
+    }
+    if (inspect_text && !inspect_path) { fputs("--inspect-text requires --inspect-file.\n", stderr); return 2; }
+    config = ec_host_config_dir(args && args[0] ? args[0] : NULL);
+    ec_app_init(&a, config);
+    free(config);
+    if (inspect_path && !ec_inspect_start(&a.inspect, inspect_path, inspect_text)) {
+        fputs("Cannot create inspection snapshot. Choose a new file in an existing directory.\n", stderr);
+        ec_app_free(&a);
+        return 2;
+    }
     {                                           /* the syntax files: the user's, then the ones that come with the program */
         char *exe = ec_host_exe_dir();
         ec_file_types_init(a.config_dir, exe);
@@ -57,14 +81,11 @@ int main(int argc, char **argv) {
     a.quit = quit;
 
     /* the documents of the last session, then the files asked for */
+    ec_session_load(&a);
     if (args) {
-        for (int i = 1; args[i]; i++) if (args[i][0] && args[i][0] != '-') files++;
+        for (int i = first_file; args[i]; i++) if (args[i][0]) ec_app_open(&a, args[i]);
     }
-    if (!ec_session_load(&a) && files == 0) ec_app_new(&a);   /* nothing to show: an empty document */
-    if (args) {
-        for (int i = 1; args[i]; i++) if (args[i][0] && args[i][0] != '-') ec_app_open(&a, args[i]);
-    }
-    if (a.count == 0) ec_app_new(&a);
+    if (a.count == 0 && a.prefs.create_document) ec_app_new(&a);
 
     placement = a.placement.width > 0 && a.placement.height > 0 ? &a.placement : NULL;   /* where the window was */
     app = cui_app_create(&(cui_app_desc){
@@ -77,7 +98,11 @@ int main(int argc, char **argv) {
     }
     ec_host_font(cui_app_ui(app));               /* a font for the scripts the built-in ones lack */
 
-    while (cui_app_frame(app)) ec_app_frame(cui_app_ui(app), &a);
+    while (cui_app_frame(app)) {
+        /* CUI presents the previous frame before returning. */
+        if (a.inspect.pending) ec_inspect_flush(&a);
+        ec_app_frame(cui_app_ui(app), &a);
+    }
 
     cui_app_placement(app, &a.placement);        /* for the next start */
     ec_session_save(&a);

@@ -6,6 +6,7 @@
 #include <cui/cui.h>
 
 #include <stdbool.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,6 +31,18 @@ char *ec_host_exe_dir(void);
  * system in wide form and what comes back is a new array; elsewhere the
  * program's argv is UTF-8 already and is handed back as it is. */
 char **ec_host_args(int argc, char **argv);
+
+/* Native UTF-8 paths. Directory callbacks see regular files and directories,
+ * without following links. Names are valid only during the callback. False
+ * from the callback stops the enumeration successfully. */
+typedef bool (*ec_host_entry_fn)(const char *name, bool directory, void *user);
+bool ec_host_list(const char *folder, ec_host_entry_fn entry, void *user);
+char *ec_host_full_path(const char *path);       /* malloc'd, NULL on failure */
+
+/* Local snapshot I/O: publish via an exclusive sibling temporary file.
+ * The first publication fails rather than replacing an existing destination. */
+bool ec_host_publish(const char *path, const char *temp, const char *data, size_t len, bool replace);
+FILE *ec_host_open_read(const char *path);
 
 /* A font for the scripts the built-in fonts do not cover, when the system has
  * one: the editor needs one to show Chinese, Japanese and Korean. */

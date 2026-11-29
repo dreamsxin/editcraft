@@ -336,6 +336,33 @@ static bool utf8_to_latin1(const char *src, size_t len, char **out, size_t *out_
     return true;
 }
 
+static int mapped_reads, mapped_writes;
+
+static FILE *mapped_open(const char *path, const char *mode) {
+    if (strcmp(path, "virtual/文档.txt") != 0) return NULL;
+    if (strcmp(mode, "rb") == 0) mapped_reads++;
+    if (strcmp(mode, "wb") == 0) mapped_writes++;
+    return fopen(g_path, mode);
+}
+
+static void test_file_opener(void) {
+    const char *path = "virtual/文档.txt";
+    const char *dir = getenv("TEMP");
+    ec_doc d;
+    char err[128];
+    snprintf(g_path, sizeof g_path, "%s/ec_test_doc_opener.tmp", dir ? dir : ".");
+    ec_doc_init(&d);
+    ec_io_set_file_opener(mapped_open);
+    CHECK(ec_doc_set_text(&d, "content", strlen("content")));
+    CHECK(ec_doc_save(&d, path, err, sizeof err));
+    CHECK(ec_doc_load(&d, path, err, sizeof err));
+    CHECK(mapped_reads == 1 && mapped_writes == 1);
+    CHECK(d.path && strcmp(d.path, path) == 0 && same_as(&d, "content", strlen("content")));
+    ec_io_set_file_opener(NULL);
+    ec_doc_free(&d);
+    remove(g_path);
+}
+
 static void test_files(void) {
     ec_doc d;
     char err[256];
@@ -512,6 +539,7 @@ int main(void) {
     test_attributes();
     test_markers();
     test_files();
+    test_file_opener();
     test_random();
     return TEST_RESULT("ec_doc");
 }

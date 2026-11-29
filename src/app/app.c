@@ -179,9 +179,8 @@ int ec_app_new(ec_app *a) {
         d->file_type = -1;                        /* no name yet: no type chosen for it */
         a->count++;
     }
-#ifndef _WIN32
-    d->doc.eol = EC_EOL_LF;
-#endif
+    d->doc.eol = (ec_eol)a->prefs.eol;
+    d->doc.enc = (ec_enc)a->prefs.encoding;
     if (!d->doc.name) {
         char title[48];
         snprintf(title, sizeof title, "Untitled %d", ++a->untitled_no);
@@ -443,8 +442,24 @@ bool ec_app_run(ec_app *a, int cmd) {
     bool done = true;
     if (cmd <= EC_CMD_NONE || cmd >= EC_CMD_COUNT) return false;
     if (!info->ready) { ec_app_statusf(a, "%s is not in this build yet", info->label ? info->label : "That"); return false; }
+    if (cmd == EC_SEARCH_FIND || cmd == EC_SEARCH_REPLACE) a->find_files.show = false;
     if (ec_find_command(a, cmd)) return true;       /* Find, Replace and the Find Next family are the panel's own */
     switch (cmd) {
+    case EC_TOOLS_PREFERENCES: ec_preferences_open(a); break;
+    case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
+        ec_side_command(a, cmd); break;
+    case EC_SEARCH_FIND_IN_FILES: ec_find_files_open(a, NULL); break;
+    case EC_VIEW_OUTPUT_WINDOW:
+        a->output.show = !a->output.show;
+        if (!a->output.show) { a->output.list.owner = 0; a->editor_focus_request = true; }
+        break;
+    case EC_VIEW_GO_OUTPUT_WINDOW:
+        a->output.show = true;
+        if (a->output.count) {
+            if (a->output.list.selected < 0) a->output.list.selected = 0;
+            a->output.list.focus = a->output.list.scroll = true;
+        }
+        break;
     /* ---- File ---- */
     case EC_FILE_NEW_TEXT: ec_app_new(a); break;
     case EC_FILE_NEW_HTML:
@@ -690,7 +705,7 @@ bool ec_app_run(ec_app *a, int cmd) {
 
 /* --------------------------------------------------------- input queue ---- */
 /* What the input hook took since the last frame, in order. */
-enum { EV_COMMAND, EV_KEY, EV_TEXT };
+enum { EV_COMMAND, EV_KEY, EV_TEXT, EV_OUTPUT_KEY, EV_SIDE_KEY };
 #define EC_QUEUE_MAX 1024
 typedef struct { uint8_t kind, key; int16_t mods; int16_t cmd; char *text; } ec_event;
 static ec_event ec_queue[EC_QUEUE_MAX];
@@ -711,6 +726,8 @@ static bool ec_queue_add(uint8_t kind, uint8_t key, int mods, int cmd, const cha
     return true;
 }
 
+void ec_app_post_command(int cmd) { ec_queue_add(EV_COMMAND, 0, 0, cmd, NULL); }
+
 /* The input hook: it decides who gets each key and queues what it takes. It
  * builds nothing and runs nothing.
  *
@@ -726,23 +743,27 @@ static bool ec_editor_takes_keys(const ec_app *a) {
 static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
     ec_app *a = (ec_app *)user;
     int key = ev->key, mods, cmd;
-    (void)ui;
+    bool side_input = a->side.show && !a->side.cliptext && ec_row_list_has_input(ui, &a->side.list);
+    bool output_input = a->output.show && ec_row_list_has_input(ui, &a->output.list);
     if (ev->kind == CUI_INPUT_TEXT) {
         ec_document *d = ec_current(a);
-        if (!d || d->doc.read_only || !ec_editor_takes_keys(a)) return false;   /* a menu, a dialog or a text field has the keyboard */
+        if (!d || d->doc.read_only || side_input || output_input || !ec_editor_takes_keys(a)) return false;   /* a menu, a dialog or a text field has the keyboard */
         return ec_queue_add(EV_TEXT, 0, 0, 0, ev->text);
     }
     if (ev->kind != CUI_INPUT_KEY || key <= 0 || key >= CUI_KEY_COUNT) return false;
     if (!ev->down) { if (ec_consumed[key]) { ec_consumed[key] = false; return true; } return false; }
     mods = ev->mods & (CUI_MOD_CTRL | CUI_MOD_SHIFT | CUI_MOD_ALT | CUI_MOD_SUPER);
-    cmd = ec_command_lookup(mods, key);
+    cmd = ec_shortcut_lookup(&a->prefs, mods, key);
     /* while the Find panel is up, F3 and its friends answer even when one of
      * its fields has the keyboard; the menu and the dialogs keep their keys */
     {
         bool find_cmd = a->find.open && !a->menu_open && !a->dialog_open &&
                         (cmd == EC_SEARCH_FIND || cmd == EC_SEARCH_REPLACE ||
                          cmd == EC_SEARCH_FIND_NEXT || cmd == EC_SEARCH_FIND_PREVIOUS);
-        if (!ec_editor_takes_keys(a) && !find_cmd) return false;
+        bool show_command = !a->menu_open && !a->dialog_open &&
+            (cmd == EC_SEARCH_FIND_IN_FILES || cmd == EC_VIEW_GO_OUTPUT_WINDOW || cmd == EC_VIEW_OUTPUT_WINDOW ||
+             cmd == EC_VIEW_DIRECTORY_WINDOW || cmd == EC_VIEW_CLIPTEXT_WINDOW || cmd == EC_VIEW_GO_SIDE_PANEL);
+        if (!ec_editor_takes_keys(a) && !find_cmd && !show_command) return false;
     }
     if (cmd != EC_CMD_NONE) {
         if (ec_queue_add(EV_COMMAND, (uint8_t)key, mods, cmd, NULL)) { ec_consumed[key] = true; return true; }
@@ -750,7 +771,19 @@ static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
     }
     /* Escape shuts the Find panel, when nothing else has the keyboard (with
      * a field focused, the first Escape only leaves the field) */
-    if (key == CUI_KEY_ESCAPE && a->find.open && ec_queue_add(EV_KEY, (uint8_t)key, mods, 0, NULL)) {
+    if (output_input && (key == CUI_KEY_ESCAPE || key == CUI_KEY_UP || key == CUI_KEY_DOWN || key == CUI_KEY_ENTER)) {
+        if (!ec_queue_add(EV_OUTPUT_KEY, (uint8_t)key, mods, 0, NULL)) return false;
+        ec_consumed[key] = true;
+        return true;
+    }
+    if (side_input && (key == CUI_KEY_ESCAPE || key == CUI_KEY_UP || key == CUI_KEY_DOWN ||
+                       key == CUI_KEY_ENTER || key == CUI_KEY_BACKSPACE)) {
+        if (!ec_queue_add(EV_SIDE_KEY, (uint8_t)key, mods, 0, NULL)) return false;
+        ec_consumed[key] = true;
+        return true;
+    }
+    if (output_input || side_input) return false;
+    if (key == CUI_KEY_ESCAPE && (a->find.open || a->find_files.show) && ec_queue_add(EV_KEY, (uint8_t)key, mods, 0, NULL)) {
         ec_consumed[key] = true;
         return true;
     }
@@ -768,9 +801,23 @@ static void ec_run_queue(ec_app *a) {
         ec_event *e = &ec_queue[i];
         ec_document *d = ec_current(a);
         if (e->kind == EV_COMMAND) ec_app_run(a, e->cmd);
-        else if (d && e->kind == EV_KEY) {
-            if (e->key == CUI_KEY_ESCAPE && a->find.open) a->find.open = false;   /* the Find panel's own Escape */
-            else ec_editor_key(&d->view, e->mods, e->key);
+        else if (e->kind == EV_SIDE_KEY) ec_side_key(a, e->key);
+        else if (e->kind == EV_OUTPUT_KEY) {
+            ec_row_list *list = &a->output.list;
+            if (e->key == CUI_KEY_ESCAPE) { list->owner = 0; a->editor_focus_request = true; }
+            else if (e->key == CUI_KEY_ENTER) a->output_jump = list->selected;
+            else {
+                int next = list->selected + (e->key == CUI_KEY_UP ? -1 : 1);
+                if (next >= 0 && next < a->output.count) {
+                    list->selected = next;
+                    list->focus = list->scroll = true;
+                }
+            }
+        }
+        else if (e->kind == EV_KEY) {
+            if (e->key == CUI_KEY_ESCAPE && a->find_files.show) a->find_files.show = false;
+            else if (e->key == CUI_KEY_ESCAPE && a->find.open) a->find.open = false;   /* the Find panel's own Escape */
+            else if (d) ec_editor_key(&d->view, e->mods, e->key);
         }
         else if (d && e->kind == EV_TEXT && e->text) ec_view_type(&d->view, e->text, strlen(e->text));
         free(e->text);
@@ -834,33 +881,49 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     /* 1. what the input hook queued */
     ec_relink(a);
     ec_run_queue(a);
+    ec_workspace_pending(a);
+    ec_side_pending(a);
+    ec_preferences_pending(a);
 
     /* 2. the editor keeps the keyboard unless a menu, a dialog or a field has it */
     d = ec_current(a);
-    if (d && a->editor_id && !a->dialog_open && !a->menu_open && !a->editor_focused && !a->field_focused)
+    if (d && a->editor_id && !a->dialog_open && !a->menu_open &&
+        (a->editor_focus_request || (!a->editor_focused && !a->field_focused &&
+         !(a->output.show && ec_row_list_has_input(ui, &a->output.list)) &&
+         !(a->side.show && !a->side.cliptext && ec_row_list_has_input(ui, &a->side.list)))))
         cui_request_component_focus(ui, a->editor_id);
+    a->editor_focus_request = false;
 
     /* 3. the interface. The frame is one stack: the ordinary column, and the
      * Find panel lying over its top right corner when it is open. */
     a->menu_open = false;
     a->dialog_open = false;
+    a->inspect.has_ime_anchor = false;
     cui_box(ui, .dir = CUI_STACK, .align = CUI_ALIGN_END, .justify = CUI_JUSTIFY_START, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
         cui_box(ui, .width = CUI_FILL, .height = CUI_FILL) {
             ec_menu_bar(ui, a);
             if (a->show_toolbar) ec_toolbar(ui, a);
-            if (d) ec_editor(ui, a); else ec_no_document(ui, a);
+            cui_row(ui, .width = CUI_FILL, .height = CUI_FILL) {
+                ec_side_panel(ui, a);
+                if (d) ec_editor(ui, a); else ec_no_document(ui, a);
+            }
             if (a->show_tabs) ec_doc_tabs(ui, a);
+            ec_output_panel(ui, a);
             if (a->show_status_bar) ec_status_bar(ui, a);
         }
         ec_find_panel(ui, a);
+        ec_find_files_panel(ui, a);
     }
     ec_ask_dialog(ui, a);
     if (a->about_open) ec_about_dialog(ui, a);
     ec_find_marker_list(ui, a);
+    ec_preferences_panel(ui, a);
 
     d = ec_current(a);
     a->editor_focused = d && a->editor_id && cui_component_has_input(ui, a->editor_id);
     a->field_focused = cui_wants_keyboard(ui) && !a->editor_focused;
+
+    if (a->inspect.path) ec_inspect_stage(ui, a);
 
     if (a->set_title) {
         if (d) snprintf(wanted, sizeof wanted, "%s%s - EditCraft", d->doc.name ? d->doc.name : "Untitled", d->doc.modified ? " *" : "");
@@ -876,11 +939,21 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     a->show_toolbar = a->show_status_bar = a->show_tabs = a->show_line_numbers = a->zoom_ctrl_wheel = true;
     a->show_syntax = a->show_brace = true;
     a->font_size = 13;
+    a->prefs.reload_files = a->prefs.reload_buffers = a->prefs.create_document = true;
+    a->prefs.line_spacing = 100;
+#ifdef _WIN32
+    a->prefs.eol = EC_EOL_CRLF;
+#else
+    a->prefs.eol = EC_EOL_LF;
+#endif
+    a->prefs.encoding = EC_ENC_UTF8;
     a->format_col = 80;
     a->find.wrap = true;                            /* EditPlus asks; going round the document is the friendlier default */
     if (config_dir) a->config_dir = ec_strdup(config_dir);
     ec_find_init();                                 /* the regular expression engine of the interface library */
     ec_commands_init();
+    ec_workspace_init(a);
+    ec_side_init(&a->side);
 }
 
 void ec_app_free(ec_app *a) {
@@ -891,5 +964,8 @@ void ec_app_free(ec_app *a) {
     free(a->docs);
     for (int i = 0; i < a->recent_count; i++) free(a->recent[i]);
     free(a->config_dir);
+    ec_output_clear(&a->output);
+    ec_side_free(&a->side);
+    ec_inspect_free(&a->inspect);
     memset(a, 0, sizeof *a);
 }

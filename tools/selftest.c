@@ -67,6 +67,7 @@ static void run(int frames) {
         cui_begin_frame(ui, 1.0f / 60.0f);
         ec_app_frame(ui, &app);
         cui_end_frame(ui);
+        if (app.inspect.pending) ec_inspect_flush(&app);
     }
 }
 
@@ -761,6 +762,200 @@ static void test_find(void) {
     CHECK(!app.find.open);
 }
 
+static void test_fixture(const char *path, const char *contents) {
+    ec_doc d;
+    ec_doc_init(&d);
+    CHECK(ec_doc_set_text(&d, contents, strlen(contents)));
+    CHECK(ec_doc_save(&d, path, NULL, 0));
+    ec_doc_free(&d);
+}
+
+static void test_field(float x, float y, const char *value) {
+    click(x, y);
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    key(CUI_KEY_BACKSPACE, 0);
+    type(value);
+}
+
+static void test_find_files(void) {
+    static const char search_sample[] = "other\r\n\t中文 hit42 hit43\r\nHIT99\r\n";
+    char root[1200], sub[1250], match[1300], excluded[1300], wrong_type[1300], child[1300];
+    ec_location loc;
+    snprintf(root, sizeof root, "%s%cfind-files", config, EC_SEP);
+    snprintf(sub, sizeof sub, "%s%csub", root, EC_SEP);
+    EC_MKDIR(root);
+    EC_MKDIR(sub);
+    snprintf(match, sizeof match, "%s%c命中.txt", root, EC_SEP);
+    snprintf(excluded, sizeof excluded, "%s%cskip_me.txt", root, EC_SEP);
+    snprintf(wrong_type, sizeof wrong_type, "%s%cwrong.c", root, EC_SEP);
+    snprintf(child, sizeof child, "%s%cchild.txt", sub, EC_SEP);
+    test_fixture(match, search_sample);
+    test_fixture(excluded, "hit54\n");
+    test_fixture(wrong_type, "hit56\n");
+    test_fixture(child, "hit58\n");
+    CHECK(ec_output_parse("C:\\Dev Files\\main.c(12, 3): error C1000", &loc));
+    CHECK(strcmp(loc.path, "C:\\Dev Files\\main.c") == 0 && loc.line == 12 && loc.column == 3);
+    CHECK(ec_output_parse("C:\\Dev Files\\main.c:12:3: error", &loc));
+    CHECK(strcmp(loc.path, "C:\\Dev Files\\main.c") == 0 && loc.line == 12 && loc.column == 3);
+    CHECK(ec_output_parse("./file.c:7: warning", &loc) && loc.line == 7 && loc.column == 1);
+    CHECK(ec_output_parse("\"folder/file with spaces.c\"(19)", &loc));
+    CHECK(strcmp(loc.path, "folder/file with spaces.c") == 0 && loc.line == 19 && loc.column == 1);
+    CHECK(!ec_output_parse("ordinary tool output", &loc));
+    CHECK(ec_name_matches("中.C", " ?.c ; *.h ") && !ec_name_matches("note.txt", "*.c;*.h"));
+
+    key(CUI_KEY_F, CUI_MOD_CTRL | CUI_MOD_SHIFT); run(2);
+    CHECK(app.find_files.show);
+    test_field(710, 98, "hit[0-9]+");
+    test_field(710, 164, root);
+    test_field(700, 231, "*.txt");
+    test_field(965, 231, "skip_");
+    click(952, 267);           /* Regular expression */
+    click(685, 267);           /* Case sensitive */
+    CHECK(strcmp(app.find_files.what, "hit[0-9]+") == 0);
+    CHECK(strcmp(app.find_files.folders, root) == 0);
+    CHECK(strcmp(app.find_files.masks, "*.txt") == 0 && strcmp(app.find_files.exclude, "skip_") == 0);
+    CHECK(app.find_files.regex && app.find_files.case_sensitive);
+    shot("18-find-in-files");
+    click(1051, 302); run(2);
+    CHECK(!app.find_files.show && app.output.show && app.output.count == 2);
+    if (app.output.count == 2) {
+        int target = strcmp(app.output.rows[0].path, match) == 0 ? 0 : 1;
+        CHECK(strcmp(app.output.rows[target].path, match) == 0);
+        CHECK(app.output.rows[target].line == 2 && app.output.rows[target].byte_column ==
+            (size_t)(strstr(search_sample, "hit42") - strstr(search_sample, "\t中文")));
+        shot("19-output-window");
+        key(CUI_KEY_F5, CUI_MOD_SHIFT); run(2);
+        key(CUI_KEY_DOWN, 0); run(2);
+        CHECK(app.output.list.selected == 1);
+        key(CUI_KEY_UP, 0); run(2);
+        CHECK(app.output.list.selected == 0);
+        if (target > 0) { key(CUI_KEY_DOWN, 0); run(2); }
+        key(CUI_KEY_ENTER, 0); run(2);
+        CHECK(shown() && shown()->doc.path && strcmp(shown()->doc.path, match) == 0);
+        CHECK(shown() && shown()->view.caret == (size_t)(strstr(search_sample, "hit42") - search_sample));
+        click(200, 554 + (1-target)*EC_LIST_ROW);
+        click(200, 554 + (1-target)*EC_LIST_ROW);
+        run(2);
+        CHECK(shown() && shown()->doc.path && strcmp(shown()->doc.path, child) == 0);
+    }
+    key(CUI_KEY_F, CUI_MOD_CTRL | CUI_MOD_SHIFT); run(2);
+    click(685, 301);        /* Include sub-folders off */
+    click(856, 301);        /* Show duplicated lines on */
+    click(1051, 302); run(2);
+    CHECK(app.output.count == 2 && app.output.rows[0].line == app.output.rows[1].line &&
+          app.output.rows[0].column < app.output.rows[1].column);
+    key(CUI_KEY_F, CUI_MOD_CTRL | CUI_MOD_SHIFT); run(2);
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    key(CUI_KEY_BACKSPACE, 0);
+    type("missing[0-9]+");
+    CHECK(strcmp(app.find_files.what, "missing[0-9]+") == 0);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(!app.find_files.show && app.output.count == 0 && strstr(app.output.summary, "0 results"));
+    if (app.output.show) key(CUI_KEY_2, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    CHECK(!app.output.show);
+}
+
+static void test_directory(void) {
+    char root[1200], child[1300];
+    snprintf(root, sizeof root, "%s%cfind-files", config, EC_SEP);
+    snprintf(child, sizeof child, "%s%csub%cchild.txt", root, EC_SEP, EC_SEP);
+    key(CUI_KEY_3, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
+    CHECK(app.side.show && !app.side.cliptext);
+    test_field(102, 184, root);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(strcmp(app.side.folder, root) == 0 && app.side.count == 4);
+    test_field(104, 254, "*.txt");
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(app.side.count == 3 && app.side.entries[0].directory);
+    shot("20-directory-window");
+    key(CUI_KEY_F5, CUI_MOD_ALT); run(2);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(app.side.count == 1 && strstr(app.side.folder, "sub"));
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(shown() && shown()->doc.path && strcmp(shown()->doc.path, child) == 0);
+    click(232, 128); run(2);
+    CHECK(app.find_files.show && strcmp(app.find_files.folders, app.side.folder) == 0);
+    key(CUI_KEY_ESCAPE, 0); run(2);
+    key(CUI_KEY_ESCAPE, 0); run(2);
+    key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
+    CHECK(app.side.show && app.side.cliptext);
+    shot("21-cliptext-placeholder");
+    key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
+    CHECK(!app.side.show);
+}
+
+static void open_preferences(void) {
+    click(388, 18);
+    click(419, 61);
+    run(2);
+    CHECK(app.preferences.open);
+}
+
+static void test_preferences(void) {
+    ec_app restored;
+    float original_size = app.font_size;
+    int original_line_height = shown()->view.m.line_h;
+    int original_eol = app.prefs.eol;
+    open_preferences();
+    shot("22-preferences-general");
+    click(399, 228);           /* Reload working files on startup */
+    click(399, 253);           /* Reload unsaved buffers */
+    CHECK(!app.preferences.draft.reload_files && !app.preferences.draft.reload_buffers);
+    click(300, 270); run(2);
+    CHECK(app.preferences.page == 1);
+    click(808, 288);
+    click(808, 355);
+    CHECK(app.preferences.font_size == original_size + 1 && app.preferences.draft.line_spacing == 105);
+    shot("23-preferences-fonts");
+    click(300, 307); run(2);
+    CHECK(app.preferences.page == 2);
+    click(805, 259); run(2);
+    key(original_eol == EC_EOL_LF ? CUI_KEY_UP : CUI_KEY_DOWN, 0);
+    key(CUI_KEY_ENTER, 0); run(2);
+    click(805, 327); run(2);
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(app.preferences.draft.eol != original_eol && app.preferences.draft.encoding == EC_ENC_UTF8_BOM);
+    shot("24-preferences-file");
+    click(307, 343); run(2);
+    CHECK(app.preferences.page == 3);
+    test_field(482, 235, "Output Window");
+    click(480, 281); run(2);
+    CHECK(app.preferences.command == EC_VIEW_OUTPUT_WINDOW);
+    test_field(490, 444, "Ctrl+N");
+    click(734, 444); run(2);
+    CHECK(strstr(app.preferences.error, "assigned") && !app.preferences.draft.shortcuts[EC_VIEW_OUTPUT_WINDOW][0]);
+    test_field(490, 444, "Ctrl+Shift+F10");
+    click(734, 444); run(2);
+    CHECK(!app.preferences.error[0] && strcmp(app.preferences.draft.shortcuts[EC_VIEW_OUTPUT_WINDOW], "Ctrl+Shift+F10") == 0);
+    shot("25-preferences-keyboard");
+    click(802, 530); run(2);
+    CHECK(!app.preferences.open && app.font_size == original_size + 1 && shown()->view.m.line_h > original_line_height);
+    CHECK(!app.prefs.reload_files && !app.prefs.reload_buffers);
+    CHECK(app.prefs.eol != original_eol && app.prefs.encoding == EC_ENC_UTF8_BOM);
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_SHIFT); run(2);
+    CHECK(app.output.show);
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_SHIFT); run(2);
+    CHECK(!app.output.show);
+    key(CUI_KEY_N, CUI_MOD_CTRL); run(2);
+    CHECK(shown()->doc.eol == (ec_eol)app.prefs.eol && shown()->doc.enc == EC_ENC_UTF8_BOM);
+    CHECK(ec_session_save(&app));
+    ec_app_init(&restored, config);
+    ec_session_load(&restored);
+    CHECK(restored.count == 0 && !restored.prefs.reload_files && !restored.prefs.reload_buffers);
+    CHECK(restored.font_size == app.font_size && restored.prefs.line_spacing == 105 && restored.prefs.encoding == EC_ENC_UTF8_BOM);
+    CHECK(ec_shortcut_lookup(&restored.prefs, CUI_MOD_CTRL | CUI_MOD_SHIFT, CUI_KEY_F10) == EC_VIEW_OUTPUT_WINDOW);
+    ec_app_free(&restored);
+    open_preferences();
+    click(301, 233);
+    click(399, 228);         /* Change the draft back */
+    CHECK(app.preferences.draft.reload_files);
+    click(734, 530);         /* Cancel */
+    run(2);
+    CHECK(!app.preferences.open && !app.prefs.reload_files && strcmp(ec_shortcut_display(&app, EC_VIEW_OUTPUT_WINDOW), "Ctrl+Shift+F10") == 0);
+    type("usable new file");  /* the next File > New test must make a new tab */
+}
+
 static void test_menus(void) {
     CHECK(app.active >= 0);
     /* the File menu opens from its title */
@@ -806,6 +1001,60 @@ static void test_context_menu(void) {
     CHECK(!app.menu_open);
 }
 
+static size_t read_probe(const char *path, char *text, size_t cap) {
+    FILE *f = ec_host_open_read(path);
+    size_t n = f ? fread(text, 1, cap - 1, f) : 0;
+    if (f) fclose(f);
+    text[n] = 0;
+    return n;
+}
+
+static void test_wheel(void) {
+    static const char lines[] = "first\nsecond\nthird\nfourth\nfifth\n";
+    CHECK(ec_app_open_text(&app, "wheel.txt", lines, sizeof lines - 1));
+    mouse(420, 200, 2);
+    cui_input_scroll(ui, 0, -0.5f);
+    run(1);
+    CHECK(shown()->view.top_line == 0);
+    cui_input_scroll(ui, 0, -0.5f);
+    run(1);
+    CHECK(shown()->view.top_line == 1);
+    CHECK(shown()->view.caret == 0);
+    cui_input_scroll(ui, 0, 1);
+    run(1);
+    CHECK(shown()->view.top_line == 0);
+}
+
+static void test_inspect(void) {
+    char path[1200], text[2048];
+    ec_inspector second = { 0 };
+    const char *clean = "{\"version\":1,\"status\":\"closed\"}\n";
+    const char *sample_line = "\"中文\\\t";
+    char selection[128];
+    snprintf(path, sizeof path, "%s%cinspect-fixture.json", config, EC_SEP);
+    remove(path);
+    CHECK(ec_inspect_start(&app.inspect, path, false));
+    CHECK(!ec_inspect_start(&second, path, true));
+    CHECK(read_probe(path, text, sizeof text) && strstr(text, "\"status\":\"starting\""));
+    run(2);
+    CHECK(read_probe(path, text, sizeof text) && strstr(text, "\"caret\"") && strstr(text, "\"ime_anchor\":{") && !strstr(text, "line_text"));
+    ec_inspect_free(&app.inspect);
+    CHECK(read_probe(path, text, sizeof text) && strcmp(text, clean) == 0);
+    remove(path);
+    CHECK(ec_inspect_start(&app.inspect, path, true));
+    key(CUI_KEY_N, CUI_MOD_CTRL);
+    type(sample_line);
+    key(CUI_KEY_LEFT, CUI_MOD_SHIFT);
+    run(2);
+    CHECK(read_probe(path, text, sizeof text) && strstr(text, "\"line_text\":\"\\\"中文\\\\\\u0009\""));
+    snprintf(selection, sizeof selection, "\"selection\":{\"start_byte\":%zu,\"end_byte\":%zu}",
+             (size_t)(strchr(sample_line, '\t') - sample_line), strlen(sample_line));
+    CHECK(strstr(text, selection));
+    ec_inspect_free(&app.inspect);
+    CHECK(read_probe(path, text, sizeof text) && strcmp(text, clean) == 0);
+    remove(path);
+}
+
 static void test_exit(void) {
     /* File > Exit with documents that have changes: the question comes first,
      * once for each of them, and only then does the window close */
@@ -836,6 +1085,7 @@ int main(int argc, char **argv) {
     EC_MKDIR(config);
     cui_set_viewport(ui, EC_WIDTH, EC_HEIGHT, 1);
     cui_set_reduced_motion(ui, true);                 /* dialogs and menus are fully there at once: the pictures are stable */
+    ec_host_init();
     ec_host_font(ui);                                 /* as the program does: a font for the scripts the built-in ones lack */
     cui_set_platform(ui, &(cui_platform_iface){ .set_clipboard = clip_set, .get_clipboard = clip_get });
     cui_input_focus(ui, true);
@@ -853,8 +1103,13 @@ int main(int argc, char **argv) {
     test_new_commands();
     test_syntax();
     test_find();
+    test_find_files();
+    test_directory();
+    test_preferences();
     test_menus();
     test_context_menu();
+    test_wheel();
+    test_inspect();
     test_exit();
     ec_app_free(&app);
 

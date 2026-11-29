@@ -14,6 +14,10 @@
 
 #include "app/commands.h"
 #include "app/filetype.h"
+#include "app/workspace.h"
+#include "app/side.h"
+#include "app/preferences.h"
+#include "app/inspect.h"
 #include "core/ec_doc.h"
 #include "core/ec_view.h"
 #include "core/ec_search.h"
@@ -30,7 +34,6 @@ extern "C" {
 #endif
 
 #define EC_RECENT_MAX 32
-#define EC_PATH_MAX 1024
 
 typedef struct ec_document {
     ec_doc doc;
@@ -80,6 +83,14 @@ typedef struct ec_app {
     bool about_open;
     bool marker_list_open;      /* the Marker List dialog */
     ec_find find;
+    ec_find_files find_files;
+    ec_output output;
+    ec_side side;
+    ec_preferences prefs;
+    ec_preferences_dialog preferences;
+    ec_inspector inspect;
+    int output_jump;
+    bool editor_focus_request;
     cui_id editor_id;
     char status[200];          /* the message at the left of the status bar */
     bool status_sticky;        /* a message stays until the next one */
@@ -122,6 +133,7 @@ void ec_app_set_recent(ec_app *a, const char *path);
 
 /* Runs a command on the active document. false when it cannot (yet) run. */
 bool ec_app_run(ec_app *a, int cmd);
+void ec_app_post_command(int cmd);
 /* Gives a document its file type: the one its name calls for when `type` is
  * below 0. What it remembered of its lines is dropped: they are coloured
  * again from the new syntax. */

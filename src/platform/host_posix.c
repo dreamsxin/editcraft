@@ -5,11 +5,53 @@
 #include "app/host.h"
 #include "core/ec_doc.h"
 
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+bool ec_host_publish(const char *path, const char *temp, const char *data, size_t len, bool replace) {
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    FILE *out;
+    bool ok;
+    if (fd < 0) return false;
+    out = fdopen(fd, "wb");
+    if (!out) { close(fd); unlink(temp); return false; }
+    ok = fwrite(data, 1, len, out) == len;
+    if (fclose(out) != 0) ok = false;
+    if (ok) ok = (replace ? rename(temp, path) : link(temp, path)) == 0;
+    if (!ok || !replace) unlink(temp);
+    return ok;
+}
+
+FILE *ec_host_open_read(const char *path) { return fopen(path, "rb"); }
+
+char *ec_host_full_path(const char *path) {
+    return realpath(path, NULL);
+}
+
+bool ec_host_list(const char *folder, ec_host_entry_fn entry, void *user) {
+    DIR *dir = opendir(folder);
+    bool ok = true;
+    if (!dir) return false;
+    for (;;) {
+        struct dirent *item;
+        struct stat st;
+        errno = 0;
+        item = readdir(dir);
+        if (!item) { ok = errno == 0; break; }
+        if (strcmp(item->d_name, ".") == 0 || strcmp(item->d_name, "..") == 0 ||
+            fstatat(dirfd(dir), item->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if ((S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)) &&
+            !entry(item->d_name, S_ISDIR(st.st_mode), user)) break;
+    }
+    closedir(dir);
+    return ok;
+}
 
 void ec_host_init(void) {
     ec_io_set_system_codec(NULL, NULL);

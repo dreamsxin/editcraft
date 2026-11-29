@@ -216,6 +216,27 @@ bool ec_session_load(ec_app *a) {
                 size = ec_long(ini.value, 13);
                 if (size >= 6 && size <= 72) a->font_size = (float)size;
             }
+        } else if (strcmp(ini.section, "preferences") == 0) {
+            if (strcmp(ini.key, "reload_files") == 0) a->prefs.reload_files = ec_flag(ini.value, true);
+            else if (strcmp(ini.key, "reload_buffers") == 0) a->prefs.reload_buffers = ec_flag(ini.value, true);
+            else if (strcmp(ini.key, "create_document") == 0) a->prefs.create_document = ec_flag(ini.value, true);
+            else if (strcmp(ini.key, "line_spacing") == 0) {
+                size = ec_long(ini.value, 100);
+                if (size >= 100 && size <= 200) a->prefs.line_spacing = (double)size;
+            } else if (strcmp(ini.key, "default_eol") == 0) {
+                size = ec_long(ini.value, -1);
+                if (size >= EC_EOL_CRLF && size <= EC_EOL_CR) a->prefs.eol = (int)size;
+            } else if (strcmp(ini.key, "default_encoding") == 0) {
+                size = ec_long(ini.value, -1);
+                if (size >= EC_ENC_UTF8 && (size <= EC_ENC_UTF16BE || (size == EC_ENC_SYSTEM && ec_io_has_system_codec())))
+                    a->prefs.encoding = (int)size;
+            }
+        } else if (strcmp(ini.section, "keyboard") == 0) {
+            for (int cmd = EC_CMD_NONE + 1; cmd < EC_CMD_COUNT; cmd++) {
+                if (strcmp(ec_command_info(cmd)->id, ini.key) != 0) continue;
+                ec_shortcut_set(&a->prefs, cmd, ini.value, NULL, 0);
+                break;
+            }
         } else if (strcmp(ini.section, "files") == 0 || strcmp(ini.section, "recent") == 0) {
             bool recent = ini.section[0] == 'r';
             index = ec_key_index(ini.key, field);
@@ -240,7 +261,7 @@ bool ec_session_load(ec_app *a) {
         }
     }
     ec_ini_close(&ini);
-    ec_read_recover(a, recover, &recover_count);
+    if (a->prefs.reload_buffers) ec_read_recover(a, recover, &recover_count);
 
     /* the documents that were open, in their order */
     for (int i = 0; i < count; i++) {
@@ -259,7 +280,7 @@ bool ec_session_load(ec_app *a) {
         if (copy) {
             ec_open_copy(a, e, copy, len);
             free(copy);
-        } else if (ec_app_open(a, e->path)) ec_put_place(&a->docs[a->active].view, e->place);
+        } else if (a->prefs.reload_files && ec_app_open(a, e->path)) ec_put_place(&a->docs[a->active].view, e->place);
     }
     for (int k = 0; k < recover_count; k++) {              /* the documents without a name that had changes */
         ec_entry *e = &recover[k];
@@ -313,6 +334,13 @@ bool ec_session_save(ec_app *a) {
     fprintf(f, "toolbar=%d\nstatus_bar=%d\ntabs=%d\nline_numbers=%d\nruler=%d\nzoom_wheel=%d\nfont_size=%d\nactive=%d\n",
             a->show_toolbar ? 1 : 0, a->show_status_bar ? 1 : 0, a->show_tabs ? 1 : 0, a->show_line_numbers ? 1 : 0,
             a->show_ruler ? 1 : 0, a->zoom_ctrl_wheel ? 1 : 0, (int)(a->font_size + 0.5f), a->active);
+    fprintf(f, "\n[preferences]\nreload_files=%d\nreload_buffers=%d\ncreate_document=%d\nline_spacing=%.0f\ndefault_eol=%d\ndefault_encoding=%d\n",
+            a->prefs.reload_files, a->prefs.reload_buffers, a->prefs.create_document,
+            a->prefs.line_spacing, a->prefs.eol, a->prefs.encoding);
+    fprintf(f, "\n[keyboard]\n");
+    for (int cmd = EC_CMD_NONE + 1; cmd < EC_CMD_COUNT; cmd++) {
+        if (a->prefs.shortcuts[cmd][0]) fprintf(f, "%s=%s\n", ec_command_info(cmd)->id, a->prefs.shortcuts[cmd]);
+    }
     fprintf(f, "\n[files]\n");
     for (int i = 0; i < a->count && i < EC_SESSION_FILES; i++) {
         const ec_document *d = &a->docs[i];
