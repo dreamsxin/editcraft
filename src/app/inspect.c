@@ -88,7 +88,7 @@ void ec_inspect_stage(cui_ctx *ui, ec_app *a) {
             "{\"tab\":%d,\"bytes\":%zu,\"modified\":%s,\"caret\":{\"byte\":%zu,\"line\":%zu,\"column\":%d},"
             "\"selection\":{\"start_byte\":%zu,\"end_byte\":%zu},\"top_line\":%zu",
             a->active + 1, d->doc.len, d->doc.modified ? "true" : "false", d->view.caret, line + 1,
-            ec_view_col(&d->view, d->view.caret) + 1, start, end, d->view.top_line + 1);
+            ec_view_caret_col(&d->view) + 1, start, end, d->view.top_line + 1);
         if (s->text) {
             char text[EC_INSPECT_TEXT_MAX + 1];
             size_t from = ec_doc_line_start(&d->doc, line), total = ec_view_line_len(&d->view, line);

@@ -9,6 +9,7 @@
  * the text is. */
 #include "app/app.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,7 @@ typedef struct {
     double click_time;
     int clicks;                 /* 1, 2 (a word) or 3 (a line) */
     size_t seen_caret, seen_anchor;
+    int seen_virtual_cells;
     /* the geometry of the frame being built, in window points */
     int gutter, ruler_h, line_h;
     float char_w, size;
@@ -38,12 +40,17 @@ static int ec_digits(size_t n) {
     return d;
 }
 
-/* the position in the document under a point of the window */
-static size_t ec_hit(const ec_view *v, float x, float y) {
+/* Place the caret on the editor grid, including any virtual space. */
+static void ec_editor_move_at(ec_view *v, float x, float y, bool extend) {
     int row = (int)((y - st.text.y) / (float)st.line_h);
     size_t line = v->top_line + (size_t)(row > 0 ? row : 0);
-    float col = (x - st.text.x + (float)v->scroll_x) / st.char_w;
-    return ec_view_pos_at(v, line, (int)(col > 0 ? col : 0));
+    double col = ((double)x - st.text.x + v->scroll_x) / st.char_w;
+    ec_view_move_to_column(v, line, (int)fmin(fmax(col, 0), INT_MAX - 1), extend);
+}
+
+static int ec_editor_scroll_limit(int column) {
+    double right = ((double)column + 2) * st.char_w - st.text.w;
+    return (int)fmin(fmax(right, 0), INT_MAX);
 }
 
 static float ec_snap(cui_ctx *ui, float x) {       /* on a pixel edge, so text does not shimmer */
@@ -162,8 +169,10 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
         float x0 = st.text.x;
         cui_draw_rect(ui, (cui_rect){ st.text.x, r.y, st.text.w, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_SURFACE_MUTED);
         cui_draw_rect(ui, (cui_rect){ st.text.x, r.y + (float)st.line_h - 1, st.text.w, 1 }, CUI_CORNERS(0), CUI_COLOR_BORDER_SUBTLE);
-        for (int k = 0; ; k++) {
-            float x = ec_snap(ui, x0 + (float)(k * ts) * st.char_w - (float)v->scroll_x);
+        double tab_width = (double)ts * st.char_w;
+        int first_tick = (int)fmin(v->scroll_x / tab_width, INT_MAX - 1);
+        for (int k = first_tick; k < INT_MAX; k++) {
+            float x = ec_snap(ui, x0 + (float)(k * tab_width - v->scroll_x));
             if (x > st.text.x + st.text.w) break;
             if (x >= st.text.x) cui_draw_rect(ui, (cui_rect){ x, r.y + (k % 5 ? 10.0f : 6.0f), 1, (float)st.line_h - (k % 5 ? 10.0f : 6.0f) - 1 }, CUI_CORNERS(0), CUI_COLOR_BORDER_STRONG);
         }
@@ -236,7 +245,7 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
         cui_draw_rect(ui, (cui_rect){ r.x, y, 3, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_ACCENT);
     }
     if (p->focused && cui_caret_visible(ui) && caret_line >= first && caret_line < first + rows) {
-        float x = st.text.x + (float)ec_view_col(v, v->caret) * st.char_w - (float)v->scroll_x;
+        float x = st.text.x + (float)((double)ec_view_caret_col(v) * st.char_w - v->scroll_x);
         float y = st.text.y + (float)(caret_line - first) * (float)st.line_h;
         cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x) - 0.75f, y, 1.5f, (float)st.line_h }, CUI_CORNERS(0.75f), CUI_COLOR_FOREGROUND);
     }
@@ -329,8 +338,11 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
         int widest = 0;
         size_t last = n < v->top_line + 200 ? n : v->top_line + 200;
         for (size_t l = v->top_line; l < last; l++) { int w = ec_view_col(v, ec_doc_line_start(d, l) + ec_view_line_len(v, l)); if (w > widest) widest = w; }
-        st.max_scroll = (int)((float)widest * st.char_w - st.text.w + 2 * st.char_w);
-        if (st.max_scroll < 0) st.max_scroll = 0;
+        st.max_scroll = ec_editor_scroll_limit(widest);
+        if (ec_view_virtual_cells(v)) {
+            int virtual_limit = ec_editor_scroll_limit(ec_view_caret_col(v));
+            if (virtual_limit > st.max_scroll) st.max_scroll = virtual_limit;
+        }
     }
 
     /* the wheel: lines up and down, sideways with Shift or with a trackpad; Ctrl zooms when told to */
@@ -369,7 +381,6 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
 
     /* the pointer: a click places the caret, the second click selects a word, the third a line; dragging selects */
     if (res.pressed) {
-        size_t pos = ec_hit(v, r.x + res.mouse.x, r.y + res.mouse.y);
         double now = cui_time(ui);
         if (now - st.click_time < 0.4 && fabsf(res.mouse.x - st.press_x) < 4 && fabsf(res.mouse.y - st.press_y) < 4) st.clicks++;
         else st.clicks = 1;
@@ -377,7 +388,7 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
         st.press_x = st.last_x = res.mouse.x;
         st.press_y = st.last_y = res.mouse.y;
         st.dragging = true;
-        ec_view_move(v, pos, shift);
+        ec_editor_move_at(v, r.x + res.mouse.x, r.y + res.mouse.y, shift);
         if (st.clicks >= 3) ec_view_select_line(v);
         else if (st.clicks == 2) ec_view_select_word(v);
         if (!focused) cui_request_component_focus(ui, id);
@@ -386,22 +397,36 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
         else if (res.mouse.x != st.last_x || res.mouse.y != st.last_y) {
             st.last_x = res.mouse.x;
             st.last_y = res.mouse.y;
-            ec_view_move(v, ec_hit(v, r.x + res.mouse.x, r.y + res.mouse.y), true);
+            ec_editor_move_at(v, r.x + res.mouse.x, r.y + res.mouse.y, true);
         }
     }
 
     /* the caret moved: keep it in view, and start the blink again */
-    if (v->caret != st.seen_caret || v->anchor != st.seen_anchor) {
-        bool moved = v->caret != st.seen_caret;
+    int virtual_cells = ec_view_virtual_cells(v);
+    if (v->caret != st.seen_caret || v->anchor != st.seen_anchor || virtual_cells != st.seen_virtual_cells) {
+        bool moved = v->caret != st.seen_caret || virtual_cells != st.seen_virtual_cells;
         st.seen_caret = v->caret;
         st.seen_anchor = v->anchor;
+        st.seen_virtual_cells = virtual_cells;
         if (moved) cui_caret_moved(ui);
+        int previous_scroll = v->scroll_x;
         ec_view_ensure_visible(v);
+        if (virtual_cells) {
+            int column = ec_view_caret_col(v);
+            int virtual_limit = ec_editor_scroll_limit(column);
+            if (virtual_limit > st.max_scroll) st.max_scroll = virtual_limit;
+            /* Use the actual grid width for the caret drawn beyond the line. */
+            double x = (double)column * st.char_w;
+            v->scroll_x = previous_scroll;
+            if (x < previous_scroll) v->scroll_x = (int)x;
+            else if (x - previous_scroll > st.text.w - st.char_w)
+                v->scroll_x = (int)fmin(ceil(x - st.text.w + st.char_w), st.max_scroll);
+        }
         if (v->scroll_x > st.max_scroll) v->scroll_x = st.max_scroll;
     }
 
     if (focused) {
-        float x = st.text.x + (float)ec_view_col(v, v->caret) * st.char_w - (float)v->scroll_x;
+        float x = st.text.x + (float)((double)ec_view_caret_col(v) * st.char_w - v->scroll_x);
         float y = st.text.y + ((float)ec_view_caret_line(v) - (float)v->top_line) * (float)st.line_h;
         cui_rect anchor = { x, y, 1, (float)st.line_h };
         /* A scroll can hide the caret. Keep the reported position within the

@@ -76,8 +76,9 @@ static bool ec_room_for(ec_app *a, int count) {
     return true;
 }
 
-static void ec_view_start(ec_view *v, ec_doc *d) {
+static void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
     ec_view_init(v, d);
+    ec_view_set_virtual_space(v, a->allow_virtual_space);
     v->clip.user = NULL;
     v->clip.get = ec_clip_get;
     v->clip.set = ec_clip_set;
@@ -175,7 +176,7 @@ int ec_app_new(ec_app *a) {
     if (index == a->count) {
         memset(d, 0, sizeof *d);
         ec_doc_init(&d->doc);
-        ec_view_start(&d->view, &d->doc);
+        ec_view_start(a, &d->view, &d->doc);
         d->file_type = -1;                        /* no name yet: no type chosen for it */
         a->count++;
     }
@@ -216,7 +217,7 @@ static bool ec_attach(ec_app *a, ec_doc *doc) {
     }
     memset(d, 0, sizeof *d);
     d->doc = *doc;
-    ec_view_start(&d->view, &d->doc);
+    ec_view_start(a, &d->view, &d->doc);
     ec_app_set_file_type(a, d, ec_file_type_of_name(d->doc.name));
     ec_restore_place(a, d);
     a->last_active = a->active;
@@ -564,6 +565,17 @@ bool ec_app_run(ec_app *a, int cmd) {
         else done = v && ec_view_line_uncomment(v, prefix);
         break;
     }
+    case EC_EDIT_ALLOW_VIRTUAL_SPACE:
+        a->allow_virtual_space = !a->allow_virtual_space;
+        for (int i = 0; i < a->count; i++) ec_view_set_virtual_space(&a->docs[i].view, a->allow_virtual_space);
+        break;
+    case EC_EDIT_FILL_SELECTION:
+        if (v && !d->doc.read_only && ec_view_has_sel(v)) {
+            a->fill_text[0] = 0;
+            a->fill_generation++;
+            a->fill_open = true;
+        } else done = false;
+        break;
     case EC_EDIT_ALIGN_LEFT: done = v && ec_view_align(v, EC_ALIGN_LEFT, a->format_col); break;
     case EC_EDIT_ALIGN_CENTER: done = v && ec_view_align(v, EC_ALIGN_CENTER, a->format_col); break;
     case EC_EDIT_ALIGN_RIGHT: done = v && ec_view_align(v, EC_ALIGN_RIGHT, a->format_col); break;
@@ -575,7 +587,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_CHAR_CODE:
         if (d) {
             uint32_t cp = 0;
-            if (d->view.caret < d->doc.len && ec_doc_decode(&d->doc, d->view.caret, &cp) > 0)
+            if (!ec_view_virtual_cells(&d->view) && d->view.caret < d->doc.len && ec_doc_decode(&d->doc, d->view.caret, &cp) > 0)
                 ec_app_statusf(a, "U+%04lX  (dec %lu)", (unsigned long)cp, (unsigned long)cp);
             else ec_status(a, "The caret is at the end of the text.");
         }
@@ -852,6 +864,27 @@ static void ec_ask_dialog(cui_ctx *ui, ec_app *a) {
     ec_app_answer(a, answer);                       /* no answer yet: nothing happens, the question stays */
 }
 
+static void ec_fill_dialog(cui_ctx *ui, ec_app *a) {
+    bool submit = false;
+    if (!a->fill_open) return;
+    a->dialog_open = true;
+    cui_dialog(ui, "Fill Selection", &a->fill_open, .width = 440,
+               .description = "Insert the string at the beginning of each selected line.") {
+        cui_push_id_int(ui, (int)a->fill_generation);
+        submit = (cui_input(ui, "fill selection text", a->fill_text, sizeof a->fill_text,
+                            .label = "Enter character or string", .autofocus = true, .width = CUI_FILL) & CUI_SUBMITTED) != 0;
+        cui_pop_id(ui);
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "Cancel")) a->fill_open = false;
+            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY, .disabled = !a->fill_text[0])) submit = true;
+        }
+    }
+    if (a->fill_open && submit && a->fill_text[0]) {
+        a->fill_open = false;
+        a->fill_pending = true;
+    }
+}
+
 static void ec_about_dialog(cui_ctx *ui, ec_app *a) {
     a->dialog_open = true;
     cui_dialog(ui, "About EditCraft", &a->about_open,
@@ -884,10 +917,16 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_workspace_pending(a);
     ec_side_pending(a);
     ec_preferences_pending(a);
+    if (a->fill_pending) {
+        a->fill_pending = false;
+        d = ec_current(a);
+        if (d && !ec_view_fill_selection(&d->view, a->fill_text))
+            ec_app_statusf(a, "Could not fill the selection.");
+    }
 
     /* 2. the editor keeps the keyboard unless a menu, a dialog or a field has it */
     d = ec_current(a);
-    if (d && a->editor_id && !a->dialog_open && !a->menu_open &&
+    if (d && a->editor_id && !a->fill_open && !a->dialog_open && !a->menu_open &&
         (a->editor_focus_request || (!a->editor_focused && !a->field_focused &&
          !(a->output.show && ec_row_list_has_input(ui, &a->output.list)) &&
          !(a->side.show && !a->side.cliptext && ec_row_list_has_input(ui, &a->side.list)))))
@@ -918,6 +957,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     if (a->about_open) ec_about_dialog(ui, a);
     ec_find_marker_list(ui, a);
     ec_preferences_panel(ui, a);
+    ec_fill_dialog(ui, a);
 
     d = ec_current(a);
     a->editor_focused = d && a->editor_id && cui_component_has_input(ui, a->editor_id);

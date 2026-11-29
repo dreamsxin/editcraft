@@ -1065,6 +1065,40 @@ static size_t read_probe(const char *path, char *text, size_t cap) {
     return n;
 }
 
+static void test_fill_selection(void) {
+    static const char original[] = "alpha\r\n\r\nbravo\r\n";
+    static const char filled[] = "前 alpha\r\n前 \r\n前 bravo\r\n";
+    int command = EC_EDIT_FILL_SELECTION;
+
+    CHECK(ec_app_open_text(&app, "fill.txt", original, sizeof original - 1));
+    run(2);
+    CHECK(ec_shortcut_set(&app.prefs, command, "Ctrl+Alt+F10", NULL, 0));
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_ALT); run(2);
+    CHECK(!app.fill_open);                               /* an empty selection does not open the dialog */
+    key(CUI_KEY_A, CUI_MOD_CTRL); run(2);
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_ALT); run(2);
+    CHECK(app.fill_open && app.dialog_open);
+    key(CUI_KEY_ENTER, 0); run(2);                       /* no prefix to apply yet */
+    CHECK(app.fill_open && text_is(original));
+    type("discarded");
+    key(CUI_KEY_ESCAPE, 0); run(2);
+    key(CUI_KEY_ESCAPE, 0); run(2);
+    CHECK(!app.fill_open && text_is(original) && !ec_doc_can_undo(&shown()->doc));
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_ALT); run(2);
+    CHECK(app.fill_open && !app.fill_text[0]);
+    type("前 ");
+    shot("28-fill-selection");
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(!app.fill_open && text_is(filled));
+    CHECK(shown()->view.anchor == 0 && shown()->view.caret == sizeof filled - 1);
+    key(CUI_KEY_Z, CUI_MOD_CTRL); run(2);
+    CHECK(text_is(original) && !ec_doc_can_undo(&shown()->doc));
+    CHECK(shown()->view.anchor == 0 && shown()->view.caret == sizeof original - 1);
+    key(CUI_KEY_Y, CUI_MOD_CTRL); run(2);
+    CHECK(text_is(filled));
+    CHECK(ec_shortcut_set(&app.prefs, command, "", NULL, 0));
+}
+
 static void test_wheel(void) {
     static const char lines[] = "first\nsecond\nthird\nfourth\nfifth\n";
     CHECK(ec_app_open_text(&app, "wheel.txt", lines, sizeof lines - 1));
@@ -1079,6 +1113,66 @@ static void test_wheel(void) {
     cui_input_scroll(ui, 0, 1);
     run(1);
     CHECK(shown()->view.top_line == 0);
+}
+
+static void test_virtual_space(void) {
+    static const char original[] = "alpha\r\nbeta";
+    const int command = EC_EDIT_ALLOW_VIRTUAL_SPACE;
+    char path[1200], text[2048], column_json[40], expected[256];
+    ec_app restored;
+    size_t physical_end = strlen("alpha");
+    int cells, column;
+
+    CHECK(ec_app_open_text(&app, "virtual-space.txt", original, sizeof original - 1));
+    run(2);
+    CHECK(!app.allow_virtual_space && !shown()->view.allow_virtual_space);
+    CHECK(ec_shortcut_set(&app.prefs, command, "Ctrl+Alt+F10", NULL, 0));
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_ALT);
+    CHECK(app.allow_virtual_space && shown()->view.allow_virtual_space);
+    key(CUI_KEY_END, 0);
+    key(CUI_KEY_RIGHT, 0);
+    CHECK(shown()->view.caret == physical_end && ec_view_virtual_cells(&shown()->view) == 1);
+    click(270, 84);
+    cells = ec_view_virtual_cells(&shown()->view);
+    column = ec_view_caret_col(&shown()->view);
+    CHECK(shown()->view.caret == physical_end && cells > 1 && cells < 100 && !shown()->doc.modified);
+    shot("29-virtual-space");
+    snprintf(path, sizeof path, "%s%cvirtual-space-fixture.json", config, EC_SEP);
+    remove(path);
+    CHECK(ec_inspect_start(&app.inspect, path, false));
+    run(2);
+    snprintf(column_json, sizeof column_json, "\"column\":%d", column + 1);
+    CHECK(read_probe(path, text, sizeof text) && strstr(text, column_json));
+    ec_inspect_free(&app.inspect);
+    remove(path);
+    snprintf(expected, sizeof expected, "alpha%*s字\r\nbeta", cells, "");
+    type("字");
+    CHECK(text_is(expected) && ec_view_virtual_cells(&shown()->view) == 0);
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(original) && shown()->view.caret == physical_end);
+    for (int i = 0; i < 150; i++) {
+        cui_input_key(ui, CUI_KEY_RIGHT, true, 0);
+        cui_input_key(ui, CUI_KEY_RIGHT, false, 0);
+    }
+    run(2);
+    CHECK(shown()->view.caret == physical_end && ec_view_virtual_cells(&shown()->view) == 150);
+    CHECK(shown()->view.scroll_x > 0 && text_is(original));
+    key(CUI_KEY_END, 0);
+    CHECK(shown()->view.scroll_x == 0 && ec_view_virtual_cells(&shown()->view) == 0);
+
+    CHECK(ec_session_save(&app));
+    ec_app_init(&restored, config);
+    ec_session_load(&restored);
+    CHECK(restored.allow_virtual_space);
+    CHECK(ec_app_new(&restored) >= 0 && restored.docs[restored.active].view.allow_virtual_space);
+    ec_app_free(&restored);
+
+    key(CUI_KEY_RIGHT, 0);
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_ALT);
+    CHECK(!app.allow_virtual_space && !ec_view_virtual_cells(&shown()->view) && shown()->view.caret == physical_end);
+    key(CUI_KEY_RIGHT, 0);
+    CHECK(shown()->view.caret == (size_t)(strstr(original, "beta") - original));
+    CHECK(ec_shortcut_set(&app.prefs, command, "", NULL, 0));
 }
 
 static void test_inspect(void) {
@@ -1164,7 +1258,9 @@ int main(int argc, char **argv) {
     test_preferences();
     test_menus();
     test_context_menu();
+    test_fill_selection();
     test_wheel();
+    test_virtual_space();
     test_inspect();
     test_exit();
     ec_app_free(&app);

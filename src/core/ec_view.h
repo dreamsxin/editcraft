@@ -30,6 +30,10 @@ typedef struct ec_clipboard {
 typedef struct ec_view {
     ec_doc *doc;
     size_t caret, anchor;      /* the selection runs from one to the other; equal = none */
+    size_t virtual_pos;        /* the byte offset that owns the virtual caret */
+    uint64_t virtual_seq;      /* the document revision when the position was set */
+    int virtual_cells;         /* extra display columns past the physical end of the line */
+    bool allow_virtual_space;
     int want_col;              /* the column vertical moves come back to; -1 = none */
     size_t top_line;           /* the first line shown */
     int scroll_x;              /* pixels scrolled off the left edge */
@@ -50,11 +54,15 @@ bool ec_view_has_sel(const ec_view *v);
 void ec_view_sel(const ec_view *v, size_t *a, size_t *b);         /* ordered */
 size_t ec_view_caret_line(const ec_view *v);
 int ec_view_col(const ec_view *v, size_t pos);                    /* the column of pos on its line, tabs expanded */
+int ec_view_caret_col(const ec_view *v);                         /* display column, including virtual space */
+int ec_view_virtual_cells(const ec_view *v);                     /* current virtual distance, if any */
+void ec_view_set_virtual_space(ec_view *v, bool enabled);
 size_t ec_view_pos_at(const ec_view *v, size_t line, int col);    /* the position closest to a column */
 int ec_view_visible_lines(const ec_view *v);
 
 /* Movement. `extend` keeps the anchor (Shift). Each move starts a new undo step. */
 void ec_view_move(ec_view *v, size_t pos, bool extend);
+void ec_view_move_to_column(ec_view *v, size_t line, int col, bool extend);
 void ec_view_left(ec_view *v, bool extend);
 void ec_view_right(ec_view *v, bool extend);
 void ec_view_word_left(ec_view *v, bool extend);
@@ -134,6 +142,9 @@ bool ec_view_reformat(ec_view *v, int col);
  * comes from the file type. Blank lines stay as they are. */
 bool ec_view_line_comment(ec_view *v, const char *prefix, bool at_indent);
 bool ec_view_line_uncomment(ec_view *v, const char *prefix);
+/* Fill Selection / Insert: prepend a single-line UTF-8 string to each
+ * selected line. Keep the selection and make one undo step. */
+bool ec_view_fill_selection(ec_view *v, const char *prefix);
 
 enum { EC_ALIGN_LEFT = 0, EC_ALIGN_CENTER, EC_ALIGN_RIGHT, EC_ALIGN_EQUAL_SIGNS };
 /* Align Left strips the leading blanks; Center and Right pad the content to

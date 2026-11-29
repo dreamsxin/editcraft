@@ -210,6 +210,7 @@ bool ec_session_load(ec_app *a) {
             else if (strcmp(ini.key, "tabs") == 0) a->show_tabs = ec_flag(ini.value, a->show_tabs);
             else if (strcmp(ini.key, "line_numbers") == 0) a->show_line_numbers = ec_flag(ini.value, a->show_line_numbers);
             else if (strcmp(ini.key, "ruler") == 0) a->show_ruler = ec_flag(ini.value, a->show_ruler);
+            else if (strcmp(ini.key, "virtual_space") == 0) a->allow_virtual_space = ec_flag(ini.value, a->allow_virtual_space);
             else if (strcmp(ini.key, "zoom_wheel") == 0) a->zoom_ctrl_wheel = ec_flag(ini.value, a->zoom_ctrl_wheel);
             else if (strcmp(ini.key, "active") == 0) active = (int)ec_long(ini.value, -1);
             else if (strcmp(ini.key, "font_size") == 0) {
@@ -261,6 +262,7 @@ bool ec_session_load(ec_app *a) {
         }
     }
     ec_ini_close(&ini);
+    for (int i = 0; i < a->count; i++) ec_view_set_virtual_space(&a->docs[i].view, a->allow_virtual_space);
     if (a->prefs.reload_buffers) ec_read_recover(a, recover, &recover_count);
 
     /* the documents that were open, in their order */
@@ -334,6 +336,7 @@ bool ec_session_save(ec_app *a) {
     fprintf(f, "toolbar=%d\nstatus_bar=%d\ntabs=%d\nline_numbers=%d\nruler=%d\nzoom_wheel=%d\nfont_size=%d\nactive=%d\n",
             a->show_toolbar ? 1 : 0, a->show_status_bar ? 1 : 0, a->show_tabs ? 1 : 0, a->show_line_numbers ? 1 : 0,
             a->show_ruler ? 1 : 0, a->zoom_ctrl_wheel ? 1 : 0, (int)(a->font_size + 0.5f), a->active);
+    fprintf(f, "virtual_space=%d\n", a->allow_virtual_space ? 1 : 0);
     fprintf(f, "\n[preferences]\nreload_files=%d\nreload_buffers=%d\ncreate_document=%d\nline_spacing=%.0f\ndefault_eol=%d\ndefault_encoding=%d\n",
             a->prefs.reload_files, a->prefs.reload_buffers, a->prefs.create_document,
             a->prefs.line_spacing, a->prefs.eol, a->prefs.encoding);

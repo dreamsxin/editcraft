@@ -123,7 +123,7 @@
     X(EC_EDIT_LINE_COMMENT, "Line Comment", E, NULL, 1) \
     X(EC_EDIT_LINE_COMMENT_INDENT, "Line Comment Indent", E, NULL, 1) \
     X(EC_EDIT_LINE_UNCOMMENT, "Line Uncomment", E, NULL, 1) \
-    X(EC_EDIT_FILL_SELECTION, "Fill Selection", E, NULL, 0) \
+    X(EC_EDIT_FILL_SELECTION, "Fill Selection", E, NULL, 1) \
     X(EC_EDIT_ALIGN_LEFT, "Align Left", E, NULL, 1) \
     X(EC_EDIT_ALIGN_CENTER, "Align Center", E, NULL, 1) \
     X(EC_EDIT_ALIGN_RIGHT, "Align Right", E, NULL, 1) \
@@ -170,7 +170,7 @@
     X(EC_EDIT_QUICK_INSERT, "Enable Quick Insert", E, NULL, 0) \
     X(EC_EDIT_EXTEND_NUMBER_SELECTION, "Extend Number Selection", E, NULL, 0) \
     X(EC_EDIT_CHARACTER_COUNT, "Character Count", E, NULL, 1) \
-    X(EC_EDIT_ALLOW_VIRTUAL_SPACE, "Allow Virtual Space", E, NULL, 0) \
+    X(EC_EDIT_ALLOW_VIRTUAL_SPACE, "Allow Virtual Space", E, NULL, 1) \
     X(EC_EDIT_HEX_VIEWER, "Hex Viewer", E, NULL, 0) \
     /* View */ \
     X(EC_VIEW_TOOLBAR, "Toolbar", V, NULL, 1) \

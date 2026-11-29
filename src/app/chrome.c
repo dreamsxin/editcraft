@@ -43,9 +43,9 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_EDIT_LINE_COMMENT: case EC_EDIT_LINE_COMMENT_INDENT: case EC_EDIT_LINE_UNCOMMENT:
         return doc && !ro && ec_app_comment_prefix(d) != NULL;
     case EC_EDIT_DUPLICATE_CHAR: return doc && !ro && ec_view_caret_line(&d->view) > 0;
-    case EC_EDIT_DUPLICATE_SELECTION: return doc && !ro && sel;
+    case EC_EDIT_FILL_SELECTION: case EC_EDIT_DUPLICATE_SELECTION: return sel && !ro;
     case EC_EDIT_PASTE_AS_COLUMN: return doc && !ro;
-    case EC_EDIT_CHAR_CODE: return doc && d->view.caret < d->doc.len;
+    case EC_EDIT_CHAR_CODE: return doc && !ec_view_virtual_cells(&d->view) && d->view.caret < d->doc.len;
     case EC_SEARCH_MARKER_TOGGLE: case EC_SEARCH_MARKER_CLEAR_ALL: case EC_SEARCH_MARKER_INVERT:
     case EC_SEARCH_MARKER_NEXT: case EC_SEARCH_MARKER_PREV: case EC_SEARCH_MARKER_LIST:
     case EC_EDIT_SET_MARKER_DUP_LINES:
@@ -83,6 +83,7 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_VIEW_DOCUMENT_TABS: return a->show_tabs;
     case EC_VIEW_LINE_NUMBER: return a->show_line_numbers;
     case EC_VIEW_RULER: return a->show_ruler;
+    case EC_EDIT_ALLOW_VIRTUAL_SPACE: return a->allow_virtual_space;
     case EC_VIEW_ZOOM_CTRL_WHEEL: return a->zoom_ctrl_wheel;
     case EC_VIEW_SYNTAX_HIGHLIGHTING: return a->show_syntax;
     case EC_VIEW_BRACE_HIGHLIGHTING: return a->show_brace;
@@ -247,11 +248,11 @@ void ec_status_bar(cui_ctx *ui, ec_app *a) {
             uint32_t cp = 0;
             size_t bytes = d->doc.len;
             snprintf(buf, sizeof buf, "Ln %lu, Col %lu", (unsigned long)(ec_view_caret_line(&d->view) + 1),
-                     (unsigned long)(ec_view_col(&d->view, d->view.caret) + 1));
+                     (unsigned long)(ec_view_caret_col(&d->view) + 1));
             cui_status_bar_item(ui, buf, .tooltip = "The line and the column of the caret");
             snprintf(buf, sizeof buf, "%lu", (unsigned long)ec_doc_line_count(&d->doc));
             cui_status_bar_item(ui, buf, .tooltip = "Lines");
-            if (d->view.caret < d->doc.len) ec_doc_decode(&d->doc, d->view.caret, &cp);
+            if (!ec_view_virtual_cells(&d->view) && d->view.caret < d->doc.len) ec_doc_decode(&d->doc, d->view.caret, &cp);
             snprintf(buf, sizeof buf, "%04lX", (unsigned long)cp);
             cui_status_bar_item(ui, buf, .tooltip = "The code of the character at the caret");
             cui_status_bar_item(ui, ec_eol_name(d->doc.eol), .tooltip = "The line breaks of the document");

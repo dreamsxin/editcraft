@@ -481,6 +481,60 @@ done:
     return ok;
 }
 
+/* ----------------------------------------------------- fill selection */
+
+bool ec_view_fill_selection(ec_view *v, const char *prefix) {
+    ec_doc *d = v->doc;
+    size_t first, last, len, anchor = v->anchor, caret = v->caret;
+    bool ok;
+
+    if (d->read_only || !ec_view_has_sel(v) || !prefix || !*prefix || strpbrk(prefix, "\r\n")) return false;
+    len = strlen(prefix);
+    if (!ec_utf8_valid(prefix, len)) return false;
+    ec_view_sel_lines(v, &first, &last);
+    if (last - first + 1 > (SIZE_MAX - d->len - 1) / len) return false;
+
+    ec_doc_set_selection(d, anchor, caret);
+    ec_doc_break_undo(d);
+    if (!ec_doc_marker_count(d)) {
+        /* A single replacement avoids repeatedly shifting the line index. */
+        size_t start = ec_doc_line_start(d, first), end = ec_doc_line_end(d, last);
+        size_t filled_len = end - start + (last - first + 1) * len;
+        size_t out = 0;
+        char *filled = malloc(filled_len + 1);
+        if (!filled) return false;
+        for (size_t line = first; line <= last; line++) {
+            size_t from = ec_doc_line_start(d, line), to = ec_doc_line_end(d, line);
+            memcpy(filled + out, prefix, len);
+            out += len;
+            ec_doc_copy(d, from, to, filled + out, to - from + 1);
+            out += to - from;
+            if (from < v->anchor) anchor += len;
+            if (from < v->caret) caret += len;
+        }
+        size_t before = d->len;
+        ok = ec_doc_replace(d, start, end - start, filled, filled_len);
+        free(filled);
+        if (d->len == before) return false;
+    } else {
+        /* Insert from the bottom so markers follow their original lines and
+         * the offsets of the remaining insertions stay valid. */
+        ec_doc_begin_step(d);
+        for (size_t line = last;; line--) {
+            size_t from = ec_doc_line_start(d, line), before = d->len;
+            ok = ec_doc_insert(d, from, prefix, len);
+            if (d->len != before) {
+                if (from < v->anchor) anchor += len;
+                if (from < v->caret) caret += len;
+            }
+            if (!ok || line == first) break;
+        }
+        ec_doc_end_step(d);
+    }
+    ec_view_select(v, anchor, caret);
+    return ok;
+}
+
 /* --------------------------------------------------- comment / align */
 
 bool ec_view_line_comment(ec_view *v, const char *prefix, bool at_indent) {

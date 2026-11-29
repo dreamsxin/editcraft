@@ -420,6 +420,80 @@ static void test_undo(void) {
     CHECK(ec_view_undo(&g_v) && is_text("a\nb\nc") && g_v.caret == 2);
 }
 
+static void test_virtual_space(void) {
+    static const char original[] = "\t中\r\nx\r\nabcdefghij";
+    const int wide_end = 4 + ec_char_width(0x4e2d);
+    size_t end, x;
+
+    open_doc(original);
+    ec_view_move_to_column(&g_v, 0, wide_end + 2, false);
+    CHECK(ec_view_caret_col(&g_v) == wide_end && ec_view_virtual_cells(&g_v) == 0);
+    ec_view_right(&g_v, false);
+    CHECK(ec_view_caret_line(&g_v) == 1);                       /* disabled: Right crosses the break */
+    ec_view_set_virtual_space(&g_v, true);
+    ec_view_move_to_column(&g_v, 0, wide_end + 2, false);
+    end = ec_doc_line_end(&g_doc, 0) - ec_doc_line_term(&g_doc, 0);
+    CHECK(g_v.caret == end && !ec_view_has_sel(&g_v) && ec_view_caret_col(&g_v) == wide_end + 2);
+    ec_view_down(&g_v, false);
+    x = ec_doc_line_start(&g_doc, 1) + strlen("x");
+    CHECK(g_v.caret == x && ec_view_caret_col(&g_v) == wide_end + 2);
+    ec_view_down(&g_v, false);
+    CHECK(ec_view_caret_line(&g_v) == 2 && ec_view_virtual_cells(&g_v) == 0 && ec_view_caret_col(&g_v) == wide_end + 2);
+    ec_view_up(&g_v, false);
+    CHECK(g_v.caret == x && ec_view_caret_col(&g_v) == wide_end + 2);
+    ec_view_left(&g_v, false);
+    CHECK(g_v.caret == x && ec_view_caret_col(&g_v) == wide_end + 1);
+    ec_view_right(&g_v, false);
+    CHECK(g_v.caret == x && ec_view_caret_col(&g_v) == wide_end + 2);
+    CHECK(!ec_view_delete(&g_v) && !ec_view_delete_word_left(&g_v));
+    CHECK(ec_view_backspace(&g_v) && g_v.caret == x && ec_view_caret_col(&g_v) == wide_end + 1);
+    CHECK(is_text(original) && !g_doc.modified && !ec_doc_can_undo(&g_doc));
+    ec_view_move_to_column(&g_v, 0, wide_end + 30, false);
+    g_v.m.view_w = 4 * g_v.m.char_w;
+    ec_view_ensure_visible(&g_v);
+    CHECK(g_v.scroll_x > 0);
+    ec_view_end(&g_v, false);
+    CHECK(ec_view_caret_col(&g_v) == wide_end && ec_view_virtual_cells(&g_v) == 0);
+    ec_view_right(&g_v, false);
+    ec_view_set_virtual_space(&g_v, false);
+    CHECK(ec_view_caret_col(&g_v) == wide_end && !ec_view_virtual_cells(&g_v));
+    ec_view_set_virtual_space(&g_v, true);
+    ec_view_move_to_column(&g_v, 0, wide_end + 2, false);
+    CHECK(ec_view_type(&g_v, "字", strlen("字")) && is_text("\t中  字\r\nx\r\nabcdefghij"));
+    CHECK(ec_view_virtual_cells(&g_v) == 0 && ec_view_caret_col(&g_v) == wide_end + 2 + ec_char_width(0x5b57));
+    CHECK(ec_view_undo(&g_v) && is_text(original) && !ec_doc_can_undo(&g_doc) && g_v.caret == end);
+    CHECK(ec_view_redo(&g_v) && is_text("\t中  字\r\nx\r\nabcdefghij"));
+    CHECK(ec_view_undo(&g_v) && is_text(original));
+    ec_view_move_to_column(&g_v, 0, wide_end + 1, false);
+    clip_set(NULL, "A\nB", strlen("A\nB"));
+    CHECK(ec_view_paste(&g_v) && is_text("\t中 A\r\nB\r\nx\r\nabcdefghij"));
+    CHECK(ec_view_undo(&g_v) && is_text(original) && !ec_doc_can_undo(&g_doc));
+
+    open_doc("a\nb");
+    ec_view_set_virtual_space(&g_v, true);
+    g_v.use_tabs = true;
+    g_v.overtype = true;
+    ec_view_move_to_column(&g_v, 0, 6, false);
+    CHECK(ec_view_type(&g_v, "!", 1) && is_text("a\t  !\nb"));
+    CHECK(ec_view_undo(&g_v));
+    ec_view_move_to_column(&g_v, 0, 6, false);
+    CHECK(ec_view_tab(&g_v) && is_text("a\t  \t\nb") && ec_view_caret_col(&g_v) == 8);
+    CHECK(ec_view_undo(&g_v));
+    ec_view_move_to_column(&g_v, 0, 6, false);
+    CHECK(ec_view_newline(&g_v) && is_text("a\n\nb"));
+    CHECK(ec_view_undo(&g_v));
+    ec_view_move_to_column(&g_v, 0, 6, false);
+    ec_view_down(&g_v, true);
+    CHECK(ec_view_has_sel(&g_v) && ec_view_caret_col(&g_v) == 1);
+
+    open_doc("");
+    ec_view_set_virtual_space(&g_v, true);
+    ec_view_right(&g_v, false);
+    CHECK(ec_view_caret_col(&g_v) == 1 && ec_view_virtual_cells(&g_v) == 1);
+    g_doc.read_only = true;
+    CHECK(!ec_view_type(&g_v, "x", 1) && ec_view_virtual_cells(&g_v) == 1 && is_text(""));
+}
+
 static void test_scrolling(void) {
     static char many[600];
     many[0] = 0;
@@ -684,6 +758,42 @@ static size_t where(const char *text, const char *sub) {
     return p ? (size_t)(p - text) : (size_t)-1;
 }
 
+static void test_fill_selection(void) {
+    static const char original[] = "skip\r\n\talpha\r\n\rbravo\nlast";
+    static const char filled[] = "skip\r\n前\t\talpha\r\n前\t\r前\tbravo\nlast";
+    size_t anchor = where(original, "last"), caret = where(original, "alpha");
+
+    open_doc(original);
+    CHECK(!ec_view_fill_selection(&g_v, "x"));
+    ec_view_select(&g_v, anchor, caret);                /* backward, ending at the next line's start */
+    CHECK(!ec_view_fill_selection(&g_v, ""));
+    CHECK(!ec_view_fill_selection(&g_v, "x\ny"));
+    CHECK(!ec_view_fill_selection(&g_v, "x\ry"));
+    CHECK(!ec_view_fill_selection(&g_v, "\xff"));
+    g_doc.read_only = true;
+    CHECK(!ec_view_fill_selection(&g_v, "x"));
+    g_doc.read_only = false;
+    CHECK(is_text(original) && !ec_doc_can_undo(&g_doc));
+    ec_doc_marker_set(&g_doc, ec_doc_line_of(&g_doc, caret), true);
+    ec_doc_marker_set(&g_doc, ec_doc_line_of(&g_doc, where(original, "bravo")), true);
+
+    CHECK(ec_view_fill_selection(&g_v, "前\t"));
+    CHECK(is_text(filled));
+    CHECK(g_v.anchor == where(filled, "last") && g_v.caret == where(filled, "alpha"));
+    CHECK(ec_doc_marker_has(&g_doc, ec_doc_line_of(&g_doc, where(filled, "alpha"))));
+    CHECK(ec_doc_marker_has(&g_doc, ec_doc_line_of(&g_doc, where(filled, "bravo"))));
+    CHECK(ec_view_undo(&g_v) && is_text(original) && !ec_doc_can_undo(&g_doc));
+    CHECK(g_v.anchor == anchor && g_v.caret == caret);
+    CHECK(ec_doc_marker_has(&g_doc, ec_doc_line_of(&g_doc, where(original, "bravo"))));
+    CHECK(ec_view_redo(&g_v) && is_text(filled));
+    CHECK(g_v.anchor == where(filled, "last") && g_v.caret == where(filled, "alpha"));
+
+    open_doc("alpha\nbeta");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_fill_selection(&g_v, "[ ") && is_text("[ alpha\n[ beta"));
+    CHECK(sel_is(0, strlen("[ alpha\n[ beta")));
+}
+
 static void test_matching(void) {
     static const char stx[] = "#TITLE=T\n#QUOTATION1='\n#QUOTATION2=\"\n#LINECOMMENT=//\n#COMMENTON=/*\n#COMMENTOFF=*/\n#CASE=y\n#KEYWORD=K\nif\n";
     static const char code[] = "if (a[0] == \"(\") { f(\"x\"); }";
@@ -763,10 +873,12 @@ int main(void) {
     test_selections();
     test_editing();
     test_undo();
+    test_virtual_space();
     test_scrolling();
     test_line_commands();
     test_more_line_commands();
     test_transforms();
+    test_fill_selection();
     test_matching();
     ec_doc_free(&g_doc);
     return TEST_RESULT("ec_view");

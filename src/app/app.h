@@ -71,6 +71,7 @@ typedef struct ec_app {
 
     /* what is shown, and how */
     bool show_toolbar, show_status_bar, show_tabs, show_line_numbers, show_ruler, zoom_ctrl_wheel;
+    bool allow_virtual_space;
     bool show_syntax, show_brace;   /* syntax colours; the bracket that goes with the one at the caret */
     float font_size;           /* of the editor, in points */
     int format_col;            /* the Format column: split, reformat and align to it (EditPlus: 80) */
@@ -82,6 +83,9 @@ typedef struct ec_app {
     bool dialog_open;
     bool about_open;
     bool marker_list_open;      /* the Marker List dialog */
+    bool fill_open, fill_pending;
+    unsigned fill_generation;
+    char fill_text[512];
     ec_find find;
     ec_find_files find_files;
     ec_output output;

@@ -3,6 +3,7 @@
 #include "core/ec_view.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -77,7 +78,9 @@ int ec_view_col(const ec_view *v, size_t pos) {
     int ts = ec__tab(v), col = 0;
     size_t i = ec_doc_line_start(d, ec_doc_line_of(d, pos));
     while (i < pos) {
-        col += ec_doc_char(d, i) == '\t' ? ts - col % ts : ec__width(d, i);
+        int width = ec_doc_char(d, i) == '\t' ? ts - col % ts : ec__width(d, i);
+        if (width > INT_MAX - 1 - col) return INT_MAX - 1;
+        col += width;
         i = ec_doc_next(d, i);
     }
     return col;
@@ -92,7 +95,7 @@ size_t ec_view_pos_at(const ec_view *v, size_t line, int col) {
     int ts = ec__tab(v), c = 0;
     for (size_t i = a; i < b;) {
         int w = ec_doc_char(d, i) == '\t' ? ts - c % ts : ec__width(d, i);
-        if (c + w > col) return col - c <= c + w - col ? i : ec_doc_next(d, i);   /* inside a tab: the nearer edge */
+        if (w > col - c) return col - c <= w - (col - c) ? i : ec_doc_next(d, i);   /* inside a tab: the nearer edge */
         c += w;
         i = ec_doc_next(d, i);
         if (c == col) return i;
@@ -100,19 +103,74 @@ size_t ec_view_pos_at(const ec_view *v, size_t line, int col) {
     return b;
 }
 
+int ec_view_virtual_cells(const ec_view *v) {
+    if (!v->allow_virtual_space || !v->virtual_cells || ec_view_has_sel(v) ||
+        v->virtual_pos != v->caret || v->virtual_seq != v->doc->edit_seq) return 0;
+    return v->virtual_cells;
+}
+
+int ec_view_caret_col(const ec_view *v) {
+    int column = ec_view_col(v, v->caret), cells = ec_view_virtual_cells(v);
+    return cells <= INT_MAX - 1 - column ? column + cells : INT_MAX - 1;
+}
+
+void ec_view_set_virtual_space(ec_view *v, bool enabled) {
+    if (v->allow_virtual_space == enabled) return;
+    v->allow_virtual_space = enabled;
+    v->virtual_cells = 0;
+    v->want_col = -1;
+}
+
 /* -------------------------------------------------------- movement */
 
 void ec_view_move(ec_view *v, size_t pos, bool extend) {
     if (pos > v->doc->len) pos = v->doc->len;
     v->caret = pos;
+    v->virtual_cells = 0;
     v->want_col = -1;
     if (!extend) v->anchor = pos;
     ec__sync(v);
     ec_doc_break_undo(v->doc);
 }
 
-void ec_view_left(ec_view *v, bool extend) { ec_view_move(v, ec_doc_prev(v->doc, v->caret), extend); }
-void ec_view_right(ec_view *v, bool extend) { ec_view_move(v, ec_doc_next(v->doc, v->caret), extend); }
+static void ec__move_virtual(ec_view *v, size_t pos, int cells) {
+    ec_view_move(v, pos, false);
+    v->virtual_cells = cells;
+    v->virtual_pos = v->caret;
+    v->virtual_seq = v->doc->edit_seq;
+}
+
+void ec_view_move_to_column(ec_view *v, size_t line, int col, bool extend) {
+    size_t pos = ec_view_pos_at(v, line, col);
+    if (v->allow_virtual_space && !extend && col > 0) {
+        size_t start, end;
+        ec__content(v->doc, ec_doc_line_of(v->doc, pos), &start, &end);
+        if (pos == end) {
+            int real_col = ec_view_col(v, pos);
+            if (col == INT_MAX) col--;
+            if (col > real_col) { ec__move_virtual(v, pos, col - real_col); return; }
+        }
+    }
+    ec_view_move(v, pos, extend);
+}
+
+void ec_view_left(ec_view *v, bool extend) {
+    int cells = ec_view_virtual_cells(v);
+    if (cells > 0) ec__move_virtual(v, v->caret, cells - 1);
+    else ec_view_move(v, ec_doc_prev(v->doc, v->caret), extend);
+}
+
+void ec_view_right(ec_view *v, bool extend) {
+    if (v->allow_virtual_space && !extend && !ec_view_has_sel(v)) {
+        size_t start, end;
+        ec__content(v->doc, ec_view_caret_line(v), &start, &end);
+        if (v->caret == end) {
+            if (ec_view_caret_col(v) < INT_MAX - 1) ec__move_virtual(v, end, ec_view_virtual_cells(v) + 1);
+            return;
+        }
+    }
+    ec_view_move(v, ec_doc_next(v->doc, v->caret), extend);
+}
 
 static size_t ec__word_left(const ec_doc *d, size_t pos) {
     if (pos == 0) return 0;
@@ -143,9 +201,9 @@ void ec_view_word_right(ec_view *v, bool extend) { ec_view_move(v, ec__word_righ
 
 /* a vertical move: every one of them returns to the column the last one left */
 static void ec__vertical(ec_view *v, size_t line, bool extend) {
-    if (v->want_col < 0) v->want_col = ec_view_col(v, v->caret);
+    if (v->want_col < 0) v->want_col = ec_view_caret_col(v);
     int col = v->want_col;
-    ec_view_move(v, ec_view_pos_at(v, line, col), extend);
+    ec_view_move_to_column(v, line, col, extend);
     v->want_col = col;
 }
 
@@ -199,6 +257,7 @@ void ec_view_select(ec_view *v, size_t a, size_t b) {
     if (b > v->doc->len) b = v->doc->len;
     v->anchor = a;
     v->caret = b;
+    v->virtual_cells = 0;
     v->want_col = -1;
     ec__sync(v);
     ec_doc_break_undo(v->doc);
@@ -248,9 +307,13 @@ void ec_view_ensure_visible(ec_view *v) {
     else if (vis > 0 && line >= v->top_line + (size_t)vis) v->top_line = line - (size_t)vis + 1;
     if (v->top_line + 1 > n) v->top_line = n - 1;
     if (v->m.char_w > 0 && v->m.view_w > v->m.char_w) {
-        int x = ec_view_col(v, v->caret) * v->m.char_w - v->scroll_x;
-        if (x < 0) v->scroll_x += x;
-        else if (x > v->m.view_w - v->m.char_w) v->scroll_x += x - (v->m.view_w - v->m.char_w);
+        double x = (double)ec_view_caret_col(v) * v->m.char_w;
+        double right = (double)v->scroll_x + v->m.view_w - v->m.char_w;
+        if (x < v->scroll_x) v->scroll_x = (int)x;
+        else if (x > right) {
+            double scroll = x - (v->m.view_w - v->m.char_w);
+            v->scroll_x = scroll < INT_MAX ? (int)scroll : INT_MAX;
+        }
     }
 }
 
@@ -264,24 +327,53 @@ void ec_view_center(ec_view *v) {
 /* ---------------------------------------------------------- editing */
 
 /* replace the selection (or nothing) with text, leaving the caret after it */
-static bool ec__put(ec_view *v, const char *text, size_t len) {
+static bool ec__put_virtual(ec_view *v, const char *text, size_t *used, int cells) {
+    size_t len = *used;
+    int col = ec_view_col(v, v->caret), tab = ec__tab(v);
+    size_t padding = 0;
+    char *buffer;
+    if ((size_t)cells > SIZE_MAX - len || len + (size_t)cells > SIZE_MAX - v->doc->len) return false;
+    buffer = malloc(len + (size_t)cells);
+    if (!buffer) return false;
+    if (v->use_tabs) {
+        for (int advance = tab - col % tab; advance <= cells; advance = tab) {
+            buffer[padding++] = '\t';
+            cells -= advance;
+        }
+    }
+    memset(buffer + padding, ' ', (size_t)cells);
+    padding += (size_t)cells;
+    memcpy(buffer + padding, text, len);
+    bool ok = ec_doc_insert(v->doc, v->caret, buffer, padding + len);
+    free(buffer);
+    if (ok) *used += padding;
+    return ok;
+}
+
+static bool ec__put(ec_view *v, const char *text, size_t len, bool pad_virtual) {
     ec_doc *d = v->doc;
     size_t a, b;
     ec_view_sel(v, &a, &b);
-    if (a != b) {
+    int cells = ec_view_virtual_cells(v);
+    if (cells && pad_virtual) {
+        if (!len) return true;
+        if (!ec__put_virtual(v, text, &len, cells)) return false;
+    } else if (a != b) {
         if (!ec_doc_replace(d, a, b - a, text, len)) return false;
-    } else if (v->overtype && len > 0 && !strchr(text, '\n') && !strchr(text, '\r')) {
+    } else if (v->overtype && len > 0 && !memchr(text, '\n', len) && !memchr(text, '\r', len)) {
         /* overtype writes over what is there, up to the end of the line */
         size_t ca, cb, e = v->caret, i = 0;
         ec__content(d, ec_view_caret_line(v), &ca, &cb);
         while (i < len && e < cb) { i++; e = ec_doc_next(d, e); }
         if (!ec_doc_replace(d, v->caret, e - v->caret, text, len)) return false;
         v->caret = v->anchor = v->caret + len;
+        v->virtual_cells = 0;
         v->want_col = -1;
         ec__sync(v);
         return true;
     } else if (!ec_doc_insert(d, v->caret, text, len)) return false;
     v->caret = v->anchor = a + len;
+    v->virtual_cells = 0;
     v->want_col = -1;
     ec__sync(v);
     return true;
@@ -311,7 +403,7 @@ bool ec_view_type(ec_view *v, const char *text, size_t len) {
     size_t nlen = len;
     char *norm = ec__normalize(v->doc, text, len, &nlen);
     if (nlen != len && !norm) return false;
-    bool ok = ec__put(v, norm ? norm : text, nlen);
+    bool ok = ec__put(v, norm ? norm : text, nlen, true);
     free(norm);
     return ok;
 }
@@ -322,18 +414,18 @@ static bool ec__newline(ec_view *v) {
     size_t a, b, line, ls, fb, il, el = ec_eol_len(d->eol);
     char *text;
     bool ok;
-    if (!v->auto_indent) return ec__put(v, ec_eol_bytes(d->eol), el);
+    if (!v->auto_indent) return ec__put(v, ec_eol_bytes(d->eol), el, false);
     ec_view_sel(v, &a, &b);
     line = ec_doc_line_of(d, a);
     fb = ec__first_non_blank(d, line);
     ls = ec_doc_line_start(d, line);
-    if (a < fb) return ec__put(v, ec_eol_bytes(d->eol), el);   /* inside the indentation: the rest of it is already there */
+    if (a < fb) return ec__put(v, ec_eol_bytes(d->eol), el, false);   /* inside the indentation: the rest of it is already there */
     il = fb - ls;
     text = (char *)malloc(il + el + 1);   /* ec_doc_copy ends what it writes with a NUL */
     if (!text) return false;
     memcpy(text, ec_eol_bytes(d->eol), el);
     ec_doc_copy(d, ls, fb, text + el, il + 1);
-    ok = ec__put(v, text, il + el);
+    ok = ec__put(v, text, il + el, false);
     free(text);
     return ok;
 }
@@ -354,6 +446,7 @@ static bool ec__kill(ec_view *v, size_t a, size_t b) {
     ec_doc_break_undo(v->doc);
     if (!ec_doc_delete(v->doc, a, b - a)) return false;
     v->caret = v->anchor = a;
+    v->virtual_cells = 0;
     v->want_col = -1;
     ec__sync(v);
     return true;
@@ -361,12 +454,18 @@ static bool ec__kill(ec_view *v, size_t a, size_t b) {
 
 bool ec_view_backspace(ec_view *v) {
     size_t a, b;
+    if (ec_view_virtual_cells(v)) {
+        if (v->doc->read_only) return false;
+        ec_view_left(v, false);
+        return true;
+    }
     ec_view_sel(v, &a, &b);
     if (a == b) { if (a == 0) return false; a = ec_doc_prev(v->doc, a); }
     return ec__kill(v, a, b);
 }
 
 bool ec_view_delete(ec_view *v) {
+    if (ec_view_virtual_cells(v)) return false;
     size_t a, b;
     ec_view_sel(v, &a, &b);
     if (a == b) { if (a >= v->doc->len) return false; b = ec_doc_next(v->doc, a); }
@@ -374,12 +473,14 @@ bool ec_view_delete(ec_view *v) {
 }
 
 bool ec_view_delete_word_left(ec_view *v) {
+    if (ec_view_virtual_cells(v)) return false;
     size_t a, b;
     ec_view_sel(v, &a, &b);
     return a != b ? ec__kill(v, a, b) : ec__kill(v, ec__word_left(v->doc, a), a);
 }
 
 bool ec_view_delete_word_end(ec_view *v) {      /* from the caret to the end of the word, or of the blanks, it is on */
+    if (ec_view_virtual_cells(v)) return false;
     const ec_doc *d = v->doc;
     size_t a, b, e;
     int c;
@@ -393,6 +494,7 @@ bool ec_view_delete_word_end(ec_view *v) {      /* from the caret to the end of 
 }
 
 bool ec_view_delete_word(ec_view *v) {          /* the whole word, or run of blanks, under the caret */
+    if (ec_view_virtual_cells(v)) return false;
     size_t a, b, x, y;
     ec_view_sel(v, &a, &b);
     if (a != b) return ec__kill(v, a, b);
@@ -401,12 +503,14 @@ bool ec_view_delete_word(ec_view *v) {          /* the whole word, or run of bla
 }
 
 bool ec_view_delete_word_right(ec_view *v) {
+    if (ec_view_virtual_cells(v)) return false;
     size_t a, b;
     ec_view_sel(v, &a, &b);
     return a != b ? ec__kill(v, a, b) : ec__kill(v, b, ec__word_right(v->doc, b));
 }
 
 bool ec_view_delete_to_line_end(ec_view *v) {
+    if (ec_view_virtual_cells(v)) return false;
     size_t a, b, ca, cb, line;
     ec_view_sel(v, &a, &b);
     if (a != b) return ec__kill(v, a, b);
@@ -443,9 +547,9 @@ bool ec_view_tab(ec_view *v) {
     if (d->read_only) return false;
     ec_view_sel(v, &a, &b);
     if (a == b) {      /* no selection: a tab character, or blanks up to the next tab stop */
-        int col = ec_view_col(v, a), count = v->use_tabs ? 1 : ts - col % ts;
+        int col = ec_view_caret_col(v), count = v->use_tabs ? 1 : ts - col % ts;
         memset(sp, v->use_tabs ? '\t' : ' ', (size_t)count);
-        return ec__put(v, sp, (size_t)count);
+        return ec__put(v, sp, (size_t)count, true);
     }
     /* with a selection, every line it covers moves one tab stop to the right */
     ec_view_sel_lines(v, &l1, &l2);
@@ -690,6 +794,7 @@ bool ec_view_undo(ec_view *v) {
     if (!ec_doc_undo(v->doc, &s)) return false;
     v->caret = s.caret;
     v->anchor = s.anchor;
+    v->virtual_cells = 0;
     v->want_col = -1;
     ec__sync(v);
     return true;
@@ -700,6 +805,7 @@ bool ec_view_redo(ec_view *v) {
     if (!ec_doc_redo(v->doc, &s)) return false;
     v->caret = s.caret;
     v->anchor = s.anchor;
+    v->virtual_cells = 0;
     v->want_col = -1;
     ec__sync(v);
     return true;
