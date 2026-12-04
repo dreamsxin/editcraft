@@ -4,10 +4,13 @@
 <p>^!</p>
 #
 #T=Markdown link
-[^!](https://example.com)
+[^!](^!)
 #
 #T=Code block
 ```
 ^!
 ```
+#
+#T=Date and Unicode
+^@ ^%41 ^%1F642
 #

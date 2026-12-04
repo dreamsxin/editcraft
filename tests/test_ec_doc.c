@@ -369,6 +369,7 @@ static void test_files(void) {
     size_t n;
     const char *dir = getenv("TEMP");
     snprintf(g_path, sizeof g_path, "%s/ec_test_doc.tmp", dir ? dir : ".");
+    remove(g_path);                                           /* a run that ended badly may have left it */
 
     ec_doc_init(&d);
     CHECK(!ec_doc_load(&d, g_path, err, sizeof err));      /* not there yet */
@@ -402,6 +403,14 @@ static void test_files(void) {
     static const unsigned char lone[] = { 0xFF, 0xFE, 'a', 0, 0x00, 0xD8, 'b', 0 };   /* an unpaired surrogate */
     put((const char *)lone, sizeof lone);
     CHECK(ec_doc_load(&d, g_path, err, sizeof err) && same_as(&d, "a\xEF\xBF\xBD" "b", 5));
+    /* characters that take more room in UTF-8 than in UTF-16 (two bytes there, three here) */
+    static unsigned char cjk[2 + 2 * 100];
+    char utf8[3 * 100 + 1];
+    for (size_t i = 0; i < 100; i++) { cjk[2 + 2 * i] = 0xE5; cjk[3 + 2 * i] = 0x65; memcpy(utf8 + 3 * i, "\xe6\x97\xa5", 3); }
+    cjk[0] = 0xFF;
+    cjk[1] = 0xFE;
+    put((const char *)cjk, sizeof cjk);
+    CHECK(ec_doc_load(&d, g_path, err, sizeof err) && d.len == 300 && same_as(&d, utf8, 300));
 
     /* mixed line breaks survive a round trip, and the first one names the file */
     put("a\r\nb\nc\r", 7);
@@ -426,6 +435,52 @@ static void test_files(void) {
     put("", 0);
     CHECK(ec_doc_load(&d, g_path, err, sizeof err) && d.len == 0 && ec_doc_line_count(&d) == 1);
     remove(g_path);
+    ec_doc_free(&d);
+}
+
+/* Reload As: the file read as the encoding named, whatever a byte order mark
+ * or a guess would say; what cannot be read that way leaves the document as
+ * it was. */
+static void test_load_as(void) {
+    ec_doc d;
+    char err[256];
+    size_t n;
+    const char *dir = getenv("TEMP");
+    const char *wide = "A\xc3\xa9\xe6\x97\xa5\xf0\x9f\x98\x80\n";
+    static const unsigned char le[] = { 0xFF, 0xFE, 'A', 0, 0xE9, 0, 0xE5, 0x65, 0x3D, 0xD8, 0x00, 0xDE, '\n', 0 };
+    static const unsigned char be[] = { 0, 'A', 0, 0xE9, 0x65, 0xE5, 0xD8, 0x3D, 0xDE, 0x00, 0, '\n' };   /* big endian, without a mark */
+    snprintf(g_path, sizeof g_path, "%s/ec_test_doc.tmp", dir ? dir : ".");
+    remove(g_path);
+    ec_doc_init(&d);
+
+    /* UTF-8, with or without the mark: what is named is what it is saved as */
+    put("h\xc3\xa9llo", 6);
+    CHECK(ec_doc_load_as(&d, g_path, EC_ENC_UTF8_BOM, err, sizeof err) && err[0] == 0 && d.enc == EC_ENC_UTF8_BOM && same_as(&d, "h\xc3\xa9llo", 6) && !d.modified);
+    CHECK(ec_doc_save(&d, g_path, err, sizeof err) && memcmp(read_back(&n), "\xEF\xBB\xBF" "h\xc3\xa9llo", 9) == 0 && n == 9);
+    CHECK(ec_doc_load_as(&d, g_path, EC_ENC_UTF8, err, sizeof err) && d.enc == EC_ENC_UTF8 && same_as(&d, "h\xc3\xa9llo", 6));
+    CHECK(ec_doc_save(&d, g_path, err, sizeof err) && memcmp(read_back(&n), "h\xc3\xa9llo", 6) == 0 && n == 6);
+
+    /* UTF-16 without a mark: nothing tells which it is, and it is not UTF-8 text */
+    put((const char *)be, sizeof be);
+    CHECK(!ec_doc_load(&d, g_path, err, sizeof err) && err[0] != 0);
+    CHECK(ec_doc_load_as(&d, g_path, EC_ENC_UTF16BE, err, sizeof err) && err[0] == 0 && d.enc == EC_ENC_UTF16BE && same_as(&d, wide, strlen(wide)));
+    CHECK(ec_doc_load_as(&d, g_path, EC_ENC_UTF16LE, err, sizeof err) && d.enc == EC_ENC_UTF16LE && !same_as(&d, wide, strlen(wide)));   /* named the other way: other text */
+    CHECK(ec_doc_load_as(&d, g_path, EC_ENC_UTF16BE, err, sizeof err) && same_as(&d, wide, strlen(wide)));
+    CHECK(ec_doc_save(&d, g_path, err, sizeof err) && memcmp(read_back(&n), "\xFE\xFF", 2) == 0 && n == sizeof be + 2);   /* saved with a mark */
+    put((const char *)le, sizeof le);
+    CHECK(ec_doc_load_as(&d, g_path, EC_ENC_UTF16LE, err, sizeof err) && d.enc == EC_ENC_UTF16LE && same_as(&d, wide, strlen(wide)));
+    CHECK(ec_doc_save(&d, g_path, err, sizeof err) && memcmp(read_back(&n), le, sizeof le) == 0 && n == sizeof le);
+
+    /* what cannot be read that way: refused, and the document is as it was */
+    put("caf\xe9", 4);
+    CHECK(ec_doc_set_text(&d, "kept", 4) && ec_doc_set_path(&d, "somewhere"));
+    CHECK(!ec_doc_load_as(&d, g_path, EC_ENC_UTF8, err, sizeof err) && err[0] != 0);
+    CHECK(same_as(&d, "kept", 4) && d.path && strcmp(d.path, "somewhere") == 0);
+    ec_io_set_system_codec(latin1_to_utf8, utf8_to_latin1);
+    CHECK(ec_doc_load_as(&d, g_path, EC_ENC_SYSTEM, err, sizeof err) && d.enc == EC_ENC_SYSTEM && same_as(&d, "caf\xc3\xa9", 5) && !d.modified);
+    ec_io_set_system_codec(NULL, NULL);
+    remove(g_path);
+    CHECK(!ec_doc_load_as(&d, g_path, EC_ENC_UTF8, err, sizeof err) && err[0] != 0 && same_as(&d, "caf\xc3\xa9", 5));
     ec_doc_free(&d);
 }
 
@@ -539,6 +594,7 @@ int main(void) {
     test_attributes();
     test_markers();
     test_files();
+    test_load_as();
     test_file_opener();
     test_random();
     return TEST_RESULT("ec_doc");

@@ -68,6 +68,56 @@ static bool ec_ieq(const char *a, const char *b) {
     return an == bn && ec_ieq_n(a, b, an);
 }
 
+/* ---- Tab/Indent by file type ----
+ * Kept by the type's name, so that they stay with a type when the table is
+ * made again. A type nothing was said of has the defaults. */
+static const ec_tab_indent ec_indent_default = { 4, true, true, '{', '}', ';' };
+typedef struct ec_type_indent {
+    char name[EC_FILE_TYPE_NAME_MAX];
+    ec_tab_indent settings;
+} ec_type_indent;
+static ec_type_indent ec_indent[EC_FILE_TYPE_MAX];
+static size_t ec_nindent;
+
+static int ec_indent_of(const char *name) {
+    for (size_t i = 0; i < ec_nindent; i++) if (ec_ieq(ec_indent[i].name, name)) return (int)i;
+    return -1;
+}
+
+const ec_tab_indent *ec_file_type_tab_indent(int type) {
+    size_t n;
+    const ec_file_type *types = ec_file_types(&n);
+    int at;
+    if (type < 0 || type >= (int)n) type = 0;
+    at = ec_indent_of(types[type].name);
+    return at < 0 ? &ec_indent_default : &ec_indent[at].settings;
+}
+
+bool ec_file_type_set_tab_indent(int type, const ec_tab_indent *settings) {
+    size_t n;
+    const ec_file_type *types = ec_file_types(&n);
+    int at;
+    if (!settings) return false;
+    if (type < 0 || type >= (int)n) type = 0;
+    at = ec_indent_of(types[type].name);
+    if (at < 0) {
+        if (ec_nindent == EC_FILE_TYPE_MAX) return false;
+        at = (int)ec_nindent++;
+        snprintf(ec_indent[at].name, sizeof ec_indent[at].name, "%s", types[type].name);
+    }
+    ec_indent[at].settings = *settings;
+    return true;
+}
+
+/* the settings of the types that are gone are let go with them */
+static void ec_indent_prune(void) {
+    size_t kept = 0;
+    for (size_t i = 0; i < ec_nindent; i++)
+        if (ec_file_type_of_name_exact(ec_indent[i].name) >= 0) ec_indent[kept++] = ec_indent[i];
+    ec_nindent = kept;
+}
+
+
 static void ec_rebuild_types(void) {
     size_t builtin_count = sizeof ec_builtin_types / sizeof ec_builtin_types[0];
     ec_ntypes = builtin_count;
@@ -335,6 +385,7 @@ bool ec_file_types_set_custom(const ec_custom_file_type *types, size_t count, ch
     if (count < EC_FILE_TYPE_CUSTOM_MAX) memset(ec_custom + count, 0, (EC_FILE_TYPE_CUSTOM_MAX - count) * sizeof *ec_custom);
     ec_ncustom = count;
     ec_rebuild_types();
+    ec_indent_prune();
     ec_file_types_reload();
     if (err && err_cap) err[0] = 0;
     return true;

@@ -43,6 +43,11 @@ char *ec_host_full_path(const char *path);       /* malloc'd, NULL on failure */
  * The first publication fails rather than replacing an existing destination. */
 bool ec_host_publish(const char *path, const char *temp, const char *data, size_t len, bool replace);
 bool ec_host_make_dir(const char *path);
+/* Files by their UTF-8 names. Renameing does not write over a file that is
+ * there: it fails instead. */
+bool ec_host_exists(const char *path);
+bool ec_host_rename(const char *from, const char *to);
+bool ec_host_remove(const char *path);
 FILE *ec_host_open_read(const char *path);
 
 /* A font for the scripts the built-in fonts do not cover, when the system has

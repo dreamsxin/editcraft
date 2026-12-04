@@ -32,6 +32,7 @@ typedef struct {
     cui_rect text;              /* where the text starts: after the gutter, under the ruler */
     int max_scroll;
     float wheel_lines;          /* fractions of a line a trackpad sends */
+    bool ws_tab, ws_space, ws_break;   /* View > White Spaces: the marks to draw */
 } ec_editor_state;
 
 static ec_editor_state st;
@@ -42,15 +43,19 @@ static int ec_digits(size_t n) {
     return d;
 }
 
-/* Place the caret on the editor grid, including any virtual space. */
+/* Place the caret on the editor grid, including any virtual space. With word
+ * wrap a screen row is a row of a line: the column the pointer is over is
+ * counted from where that row begins. */
 static void ec_editor_move_at(ec_view *v, float x, float y, bool extend, bool column, bool start) {
-    int row = (int)((y - st.text.y) / (float)st.line_h);
-    size_t line = v->top_line + (size_t)(row > 0 ? row : 0);
+    long screen = (long)((y - st.text.y) / (float)st.line_h);   /* the row on the screen, counted from the top of the view */
+    size_t line = v->top_line, row = v->top_row;
     double col = ((double)x - st.text.x + v->scroll_x) / st.char_w;
-    int cell = (int)fmin(fmax(col, 0), INT_MAX - 1);
-    if (!column) ec_view_move_to_column(v, line, cell, extend);
-    else if (start) ec_view_column_start(v, line, cell);
-    else ec_view_column_to(v, line, cell);
+    int cell = (int)fmin(fmax(col, 0), INT_MAX - 1), indent;
+    if (screen > 0) ec_view_rows_move(v, line, row, screen, &line, &row);
+    indent = ec_view_row_indent(v, line, row);
+    if (!column) ec_view_move_to_row(v, line, row, cell, extend);   /* the row shows no more: the caret stays on it */
+    else if (start) ec_view_column_start(v, line, indent + cell);
+    else ec_view_column_to(v, line, indent + cell);
 }
 
 static int ec_editor_scroll_limit(int column) {
@@ -112,31 +117,61 @@ static int ec_kind_at(const ec_token *tok, size_t ntok, size_t *ti, size_t rel) 
     return -1;
 }
 
-static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, float x, float y, const ec_token *tok, size_t ntok) {
+/* View > White Spaces: small marks in place of a space, under a tab, and at
+ * the end of a line. They are drawn as shapes, not as characters, so that
+ * they do not depend on what the font has. */
+static void ec_ws_space(cui_ctx *ui, float x, float y) {
+    cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x + st.char_w * 0.5f) - 1, y + st.size * 0.78f, 2, 2 }, CUI_CORNERS(1), CUI_COLOR_TEXT_MUTED);
+}
+
+static void ec_ws_tab(cui_ctx *ui, float x, float y, float w) {   /* a line as far as the tab stop, with its end marked */
+    float mid = y + st.size * 0.55f, x2 = x + w - 3;
+    if (x2 > x + 2) cui_draw_rect(ui, (cui_rect){ x + 2, mid, x2 - x - 2, 1 }, CUI_CORNERS(0), CUI_COLOR_TEXT_MUTED);
+    ec_ws_space(ui, x2 - st.char_w * 0.5f, y);
+}
+
+static void ec_ws_break(cui_ctx *ui, float x, float y) {          /* the line ends here: a short line turning down */
+    float ym = y + st.size * 0.72f;
+    cui_draw_rect(ui, (cui_rect){ x + 1, ym, 7, 1 }, CUI_CORNERS(0), CUI_COLOR_TEXT_MUTED);
+    cui_draw_rect(ui, (cui_rect){ x + 1, ym - 4, 1, 5 }, CUI_CORNERS(0), CUI_COLOR_TEXT_MUTED);
+}
+
+/* Draw the bytes [from, to) of a line, which begin at the line's column
+ * `col`, at x. The tokens are the line's, told from its start. */
+static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, size_t from, size_t to, int col, float x, float y, const ec_token *tok, size_t ntok) {
     const ec_doc *d = p->d;
-    size_t start = ec_doc_line_start(d, line), end = ec_doc_line_end(d, line) - (size_t)ec_doc_line_term(d, line);
-    int ts = p->v->tab_size > 0 ? p->v->tab_size : 4, col = 0;
+    size_t start = ec_doc_line_start(d, line);
+    int ts = p->v->tab_size > 0 ? p->v->tab_size : 4;
     size_t ti = 0;
     char run[512];
-    for (size_t i = start; i < end;) {
+    for (size_t i = from; i < to;) {
         uint32_t cp = 0;
         size_t len;
         int w, kind;
-        if (ec_doc_char(d, i) == '\t') { w = ts - col % ts; col += w; x += (float)w * st.char_w; i++; continue; }
+        if (ec_doc_char(d, i) == '\t') {
+            w = ts - col % ts;
+            col += w;
+            if (st.ws_tab && x + (float)w * st.char_w > st.text.x && x < st.text.x + st.text.w) ec_ws_tab(ui, x, y, (float)w * st.char_w);
+            x += (float)w * st.char_w;
+            i++;
+            continue;
+        }
         len = (size_t)ec_doc_decode(d, i, &cp);
         w = ec_char_width(cp);
         if (w == 1 && (unsigned char)ec_doc_char(d, i) >= 0x20 && (unsigned char)ec_doc_char(d, i) < 0x7F) {
             /* a run of one-cell characters that are plain to draw, up to where their colour changes */
             size_t n = 0;
             kind = ec_kind_at(tok, ntok, &ti, i - start);
-            while (i < end && n < sizeof run && ec_kind_at(tok, ntok, &ti, i - start) == kind) {
+            while (i < to && n < sizeof run && ec_kind_at(tok, ntok, &ti, i - start) == kind) {
                 char c = ec_doc_char(d, i);
                 if (c == '\t' || (unsigned char)c < 0x20 || (unsigned char)c >= 0x7F) break;
                 run[n++] = c;
                 i++;
             }
-            if (x + (float)n * st.char_w > st.text.x && x < st.text.x + st.text.w)
+            if (x + (float)n * st.char_w > st.text.x && x < st.text.x + st.text.w) {
                 cui_draw_text(ui, CUI_FONT_MONO, st.size, (cui_vec2){ ec_snap(ui, x), y }, ec_kind_color(kind), run, (int)n);
+                if (st.ws_space) for (size_t k = 0; k < n; k++) if (run[k] == ' ') ec_ws_space(ui, x + (float)k * st.char_w, y);
+            }
             col += (int)n;
             x += (float)n * st.char_w;
             continue;
@@ -157,16 +192,24 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
     ec_paint *p = (ec_paint *)user;
     const ec_view *v = p->v;
     const ec_doc *d = p->d;
-    size_t first = v->top_line, rows = (size_t)(st.text.h / (float)st.line_h) + 1, n = ec_doc_line_count(d);
-    size_t caret_line = ec_view_caret_line(v), sel_a, sel_b;
+    size_t rows = (size_t)(st.text.h / (float)st.line_h) + 1, n = ec_doc_line_count(d);
+    size_t caret_line = ec_view_caret_line(v), caret_row = ec_view_caret_row(v), sel_a, sel_b;
+    size_t line = v->top_line, srow = v->top_row, coloured = n;   /* srow is a row of `line`; `coloured`: the line the tokens were made for */
+    long caret_off;                                                 /* the caret's row, counted from the top of the view */
     bool sel = ec_view_has_sel(v);
     size_t col_first, col_last;
     int col_left, col_right;
     bool column = ec_view_column_range(v, &col_first, &col_left, &col_last, &col_right);
-    float size = st.size, ty = ((float)st.line_h - size) * 0.5f;
+    float size = st.size, ty = ((float)st.line_h - size) * 0.5f, x0 = st.text.x - (float)v->scroll_x;   /* x0: the left of column 0 of a row */
     cui_color text = CUI_COLOR_FOREGROUND, muted = CUI_COLOR_TEXT_MUTED;
     char buf[64];
+    ec_token tok[128];
+    size_t ntok = 0, match[128], match_len[128], nmatch = 0;   /* what Find is looking for, on the line being drawn */
+    bool colored = false;
     ec_view_sel(v, &sel_a, &sel_b);
+    if (line >= n) line = n ? n - 1 : 0;
+    if (srow >= ec_view_row_count(v, line)) srow = 0;           /* the top line has fewer rows than it did */
+    caret_off = ec_view_rows_between(v, line, srow, caret_line, caret_row);
     cui_wheel_region(ui, st.wheel, st.text);      /* the text area is where the wheel scrolls (and zooms) */
     cui_draw_rect(ui, (cui_rect){ r.x, r.y, r.w, r.h }, CUI_CORNERS(0), CUI_COLOR_BACKGROUND);
     if (st.gutter > 0) {                          /* the line numbers, and the line beside them */
@@ -175,24 +218,58 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
     }
     if (p->a->show_ruler) {                       /* a tick at every tab stop, longer every five */
         int ts = v->tab_size > 0 ? v->tab_size : 4;
-        float x0 = st.text.x;
+        float x0r = st.text.x;
         cui_draw_rect(ui, (cui_rect){ st.text.x, r.y, st.text.w, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_SURFACE_MUTED);
         cui_draw_rect(ui, (cui_rect){ st.text.x, r.y + (float)st.line_h - 1, st.text.w, 1 }, CUI_CORNERS(0), CUI_COLOR_BORDER_SUBTLE);
         double tab_width = (double)ts * st.char_w;
         int first_tick = (int)fmin(v->scroll_x / tab_width, INT_MAX - 1);
         for (int k = first_tick; k < INT_MAX; k++) {
-            float x = ec_snap(ui, x0 + (float)(k * tab_width - v->scroll_x));
+            float x = ec_snap(ui, x0r + (float)(k * tab_width - v->scroll_x));
             if (x > st.text.x + st.text.w) break;
             if (x >= st.text.x) cui_draw_rect(ui, (cui_rect){ x, r.y + (k % 5 ? 10.0f : 6.0f), 1, (float)st.line_h - (k % 5 ? 10.0f : 6.0f) - 1 }, CUI_CORNERS(0), CUI_COLOR_BORDER_STRONG);
         }
     }
-    for (size_t row = 0; row < rows && first + row < n; row++) {
-        size_t line = first + row, ls = ec_doc_line_start(d, line);
-        size_t le = ls + ec_view_line_len(v, line), lt = ec_doc_line_end(d, line);
-        float y = st.text.y + (float)row * (float)st.line_h;
-        if (line == caret_line && !sel && !column)           /* the line the caret is on */
+    /* the rows on the screen, from the one the view is scrolled to: with word
+     * wrap a line takes several of them, and only its first shows its number */
+    for (size_t screen = 0; screen < rows && line < n; screen++) {
+        size_t ls = ec_doc_line_start(d, line), le = ls + ec_view_line_len(v, line), lt = ec_doc_line_end(d, line);
+        size_t rs, re, next_line, next_row;
+        int indent;
+        float y = st.text.y + (float)screen * (float)st.line_h;
+        bool last;
+        ec_view_row_range(v, line, srow, &rs, &re);
+        indent = ec_view_row_indent(v, line, srow);
+        last = srow + 1 >= ec_view_row_count(v, line);
+        if (line != coloured) {                   /* the line as its syntax sees it, once for all its rows; a long line is coloured as far as this goes */
+            ec_lex_state state;
+            char line_buf[2048], hbuf[1024];
+            size_t line_n = le - ls, hlen = line_n, hi = 0, hp, hn;
+            ntok = nmatch = 0;
+            colored = false;
+            if (p->has_lx) {
+                if (line_n > sizeof line_buf - 1) line_n = sizeof line_buf - 1;
+                if (ec_lex_state_at(&p->lx, d, p->lex, line, &state)) {
+                    ec_doc_copy(d, ls, le, line_buf, sizeof line_buf);
+                    ec_syntax_line(&p->lx, line_buf, line_n, &state, tok, 128, &ntok);
+                    colored = true;
+                }
+            }
+            if (p->hl && p->hl->ok) {              /* every match of what Find is looking for */
+                if (hlen > sizeof hbuf - 1) hlen = sizeof hbuf - 1;
+                ec_doc_copy(d, ls, ls + hlen, hbuf, sizeof hbuf);
+                while (nmatch < 128 && ec_search_text(p->hl, hbuf, hlen, hi, &hp, &hn, NULL, NULL, 0)) {
+                    match[nmatch] = hp;
+                    match_len[nmatch] = hn;
+                    nmatch++;
+                    hi = hp + hn;
+                    if (hi >= hlen) break;
+                }
+            }
+            coloured = line;
+        }
+        if (line == caret_line && srow == caret_row && !sel && !column)   /* the row the caret is on */
             cui_draw_rect(ui, (cui_rect){ st.text.x, y, st.text.w, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_SURFACE_MUTED);
-        if (st.gutter > 0) {
+        if (st.gutter > 0 && srow == 0) {
             if (ec_doc_marker_has(d, line))           /* a marker on this line: the bookmark in the gutter */
                 cui_draw_rect(ui, (cui_rect){ r.x + 5, y + ((float)st.line_h - 10.0f) * 0.5f, 9, 10 },
                               CUI_CORNERS(3), CUI_COLOR_ACCENT);
@@ -203,64 +280,55 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
         }
         int left, right;
         if (column && ec_view_column_cells(v, line, &left, &right)) {
-            float x1 = fmaxf(st.text.x, st.text.x + (float)((double)left * st.char_w - v->scroll_x));
-            float x2 = fminf(st.text.x + st.text.w, st.text.x + (float)((double)right * st.char_w - v->scroll_x));
+            float x1 = fmaxf(st.text.x, x0 + (float)(left - indent) * st.char_w);
+            float x2 = fminf(st.text.x + st.text.w, x0 + (float)(right - indent) * st.char_w);
             if (x2 > x1) cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x1), y, ec_snap(ui, x2) - ec_snap(ui, x1), (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_ACCENT_SUBTLE);
-        } else if (sel && sel_b > ls && sel_a < lt && sel_a < le + (size_t)ec_doc_line_term(d, line)) {
-            /* the part of the selection on this line: from its start, or the end of the line's text */
-            float x1 = sel_a <= ls ? st.text.x : st.text.x + (float)ec_view_col(v, sel_a) * st.char_w - (float)v->scroll_x;
-            float x2 = sel_b >= lt ? st.text.x + (float)ec_view_col(v, le) * st.char_w - (float)v->scroll_x + st.char_w
-                                   : st.text.x + (float)ec_view_col(v, sel_b) * st.char_w - (float)v->scroll_x;
+        } else if (sel && sel_b > rs && sel_a < re && sel_a < le + (size_t)ec_doc_line_term(d, line)) {
+            /* the part of the selection on this row: from where it begins on the row, to where it ends or the row does */
+            float x1 = x0 + (float)(ec_view_col(v, sel_a > rs ? sel_a : rs) - indent) * st.char_w;
+            float x2 = x0 + (float)(ec_view_col(v, sel_b < re ? sel_b : re) - indent) * st.char_w;
+            if (last && sel_b >= lt) x2 += st.char_w;    /* the line break is selected as well */
             if (x1 < st.text.x) x1 = st.text.x;
             if (x2 > st.text.x + st.text.w) x2 = st.text.x + st.text.w;
             if (x2 > x1) cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x1), y, ec_snap(ui, x2) - ec_snap(ui, x1), (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_ACCENT_SUBTLE);
         }
-        ec_token tok[128];
-        size_t ntok = 0;
-        bool colored = false;
-        if (p->has_lx) {                          /* the line as its syntax sees it; a long line is coloured as far as this goes */
-            ec_lex_state state;
-            char line_buf[2048];
-            size_t line_n = le - ls;
-            if (line_n > sizeof line_buf - 1) line_n = sizeof line_buf - 1;
-            if (ec_lex_state_at(&p->lx, d, p->lex, line, &state)) {
-                ec_doc_copy(d, ls, le, line_buf, sizeof line_buf);
-                ec_syntax_line(&p->lx, line_buf, line_n, &state, tok, 128, &ntok);
-                colored = true;
-            }
+        /* a row is drawn from the left of the text area: where its first character is on its line only says which cells of the line it shows */
+        ec_draw_line(ui, p, line, rs, re, indent, x0, y + ty, colored ? tok : NULL, colored ? ntok : 0);
+        if (st.ws_break && last && lt < d->len) {  /* the line ends with a break: a mark after its last cell */
+            float xb = x0 + (float)(ec_view_col(v, le) - indent) * st.char_w;
+            if (xb >= st.text.x && xb + 8 <= st.text.x + st.text.w) ec_ws_break(ui, xb, y + ty);
         }
-        ec_draw_line(ui, p, line, st.text.x - (float)v->scroll_x, y + ty, colored ? tok : NULL, colored ? ntok : 0);
-        if (p->hl && p->hl->ok) {                 /* every match of what Find is looking for */
-            char hbuf[1024];
-            size_t hlen = le - ls, hi = 0, hp, hn;
-            if (hlen > sizeof hbuf - 1) hlen = sizeof hbuf - 1;
-            ec_doc_copy(d, ls, ls + hlen, hbuf, sizeof hbuf);
-            while (ec_search_text(p->hl, hbuf, hlen, hi, &hp, &hn, NULL, NULL, 0)) {
-                float x1 = st.text.x + (float)ec_view_col(v, ls + hp) * st.char_w - (float)v->scroll_x;
-                float x2 = st.text.x + (float)ec_view_col(v, ls + hp + hn) * st.char_w - (float)v->scroll_x;
+        for (size_t k = 0; k < nmatch; k++) {      /* the part of each match that is on this row */
+            size_t a = ls + match[k], b = a + match_len[k];
+            if (a < re && b > rs) {
+                float x1 = x0 + (float)(ec_view_col(v, a > rs ? a : rs) - indent) * st.char_w;
+                float x2 = x0 + (float)(ec_view_col(v, b < re ? b : re) - indent) * st.char_w;
                 if (x2 > st.text.x && x1 < st.text.x + st.text.w && x2 > x1)
                     cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x1), y, ec_snap(ui, x2) - ec_snap(ui, x1), (float)st.line_h }, CUI_CORNERS(2), CUI_COLOR_ACCENT_SUBTLE);
-                hi = hp + hn;
-                if (hi >= hlen) break;
             }
         }
-        if (p->brace && ((p->brace_from >= ls && p->brace_from < lt) || (p->brace_to >= ls && p->brace_to < lt))) {
-            /* a frame around each of the pair */
+        if (p->brace) {                            /* a frame around each of the pair, on the row that shows it */
             const size_t ends[2] = { p->brace_from, p->brace_to };
             for (int k = 0; k < 2; k++) {
-                if (ends[k] >= ls && ends[k] < lt)
-                    cui_draw_rect_border(ui, (cui_rect){ ec_snap(ui, st.text.x + (float)ec_view_col(v, ends[k]) * st.char_w - (float)v->scroll_x), y,
+                if (ends[k] >= rs && ends[k] < re)
+                    cui_draw_rect_border(ui, (cui_rect){ ec_snap(ui, x0 + (float)(ec_view_col(v, ends[k]) - indent) * st.char_w), y,
                                                          st.char_w, (float)st.line_h }, CUI_CORNERS(3), CUI_COLOR_ACCENT_SUBTLE, CUI_COLOR_ACCENT, 1);
             }
         }
+        next_line = line;
+        next_row = srow;
+        ec_view_rows_move(v, line, srow, 1, &next_line, &next_row);
+        if (next_line == line && next_row == srow) break;   /* the last row of the document */
+        line = next_line;
+        srow = next_row;
     }
-    if (p->focused && st.gutter > 0) {            /* a mark in the gutter beside the caret's line */
-        float y = st.text.y + (float)(caret_line - first) * (float)st.line_h;
+    if (p->focused && st.gutter > 0 && caret_off >= 0) {     /* a mark in the gutter beside the caret's row */
+        float y = st.text.y + (float)caret_off * (float)st.line_h;
         cui_draw_rect(ui, (cui_rect){ r.x, y, 3, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_ACCENT);
     }
-    if (p->focused && cui_caret_visible(ui) && caret_line >= first && caret_line < first + rows) {
-        float x = st.text.x + (float)((double)ec_view_caret_col(v) * st.char_w - v->scroll_x);
-        float y = st.text.y + (float)(caret_line - first) * (float)st.line_h;
+    if (p->focused && cui_caret_visible(ui) && caret_off >= 0 && (size_t)caret_off < rows) {
+        float x = x0 + (float)ec_view_caret_x(v) * st.char_w;
+        float y = st.text.y + (float)caret_off * (float)st.line_h;
         cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x) - 0.75f, y, 1.5f, (float)st.line_h }, CUI_CORNERS(0.75f), CUI_COLOR_FOREGROUND);
     }
 }
@@ -312,6 +380,7 @@ bool ec_editor_key(ec_view *v, int mods, int key) {
         case CUI_KEY_DELETE: ec_view_delete(v); return true;
         case CUI_KEY_ENTER: ec_view_newline(v); return true;
         case CUI_KEY_TAB:
+            if (ec_view_clip_step(v, shift)) return true;
             if (shift) ec_view_indent(v, -1);     /* Shift+Tab takes a level of indentation away */
             else ec_view_tab(v);
             return true;
@@ -357,21 +426,37 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
     st.line_h = (int)(m.height * (float)(a->prefs.line_spacing / 100.0) + 0.5f);
     st.gutter = a->show_line_numbers ? (int)((float)(ec_digits(n) + 2) * st.char_w + 12) : 0;
     st.ruler_h = a->show_ruler ? st.line_h : 0;
+    st.ws_tab = a->show_ws_tabs;
+    st.ws_space = a->show_ws_spaces;
+    st.ws_break = a->show_ws_break;
     st.text = (cui_rect){ r.x + (float)st.gutter, r.y + (float)st.ruler_h, r.w - (float)st.gutter, r.h - (float)st.ruler_h };
     v->m.line_h = st.line_h;
     v->m.char_w = (int)ceilf(st.char_w);
     v->m.view_h = (int)st.text.h;
     v->m.view_w = (int)st.text.w;
-    /* how far the text goes sideways: the longest line in view (and a little more) */
+    if (st.char_w > 0) v->wrap_cells = (int)fmin(st.text.w / st.char_w, INT_MAX);   /* a row wrapped at the window edge is as wide as the text area */
+    if (v->top_line < n && v->top_row >= ec_view_row_count(v, v->top_line)) v->top_row = 0;   /* the top line has fewer rows than it did */
+    /* how far the text goes sideways: the longest row in view (and a little more) */
     {
         int widest = 0;
         size_t last = n < v->top_line + 200 ? n : v->top_line + 200;
-        for (size_t l = v->top_line; l < last; l++) { int w = ec_view_col(v, ec_doc_line_start(d, l) + ec_view_line_len(v, l)); if (w > widest) widest = w; }
+        for (size_t l = v->top_line; l < last; l++) {
+            size_t rows = ec_view_row_count(v, l), k, rs, re;
+            int left, right;
+            bool column = ec_view_column_range(v, &rs, &left, &re, &right) && left < right;   /* a column selection counts from where each row begins */
+            for (k = 0; k < rows; k++) {
+                int indent = ec_view_row_indent(v, l, k), w = indent + ec_view_row_width(v, l, k);
+                if (column && l >= rs && l <= re && right - indent > w) w = right - indent;
+                if (w > widest) widest = w;
+            }
+        }
         st.max_scroll = ec_editor_scroll_limit(widest);
-        int column = ec_view_caret_col(v);
+        int column = ec_view_caret_x(v);
         ec_column_mode mode = ec_view_column_mode(v);
         if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) {
-            if (v->column.origin_col > column) column = v->column.origin_col;
+            /* the other corner of the rectangle, on the row it is drawn */
+            int other = v->column.origin_col - ec_view_row_indent(v, v->column.origin_line, ec_view_row_at(v, v->column.origin_line, v->column.origin_col));
+            if (other > column) column = other;
         }
         int caret_limit = ec_editor_scroll_limit(column);
         if (caret_limit > st.max_scroll) st.max_scroll = caret_limit;
@@ -393,7 +478,8 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
     }
     if (v->scroll_x > st.max_scroll) v->scroll_x = st.max_scroll;
     if (v->scroll_x < 0) v->scroll_x = 0;
-    if (v->top_line + 1 > n) v->top_line = n - 1;
+    if (v->wrap == EC_WRAP_WINDOW && !ec_view_virtual_cells(v)) v->scroll_x = 0;   /* every row is as wide as the window: nothing to scroll to */
+    if (v->top_line + 1 > n) { v->top_line = n - 1; v->top_row = 0; }
 
     /* what the painter needs: it runs when the frame is laid out, on a copy of this */
     focused = cui_component_has_input(ui, id);
@@ -458,8 +544,9 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
     st.hover_x = pointer_x;
     st.hover_y = pointer_y;
 
-    /* The caret can cross cells without changing its byte offset. */
-    int column = ec_view_caret_col(v);
+    /* The caret can cross cells without changing its byte offset. Its place is
+     * told from the start of its row. */
+    int column = ec_view_caret_x(v);
     if (v->caret != st.seen_caret || v->anchor != st.seen_anchor || column != st.seen_column) {
         bool moved = v->caret != st.seen_caret || column != st.seen_column;
         st.seen_caret = v->caret;
@@ -483,8 +570,9 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
     }
 
     if (focused) {
-        float x = st.text.x + (float)((double)ec_view_caret_col(v) * st.char_w - v->scroll_x);
-        float y = st.text.y + ((float)ec_view_caret_line(v) - (float)v->top_line) * (float)st.line_h;
+        long caret_off = ec_view_rows_between(v, v->top_line, v->top_row, ec_view_caret_line(v), ec_view_caret_row(v));   /* the caret's row, counted from the top of the view */
+        float x = st.text.x + (float)((double)ec_view_caret_x(v) * st.char_w - v->scroll_x);
+        float y = st.text.y + (float)caret_off * (float)st.line_h;
         cui_rect anchor = { x, y, 1, (float)st.line_h };
         /* A scroll can hide the caret. Keep the reported position within the
          * editor, never at a wrapped unsigned row coordinate. */

@@ -55,16 +55,18 @@ static void ec__put_utf8(char *dst, size_t *n, uint32_t cp) {
     }
 }
 
-/* UTF-16 to UTF-8. An unpaired surrogate becomes U+FFFD, like in a browser. */
+/* UTF-16 to UTF-8. An unpaired surrogate becomes U+FFFD, like in a browser.
+ * The byte order mark is passed over when the file begins with one. */
 static char *ec__utf16_to_utf8(const unsigned char *s, size_t n, int be, size_t *out_len) {
-    char *out = (char *)malloc(n + 1);   /* UTF-8 is never longer than one byte per UTF-16 half */
+    char *out = (char *)malloc(n / 2 * 3 + 4);   /* every two bytes are one unit, which takes at most three in UTF-8 (a pair of surrogates: four bytes either way) */
     if (!out) return NULL;
-    size_t i = (n >= 2) ? 2 : n, o = 0;   /* skip the BOM */
+    size_t i = 0, o = 0;
+    if (n >= 2 && ((be && s[0] == 0xFE && s[1] == 0xFF) || (!be && s[0] == 0xFF && s[1] == 0xFE))) i = 2;   /* the mark */
     while (i + 1 < n) {
-        uint32_t u = be ? ((uint32_t)s[i] << 8 | s[i + 1]) : ((uint32_t)s[i + 1] << 8 | s[i]);
+        uint32_t u = be ? ((uint32_t)s[i] << 8 | s[i + 1]) : (uint32_t)s[i + 1] << 8 | s[i];
         i += 2;
         if (u >= 0xD800 && u <= 0xDBFF && i + 1 < n) {
-            uint32_t lo = be ? ((uint32_t)s[i] << 8 | s[i + 1]) : ((uint32_t)s[i + 1] << 8 | s[i]);
+            uint32_t lo = be ? ((uint32_t)s[i] << 8 | s[i + 1]) : (uint32_t)s[i + 1] << 8 | s[i];
             if (lo >= 0xDC00 && lo <= 0xDFFF) {
                 u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
                 i += 2;
@@ -104,7 +106,54 @@ static char *ec__utf8_to_utf16(const char *s, size_t n, int be, size_t *out_len)
     return (char *)out;
 }
 
+/* What the file holds as UTF-8. `forced` is an encoding to read it as, or
+ * (ec_enc)-1 to have it found from the file: the byte order mark, then UTF-8,
+ * then the system code page. Text that is not valid in the encoding is
+ * refused. `enc` is what the file was read as. */
+static bool ec__decode(const unsigned char *raw, size_t n, ec_enc forced, ec_enc *enc, char **text, size_t *tlen, bool *owned, char *err, size_t err_cap) {
+    bool bom = n >= 2 && ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw[0] == 0xFE && raw[1] == 0xFF));
+    bool utf8_bom = n >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF;
+    bool find = forced == (ec_enc)-1;
+    *text = NULL;
+    *tlen = 0;
+    *owned = false;
+    if (forced == EC_ENC_UTF16LE || (find && !utf8_bom && raw[0] == 0xFF && raw[1] == 0xFE)) {
+        *enc = EC_ENC_UTF16LE;
+        *text = ec__utf16_to_utf8(raw, n, 0, tlen);
+        *owned = *text != NULL;
+    } else if (forced == EC_ENC_UTF16BE || (find && !utf8_bom && bom)) {
+        *enc = EC_ENC_UTF16BE;
+        *text = ec__utf16_to_utf8(raw, n, 1, tlen);
+        *owned = *text != NULL;
+    } else if (forced == EC_ENC_SYSTEM || (find && !utf8_bom && !ec_utf8_valid((const char *)raw, n))) {
+        /* the system code page, through the converter the platform layer registered */
+        *enc = EC_ENC_SYSTEM;
+        if (ec__to_utf8) {
+            *owned = ec__to_utf8((const char *)raw, n, text, tlen);
+            if (!*owned) *text = NULL;
+        }
+        if (!*text) ec__err(err, err_cap, "The file is not UTF-8 and no system code page converter is available.");
+    } else {
+        /* UTF-8: with the byte order mark when the file has one */
+        size_t skip = utf8_bom ? 3 : 0;
+        if (!ec_utf8_valid((const char *)raw + skip, n - skip)) {
+            ec__err(err, err_cap, "The file is not valid UTF-8: Reload As with the encoding it was written in.");
+            return false;
+        }
+        *enc = find ? (utf8_bom ? EC_ENC_UTF8_BOM : EC_ENC_UTF8) : forced;
+        *text = (char *)raw + skip;
+        *tlen = n - skip;
+    }
+    return *text != NULL;
+}
+
 bool ec_doc_load(ec_doc *d, const char *path, char *err, size_t err_cap) {
+    return ec_doc_load_as(d, path, (ec_enc)-1, err, err_cap);
+}
+
+/* Reload As: the file read again as `enc` (EC_ENC_SYSTEM: through the
+ * registered converter), whatever a byte order mark or a guess would say. */
+bool ec_doc_load_as(ec_doc *d, const char *path, ec_enc enc, char *err, size_t err_cap) {
     ec__err(err, err_cap, "");
     FILE *f = ec__open(path, "rb");
     if (!f) { ec__err(err, err_cap, "The file could not be opened."); return false; }
@@ -121,46 +170,19 @@ bool ec_doc_load(ec_doc *d, const char *path, char *err, size_t err_cap) {
 
     char *text = NULL;
     size_t tlen = 0;
-    ec_enc enc = EC_ENC_UTF8;
     bool owned = false;
-    if (n >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) {
-        enc = EC_ENC_UTF8_BOM;
-        text = (char *)raw + 3;
-        tlen = n - 3;
-    } else if (n >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) {
-        enc = EC_ENC_UTF16LE;
-        text = ec__utf16_to_utf8(raw, n, 0, &tlen);
-        owned = true;
-    } else if (n >= 2 && raw[0] == 0xFE && raw[1] == 0xFF) {
-        enc = EC_ENC_UTF16BE;
-        text = ec__utf16_to_utf8(raw, n, 1, &tlen);
-        owned = true;
-    } else if (ec_utf8_valid((const char *)raw, n)) {
-        enc = EC_ENC_UTF8;
-        text = (char *)raw;
-        tlen = n;
-    } else {
-        /* not UTF-8: a file in the system code page, when we know how to read it */
-        enc = EC_ENC_SYSTEM;
-        if (ec__to_utf8) {
-            owned = ec__to_utf8((const char *)raw, n, &text, &tlen);
-            if (!owned) text = NULL;
-        }
-        if (!text) {
-            free(raw);
-            ec__err(err, err_cap, "The file is not UTF-8 and no system code page converter is available.");
-            return false;
-        }
-    }
-
-    ok = ec_doc_set_text(d, text, tlen);
-    if (!owned) text = NULL;
-    free(text);
+    ec_enc read_as = EC_ENC_UTF8;
+    ok = ec__decode(raw, n, enc, &read_as, &text, &tlen, &owned, err, err_cap);
+    if (ok) ok = ec_doc_set_text(d, text, tlen);
+    if (owned) free(text);
     free(raw);
-    if (!ok) { ec__err(err, err_cap, "Out of memory."); return false; }
+    if (!ok) {
+        if (err && err_cap && !err[0]) ec__err(err, err_cap, "Out of memory.");
+        return false;
+    }
     ec_eol eol = ec_doc_detect_eol(d);
     d->eol = eol == (ec_eol)-1 ? ec__platform_eol() : eol;
-    d->enc = enc;
+    d->enc = read_as;
     d->modified = false;
     d->read_only = false;
     return ec_doc_set_path(d, path);
@@ -170,8 +192,18 @@ bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap) {
     ec__err(err, err_cap, "");
     char *text = ec_doc_slice(d, 0, d->len);
     if (!text) { ec__err(err, err_cap, "Out of memory."); return false; }
+    bool ok = ec_doc_save_text(d, text, d->len, path, err, err_cap);
+    free(text);
+    return ok;
+}
+
+/* Writes `text` as the document's file, in its encoding: what ec_doc_save
+ * does with other text in place of the document's (Save wrapped lines with
+ * CR/LF). The document itself is not changed, only marked saved. */
+bool ec_doc_save_text(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap) {
+    ec__err(err, err_cap, "");
     const char *bytes = text;
-    size_t n = d->len;
+    size_t n = len;
     char *owned = NULL, *bom = NULL;
     switch (d->enc) {
     case EC_ENC_UTF8_BOM:
@@ -189,11 +221,11 @@ bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap) {
         break;
     case EC_ENC_SYSTEM:
         if (ec__from_utf8) {
-            if (!ec__from_utf8(text, d->len, &owned, &n)) owned = NULL;
+            if (!ec__from_utf8(text, len, &owned, &n)) owned = NULL;
             bytes = owned;
         } else {
             /* without a converter only text that is the same in every code page can be written */
-            for (size_t i = 0; i < d->len; i++) {
+            for (size_t i = 0; i < len; i++) {
                 if ((unsigned char)text[i] >= 0x80) { owned = (char *)text; bytes = NULL; break; }
             }
         }
@@ -214,7 +246,6 @@ bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap) {
     }
     if (owned != text) free(owned);
     free(bom);
-    free(text);
     if (!ok) return false;
     d->modified = false;
     return ec_doc_set_path(d, path);

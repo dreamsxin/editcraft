@@ -202,10 +202,10 @@
     X(EC_VIEW_RULER, "Ruler", V, "Alt+Shift+R", 1) \
     X(EC_VIEW_LINE_NUMBER, "Line Number", V, "Ctrl+Shift+L", 1) \
     X(EC_VIEW_INDENT_GUIDE, "Indent Guide", V, NULL, 0) \
-    X(EC_VIEW_WS_TABS, "Tabs", V, "Alt+Shift+I", 0) \
-    X(EC_VIEW_WS_SPACES, "Spaces", V, "Alt+Shift+K", 0) \
-    X(EC_VIEW_WS_LINE_BREAK, "Line Break", V, "Alt+Shift+L", 0) \
-    X(EC_VIEW_WS_ALL, "All", V, "Alt+Shift+O", 0) \
+    X(EC_VIEW_WS_TABS, "Tabs", V, "Alt+Shift+I", 1) \
+    X(EC_VIEW_WS_SPACES, "Spaces", V, "Alt+Shift+K", 1) \
+    X(EC_VIEW_WS_LINE_BREAK, "Line Break", V, "Alt+Shift+L", 1) \
+    X(EC_VIEW_WS_ALL, "All", V, "Alt+Shift+O", 1) \
     X(EC_VIEW_FOLDING_USE, "Use Code Folding", V, NULL, 0) \
     X(EC_VIEW_FOLDING_COLLAPSE, "Collapse", V, "Ctrl+Num -", 0) \
     X(EC_VIEW_FOLDING_EXPAND, "Expand", V, "Ctrl+Num +", 0) \
@@ -225,8 +225,8 @@
     X(EC_SEARCH_FIND_PREVIOUS_WORD, "Find Previous Word", E, "Ctrl+Shift+F3", 1) \
     X(EC_SEARCH_FIND_IN_FILES, "Find in Files", E, "Ctrl+Shift+F", 1) \
     X(EC_SEARCH_WEB, "Search Web", E, "Shift+F8", 0) \
-    X(EC_SEARCH_GO_LINE, "Go to Line/Offset", E, "Ctrl+G", 0) \
-    X(EC_SEARCH_GO_COLUMN, "Go to Column", E, "Ctrl+Shift+G", 0) \
+    X(EC_SEARCH_GO_LINE, "Go to Line/Offset", E, "Ctrl+G", 1) \
+    X(EC_SEARCH_GO_COLUMN, "Go to Column", E, "Ctrl+Shift+G", 1) \
     X(EC_SEARCH_GO_URL, "Go to URL", E, "F8", 0) \
     X(EC_SEARCH_GO_BACK_ENABLE, "Enable Go Back/Forward", E, NULL, 0) \
     X(EC_SEARCH_GO_BACK, "Go Back", E, "Alt+,", 0) \
@@ -249,11 +249,11 @@
     X(EC_SEARCH_NEXT_FUNCTION, "Next Function", E, "Alt+F11", 1) \
     X(EC_SEARCH_PREV_FUNCTION, "Prev Function", E, "Alt+Shift+F11", 1) \
     /* Document */ \
-    X(EC_DOC_WORD_WRAP, "Word-wrap", V, "Ctrl+Shift+W", 0) \
+    X(EC_DOC_WORD_WRAP, "Word-wrap", V, "Ctrl+Shift+W", 1) \
     X(EC_DOC_AUTO_INDENT, "Auto Indent", V, NULL, 1) \
     X(EC_DOC_AUTO_COMPLETION, "Auto Completion", V, NULL, 0) \
-    X(EC_DOC_WORD_WRAP_OPTIONS, "Word-warp Options", V, NULL, 0) \
-    X(EC_DOC_TAB_INDENT, "Tab/Indent", V, NULL, 0) \
+    X(EC_DOC_WORD_WRAP_OPTIONS, "Word-warp Options", V, NULL, 1) \
+    X(EC_DOC_TAB_INDENT, "Tab/Indent", V, NULL, 1) \
     X(EC_DOC_FUNCTION_PATTERN, "Function Pattern", V, NULL, 1) \
     X(EC_DOC_COLUMN_MARKER_SET, "Set Column Marker", V, NULL, 0) \
     X(EC_DOC_COLUMN_MARKER_SHOW, "Show Column Marker", V, "Alt+Shift+M", 0) \

@@ -1,13 +1,13 @@
 # AGENTS.md — EditCraft 工作区说明
 
-EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-11-29）：M0 已验收；M1 的 WP-11..19 功能与基线工作已交付，147 条命令就绪，Debug/Release 各五套测试通过。启动 <200 ms 尚未稳定达标。M2 已启动：Preferences 的 Settings & Syntax 页首个切片支持新增、编辑、删除自定义文件类型，持久化名称、扩展名、STX/Host STX 与行注释。Func Pattern 可按文件类型保存函数识别规则。ACP、配色等仍待实现。已支持基本列选区、Fill Selection 的 Insert、Replace 和 Repeat 模式、Virtual Space、Fixed Column Paste、Function List、Document Template 和 Cliptext 载入与插入。多输入点和自动换行布局中的列选仍待实施。权威进度见 `docs/07-实施路线.md` §3 与 §6。
+EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-05）：M0 已验收；M1 的 WP-11..19 已交付，02 矩阵 P0·M1 尚余 13 条未就绪（`docs/07` §3 WP-20；第二批的核心层已备好，命令待接线），156 条命令就绪，Debug/Release 各五套测试通过。启动 <200 ms 尚未稳定达标。M2 已启动：Preferences 的 Settings & Syntax 页首个切片支持新增、编辑、删除自定义文件类型，持久化名称、扩展名、STX/Host STX 与行注释。Func Pattern 可按文件类型保存函数识别规则。ACP、配色等仍待实现。已支持基本列选区、Fill Selection 的 Insert、Replace 和 Repeat 模式、Virtual Space、Fixed Column Paste、Function List、Document Template 和 Cliptext 多库管理、插入和多热点跳转。已支持自动换行（窗口边缘或格式列，可按 CR/LF 保存折行）、按文件类型的 Tab/Indent、Go to Line/Offset 与 Go to Column、空白符标记。多输入点和换行布局下的列选区仍待实施。权威进度见 `docs/07-实施路线.md` §3 与 §6。
 
 ## 构建与测试（Git Bash / Win32）
 
 ```bash
 cmake -S . -B build && cmake --build build --config Debug   # MSVC /W4 零警告是门禁；assets/ 会复制到 build/Debug/
 ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、ec_syntax、ec_search、selftest 五套
-build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 39 张界面 PNG
+build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 42 张界面 PNG
 build/Debug/editcraft.exe [文件...]                           # 真实窗口；程序旁有 config/ 即便携模式
 build/Debug/test_ec_syntax.exe <某个.stx>                     # 打印一个语法文件的解析结果
 powershell -File tools/perf_win32.ps1                         # Debug/Release Win32 性能复测
@@ -31,9 +31,13 @@ cmake --build build-cui --config Debug && ctest --test-dir build-cui -C Debug   
 - **CUI 修改规则**：只做加法或修缺陷，不改既有 API 行为；每项登记 `third_party/README.md`（C-1..C-4）并带 CUI 套件内的新测试；配套脚本 `tools/cui_local_changes.sh` 生成对上游的差异补丁。
 - **核心层 API 的语义以测试为准**：发现调用方用错了，改调用方，不要改语义（例：`ec_doc_copy` 返回的是**整个区间的长度**而不是已拷贝的字节数，`test_ec_doc` 锁定了这一点）。
 - **语法高亮**：`.stx` 解析与词法在 `src/core/ec_syntax*.c`（纯 C99，`test_ec_syntax` 用"逐字节着色图"断言）；文件类型表与语法文件查找在 `src/app/filetype.c`；`assets/syntax/*.stx` 是**本项目自写**的关键字表——ES-Computing 的 `.stx` 版权不属我们，不得拷入仓库。语法颜色一律映射到 CUI 主题色槽，不写死 RGB。
+- **自动换行**：布局在 `src/core/ec_view_wrap.c`。显示行的绘制、命中、输入法锚点一律用 `ec_view_caret_row`/`ec_view_caret_x`，不用 `ec_view_row_of`（折行边界处两者不同，见 `docs/04` §5.6）。`ec_view_init` 只用于还不是视图的内存；文档关闭/替换/重载处要 `ec_view_rows_free`（与 `ec_lex_cache_free` 并列）。
+- **对话框**：命令能打开的对话框要加进 `ec_dialog_opened`，否则打开的那一帧编辑器会抢回键盘；内容用 `cui_push_id_int(代号)` 包一层，否则第二次打开时输入框拿不到键盘；CUI 输入框有键盘时第一下 Esc 只离开输入框。Tab/Indent 的设置属于文件类型（`ec_file_type_tab_indent`/`ec_file_type_set_tab_indent`），不属于文档。
 - **`ec_document` 按值搬动**（页签重排/关闭时的 memmove），里面的指针字段（`view.doc`、`lex.doc`）靠 `ec_relink` 重新接上；给它加指针字段时要同步改 `ec_relink`，并在关闭/替换/重载文档时释放。
 - **查找替换的分层**：匹配与替换逻辑在核心层 `src/core/ec_search.c`（正则引擎由应用层 `ec_find_init()` 注入）；面板 UI 在 `src/app/find.c`，叠放在主窗口的 `CUI_STACK` 上（`ec_app_frame`）；Replace All 必须保持在**一个复合撤销步**里（`ec_doc_begin_step/end_step`），且从最后一行往前替换。
-- **期望值不要手数**（见下）；改 `ec_doc_line_end` 相关代码先确认它**含**终止符（`ec_doc_line_term` 是 0/1/2 字节）。
+- 实机冒烟只向程序窗口投递消息（`WM_SETFOCUS`、鼠标、`WM_KEYDOWN`、`WM_CHAR`），**不要用 `SendKeys`**：它是全局输入，窗口不在前台时按键会落到别的前台窗口。投递的修饰键不被识别，快捷键改走菜单点击；鼠标的移动、按下、抬起之间留出帧间隔。
+- 用脚本改文件要保持行尾：`src/app/filetype.c` 在工作区是 CRLF，其余多为 LF（`git ls-files --eol` 可查）。
+- **期望值不要手数**（见下）；改 `ec_doc_line_end` 相关代码先确认它**含**终止符（`ec_doc_line_term` 是 0/1/2 字节）。`ec_utf8_next` 返回下一个字符的**位置**而不是长度（取长度要减去起点）；以换行结尾的文档其后还有一个空的末行，按行处理整篇文档时要把它排除。
 
 ## 文档集（docs/，中文）
 

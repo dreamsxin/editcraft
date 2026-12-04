@@ -197,6 +197,12 @@ bool ec_session_load(ec_app *a) {
     bool templates_seen = false;
     int row;
     while ((row = ec_ini_next(&ini)) != 0) {
+        if (strcmp(ini.section, "cliptext") == 0) {
+            if (row == 1 && strcmp(ini.key, "library") == 0) ec_cliptext_register(&a->cliptext, ini.value);
+            else if (row == 1 && strcmp(ini.key, "active") == 0 && strlen(ini.value) < sizeof a->cliptext.restore_path)
+                snprintf(a->cliptext.restore_path, sizeof a->cliptext.restore_path, "%s", ini.value);
+            continue;
+        }
         if (strcmp(ini.section, "templates") == 0) {
             if (!templates_seen) {
                 a->prefs.templates.count = 0;
@@ -226,6 +232,12 @@ bool ec_session_load(ec_app *a) {
             else if (strcmp(ini.key, "tabs") == 0) a->show_tabs = ec_flag(ini.value, a->show_tabs);
             else if (strcmp(ini.key, "line_numbers") == 0) a->show_line_numbers = ec_flag(ini.value, a->show_line_numbers);
             else if (strcmp(ini.key, "ruler") == 0) a->show_ruler = ec_flag(ini.value, a->show_ruler);
+            else if (strcmp(ini.key, "white_space") == 0) {   /* the marks shown: 1 tabs, 2 spaces, 4 line breaks */
+                long marks = ec_long(ini.value, 0);
+                a->show_ws_tabs = (marks & 1) != 0;
+                a->show_ws_spaces = (marks & 2) != 0;
+                a->show_ws_break = (marks & 4) != 0;
+            }
             else if (strcmp(ini.key, "virtual_space") == 0) a->allow_virtual_space = ec_flag(ini.value, a->allow_virtual_space);
             else if (strcmp(ini.key, "zoom_wheel") == 0) a->zoom_ctrl_wheel = ec_flag(ini.value, a->zoom_ctrl_wheel);
             else if (strcmp(ini.key, "active") == 0) active = (int)ec_long(ini.value, -1);
@@ -365,6 +377,7 @@ bool ec_session_save(ec_app *a) {
             a->show_toolbar ? 1 : 0, a->show_status_bar ? 1 : 0, a->show_tabs ? 1 : 0, a->show_line_numbers ? 1 : 0,
             a->show_ruler ? 1 : 0, a->zoom_ctrl_wheel ? 1 : 0, (int)(a->font_size + 0.5f), a->active);
     fprintf(f, "virtual_space=%d\n", a->allow_virtual_space ? 1 : 0);
+    fprintf(f, "white_space=%d\n", (a->show_ws_tabs ? 1 : 0) | (a->show_ws_spaces ? 2 : 0) | (a->show_ws_break ? 4 : 0));
     fprintf(f, "\n[preferences]\nreload_files=%d\nreload_buffers=%d\ncreate_document=%d\nline_spacing=%.0f\ndefault_eol=%d\ndefault_encoding=%d\n",
             a->prefs.reload_files, a->prefs.reload_buffers, a->prefs.create_document,
             a->prefs.line_spacing, a->prefs.eol, a->prefs.encoding);
@@ -376,6 +389,13 @@ bool ec_session_save(ec_app *a) {
             const ec_function_profile *profile = &a->prefs.function_profiles[i];
             fprintf(f, "type=%s\t%d\t%s\n", profile->name, profile->partial ? 1 : 0, profile->pattern);
         }
+    }
+    if (a->cliptext.count) {
+        const ec_cliptext *clips = &a->cliptext;
+        const char *active_path = clips->restore_path;
+        if (clips->initialized) active_path = clips->active >= 0 ? clips->libraries[clips->active] : "";
+        fprintf(f, "\n[cliptext]\nactive=%s\n", active_path);
+        for (int i = 0; i < clips->count; i++) fprintf(f, "library=%s\n", clips->libraries[i]);
     }
     fprintf(f, "\n[templates]\n");
     for (int i = 0; i < a->prefs.templates.count; i++) {

@@ -40,6 +40,33 @@ typedef struct ec_column_selection {
 
 typedef enum ec_fill_mode { EC_FILL_INSERT, EC_FILL_REPLACE, EC_FILL_REPEAT } ec_fill_mode;
 
+typedef struct ec_clip_range { size_t start, end; } ec_clip_range;
+
+/* ---- word wrap ----
+ * With word wrap a line is shown on several rows. A row is a stretch of one
+ * line told in the line's columns (tabs expanded): it begins at the byte
+ * `start` and the column `indent`, and shows the text up to `end`. A row
+ * breaks after a blank when there is one, else before the character that
+ * does not fit; a character never is cut in two. The blanks between a row's
+ * end and the next row's start are not carried over to the next row. */
+typedef enum ec_wrap { EC_WRAP_OFF = 0, EC_WRAP_WINDOW, EC_WRAP_COLUMN } ec_wrap;
+
+typedef struct ec_wrap_row {
+    size_t start, end;          /* bytes: the text the row shows */
+    int indent;                 /* the line column the row begins at */
+    int col;                    /* the line column after the last cell it shows */
+} ec_wrap_row;
+
+/* The rows of the line laid out last: made again when the document, the line
+ * or the width changes. */
+typedef struct ec_wrap_rows {
+    size_t line;
+    uint64_t seq;               /* the document's revision it was made for */
+    int limit, tab;
+    ec_wrap_row *row;
+    size_t n, cap;
+} ec_wrap_rows;
+
 typedef struct ec_view {
     ec_doc *doc;
     size_t caret, anchor;      /* the selection runs from one to the other; equal = none */
@@ -49,13 +76,34 @@ typedef struct ec_view {
     bool allow_virtual_space;
     bool fixed_column_paste;   /* preserve the active end when pasting into a rectangle */
     ec_column_selection column;
+    ec_clip_range *clip_ranges; /* owned byte ranges, moved with the view */
+    size_t clip_count, clip_index, clip_end;
+    uint64_t clip_seq;
     int want_col;              /* the column vertical moves come back to; -1 = none */
     size_t top_line;           /* the first line shown */
     int scroll_x;              /* pixels scrolled off the left edge */
+    ec_wrap wrap;              /* Document > Word-wrap: off, at the window edge, or after a column */
+    ec_wrap wrap_last;         /* the method Word-wrap comes back to when it is turned on again */
+    bool wrap_save;            /* Word Wrap Options: the wrapped lines are saved with line breaks */
+    int wrap_col;              /* the column wrapped after (EC_WRAP_COLUMN) */
+    int wrap_cells;            /* the cells a row holds (EC_WRAP_WINDOW); the widget sets it from its width */
+    size_t top_row;            /* the row of the top line that is shown first */
+    ec_wrap_rows rows;         /* the line laid out last */
+    /* With word wrap a place can be the end of one row and the start of the
+     * next. The caret at such a place is shown at the end of the row that
+     * ends there, unless it was put there for the row that begins there (a
+     * move by rows, Home, the pointer on that row): caret_row says so while
+     * the caret is at caret_row_pos and the text is as it was. */
+    size_t caret_row_pos, caret_row;
+    uint64_t caret_row_seq;
     int tab_size;              /* columns per tab stop */
     bool use_tabs;             /* Tab inserts a tab character instead of spaces */
     bool auto_indent;          /* a new line starts with the indentation of the previous one */
+    char indent_open, indent_close, end_statement;   /* Tab/Indent: Enter after the open one indents a level more; the close
+                                                     * one typed first on a line takes a level away; Enter after the end of a
+                                                     * statement takes the indentation of the line the statement begins on. 0: none */
     bool overtype;             /* typing replaces */
+    bool sticky_select;        /* Begin/End Selection is on: every move of the caret extends the selection */
     ec_view_metrics m;
     ec_clipboard clip;
 } ec_view;
@@ -72,6 +120,10 @@ int ec_view_col(const ec_view *v, size_t pos);                    /* the column 
 int ec_view_caret_col(const ec_view *v);                         /* display column, including virtual space */
 int ec_view_virtual_cells(const ec_view *v);                     /* current virtual distance, if any */
 void ec_view_set_virtual_space(ec_view *v, bool enabled);
+/* Begin/End Selection (Edit > Select): while it is on, every move of the
+ * caret extends the selection from its anchor, Shift or not. What sets a
+ * selection outright (Select Word, Select Line, Select All) is not a move. */
+void ec_view_sticky_select(ec_view *v, bool on);
 size_t ec_view_pos_at(const ec_view *v, size_t line, int col);    /* the position closest to a column */
 int ec_view_visible_lines(const ec_view *v);
 
@@ -143,6 +195,57 @@ bool ec_view_redo(ec_view *v);
 /* the lines a selection covers (the caret's line without one); a selection
  * that ends at the start of a line does not include it */
 void ec_view_sel_lines(const ec_view *v, size_t *l1, size_t *l2);
+
+/* ---- word wrap (ec_view_wrap.c) ----
+ * Without word wrap every line is one row that begins at its first byte and
+ * column 0, so each of these comes to what its name says of a line. */
+void ec_view_set_wrap(ec_view *v, ec_wrap wrap);
+int ec_view_wrap_limit(const ec_view *v);              /* the cells a row holds; 0 without word wrap */
+size_t ec_view_row_count(const ec_view *v, size_t line);
+size_t ec_view_row_of(const ec_view *v, size_t pos);   /* the row of its line a position is shown on: where a row ends and the next begins, the row that ends */
+size_t ec_view_caret_row(const ec_view *v);            /* the row the caret is shown on */
+size_t ec_view_row_at(const ec_view *v, size_t line, int col);   /* the row the line's column `col` is on; one that begins there */
+/* what the row shows: from `start` to `end`; the row starts at the line column `indent` */
+void ec_view_row_range(const ec_view *v, size_t line, size_t row, size_t *start, size_t *end);
+int ec_view_row_indent(const ec_view *v, size_t line, size_t row);
+int ec_view_row_width(const ec_view *v, size_t line, size_t row);   /* the cells the row shows, tabs and wide characters expanded */
+int ec_view_row_col(const ec_view *v, size_t pos);     /* cells from the start of its row to a position */
+/* the position nearest to `col` cells into the row: never past what the row shows */
+size_t ec_view_row_pos(const ec_view *v, size_t line, size_t row, int col);
+/* The caret goes to `col` cells into the row, past the end of the line's text
+ * when virtual space allows that; the row is the one it is shown on. */
+void ec_view_move_to_row(ec_view *v, size_t line, size_t row, int col, bool extend);
+/* The caret, which is on `line`, is shown on `row` / on the row the column is
+ * on: said by what put it there (ec_view_move_to_column says so itself). */
+void ec_view_caret_on_row(ec_view *v, size_t row);
+void ec_view_caret_at_column(ec_view *v, size_t line, int col);
+int ec_view_caret_x(const ec_view *v);                 /* the caret's place in its row, virtual space included */
+/* `rows` visual rows away from a place (below 0: up), stopping at the first or the last row of the document */
+void ec_view_rows_move(const ec_view *v, size_t line, size_t row, long rows, size_t *out_line, size_t *out_row);
+/* how many visual rows one place is below another (above: negative) */
+long ec_view_rows_between(const ec_view *v, size_t line, size_t row, size_t to_line, size_t to_row);
+/* The text as Word Wrap Options > Save wrapped lines with CR/LF writes it:
+ * a line break where every row but the last of a line ends. malloc'd; the
+ * text as it is without word wrap. NULL when out of memory. */
+char *ec_view_wrapped_text(const ec_view *v, size_t *len);
+void ec_view_rows_free(ec_view *v);
+
+/* ---- Tools > Sort ----
+ * The lines of the selection are put in order, or those of the whole
+ * document without one; with a column selection the lines it spans are
+ * ordered by the text inside it. Only the text of the lines changes places:
+ * the line breaks stay where they were. */
+typedef struct ec_sort {
+    bool descending;           /* Order: descending instead of ascending */
+    bool case_sensitive;       /* Case sensitive */
+    bool unique;               /* Remove duplicates: of lines whose compared text is the same, the first in order stays */
+    bool numeric;              /* Numeric sort: digits at the same place in both lines are a number, compared by value */
+    int column;                /* Starting column: what precedes it (characters, counted from 1) is left out of the comparison; below 2: all of the line. Not used with a column selection */
+} ec_sort;
+/* One undo step; the caret is at the start of the sorted lines. false when
+ * there is nothing to change, the document is read only, or the memory ran
+ * out. */
+bool ec_view_sort_lines(ec_view *v, const ec_sort *sort);
 
 /* Text a line occupies: its content, without the terminator. */
 size_t ec_view_line_len(const ec_view *v, size_t line);

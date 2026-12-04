@@ -1,5 +1,6 @@
 /* Column selection and editing on the display grid. Pure C99. */
 #include "core/ec_view.h"
+#include "core/ec_cliptext.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -26,6 +27,7 @@ void ec_view_column_to(ec_view *v, size_t line, int col) {
 }
 
 void ec_view_column_start(ec_view *v, size_t line, int col) {
+    ec_view_clip_cancel(v);
     size_t count = ec_doc_line_count(v->doc);
     if (line >= count) line = count - 1;
     col = ec__column_limit(col);

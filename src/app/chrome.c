@@ -42,7 +42,10 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_EDIT_CUT: return sel && !ro;
     case EC_EDIT_COPY: return sel;
     case EC_EDIT_COLUMN_SELECT: case EC_EDIT_BEGIN_END_COLUMN:
-    case EC_SEARCH_NEXT_FUNCTION: case EC_SEARCH_PREV_FUNCTION: case EC_DOC_FUNCTION_PATTERN: return doc;
+    case EC_SEARCH_NEXT_FUNCTION: case EC_SEARCH_PREV_FUNCTION: case EC_DOC_FUNCTION_PATTERN:
+    case EC_DOC_WORD_WRAP: case EC_DOC_WORD_WRAP_OPTIONS: case EC_DOC_TAB_INDENT:
+    case EC_SEARCH_GO_LINE: case EC_SEARCH_GO_COLUMN:
+        return doc;
     case EC_EDIT_SPLIT_LINES: case EC_EDIT_REFORMAT: case EC_EDIT_ALIGN_LEFT: case EC_EDIT_ALIGN_CENTER:
     case EC_EDIT_ALIGN_RIGHT: case EC_EDIT_ALIGN_EQUAL_SIGNS:
         return doc && !ro;
@@ -99,11 +102,16 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_VIEW_ZOOM_CTRL_WHEEL: return a->zoom_ctrl_wheel;
     case EC_VIEW_SYNTAX_HIGHLIGHTING: return a->show_syntax;
     case EC_VIEW_BRACE_HIGHLIGHTING: return a->show_brace;
+    case EC_VIEW_WS_TABS: return a->show_ws_tabs;
+    case EC_VIEW_WS_SPACES: return a->show_ws_spaces;
+    case EC_VIEW_WS_LINE_BREAK: return a->show_ws_break;
+    case EC_VIEW_WS_ALL: return a->show_ws_tabs && a->show_ws_spaces && a->show_ws_break;
     default: break;
     }
     if (!d) return false;
     switch (cmd) {
     case EC_DOC_AUTO_INDENT: return d->view.auto_indent;
+    case EC_DOC_WORD_WRAP: return d->view.wrap != EC_WRAP_OFF;
     case EC_DOC_READ_ONLY: return d->doc.read_only;
     case EC_DOC_EOL_PC: return d->doc.eol == EC_EOL_CRLF;
     case EC_DOC_EOL_UNIX: return d->doc.eol == EC_EOL_LF;

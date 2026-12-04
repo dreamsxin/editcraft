@@ -5,6 +5,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 /* a growing buffer */
 typedef struct { char *p; size_t n, cap; } ec_buf;
@@ -870,4 +871,154 @@ done:
     free(hashes);
     free(order);
     return ok;
+}
+
+/* ------------------------------------------------------------- Tools > Sort ---- */
+
+typedef struct ec__sort_line {
+    const char *text;          /* the line without its line break */
+    size_t len;                /* bytes of the text */
+    size_t key, key_len;       /* what is compared: an offset in the line and a length */
+    size_t at;                /* where the line was: lines that compare equal keep their order */
+} ec__sort_line;
+
+static const ec_sort *ec__sorting;
+
+/* a letter as the other case, for comparing without regard to case */
+static uint32_t ec__fold(uint32_t cp) { return cp < 0x10000 ? (uint32_t)towlower((wint_t)cp) : cp; }
+
+/* The text compared when no column selection says otherwise: what comes
+ * after the starting column, counted in characters from 1. */
+static void ec__sort_key(ec__sort_line *line, int column) {
+    const char *s = line->text;
+    size_t n = line->len, i = 0;
+    while (column > 1 && i < n) {
+        i = ec_utf8_next(s, n, i);                    /* where the next character begins */
+        column--;
+    }
+    line->key = i;
+    line->key_len = n - i;
+}
+
+static bool ec__digit(char c) { return c >= '0' && c <= '9'; }
+
+/* The text, code point by code point; 0 when they are the same. With
+ * `numeric`, digits at the same place in both are a number: they compare by
+ * value ("b2" before "b10"), and two ways of writing one number by length
+ * ("1" before "01"). */
+static int ec__sort_text(const char *a, size_t an, const char *b, size_t bn, bool case_sensitive, bool numeric) {
+    size_t i = 0, j = 0;
+    while (i < an && j < bn) {
+        uint32_t x = 0, y = 0;
+        int sign;
+        if (numeric && ec__digit(a[i]) && ec__digit(b[j])) {
+            size_t za = i, zb = j, va, vb;
+            while (i < an && a[i] == '0') i++;       /* leading zeros are not part of the value */
+            while (j < bn && b[j] == '0') j++;
+            va = i;
+            vb = j;
+            while (i < an && ec__digit(a[i])) i++;
+            while (j < bn && ec__digit(b[j])) j++;
+            if (i - va != j - vb) return i - va < j - vb ? -1 : 1;    /* more digits that count: the larger number */
+            sign = i > va ? memcmp(a + va, b + vb, i - va) : 0;
+            if (sign) return sign < 0 ? -1 : 1;
+            if (i - za != j - zb) return i - za < j - zb ? -1 : 1;    /* one number: the shorter writing first */
+            continue;
+        }
+        i += (size_t)ec_utf8_decode(a, an, i, &x);
+        j += (size_t)ec_utf8_decode(b, bn, j, &y);
+        if (!case_sensitive) { x = ec__fold(x); y = ec__fold(y); }
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return i < an ? 1 : j < bn ? -1 : 0;
+}
+
+static int ec__sort_cmp(const void *pa, const void *pb) {
+    const ec__sort_line *a = (const ec__sort_line *)pa, *b = (const ec__sort_line *)pb;
+    const ec_sort *o = ec__sorting;
+    int sign = ec__sort_text(a->text + a->key, a->key_len, b->text + b->key, b->key_len, o->case_sensitive, o->numeric);
+    if (o->descending) sign = -sign;
+    if (!sign) sign = a->at < b->at ? -1 : a->at > b->at ? 1 : 0;   /* lines that compare equal keep their order, either way */
+    return sign;
+}
+
+/* Tools > Sort. The lines of the selection change places, or those of the
+ * document when nothing is selected; with a column selection the lines it
+ * spans are ordered by the text inside it. The line breaks stay where they
+ * were: only the text of the lines moves. false when there is nothing to do
+ * (already in order), the document is read-only, or on failure. */
+bool ec_view_sort_lines(ec_view *v, const ec_sort *sort) {
+    ec_doc *d = v->doc;
+    size_t n = ec_doc_line_count(d), l1, l2, count, i, start, end, size = 0, used = 0, kept;
+    size_t first = 0, last = 0;          /* the column selection, when there is one */
+    int left = 0, right = 0;
+    bool column = ec_view_column_range(v, &first, &left, &last, &right);
+    ec__sort_line *lines;
+    size_t *breaks;                      /* each line as it is now: where its line break is in the copy of the block, and how long it is */
+    char *text, *out;
+    ec_sort options;
+    bool same, ok;
+    if (!sort || d->read_only || n == 0) return false;
+    options = *sort;
+    if (column) l1 = first, l2 = last;
+    else if (ec_view_has_sel(v)) ec_view_sel_lines(v, &l1, &l2);
+    else l1 = 0, l2 = n - 1;
+    /* a document that ends with a line break has an empty line after it: that one is not sorted */
+    if (l2 == n - 1 && l2 > l1 && ec_doc_line_start(d, l2) == ec_doc_line_end(d, l2)) l2--;
+    count = l2 - l1 + 1;
+    start = ec_doc_line_start(d, l1);
+    end = ec_doc_line_end(d, l2);
+    lines = (ec__sort_line *)malloc(count * sizeof *lines);
+    breaks = (size_t *)malloc(count * 2 * sizeof *breaks);
+    text = ec_doc_slice(d, start, end);
+    if (!lines || !breaks || !text) { free(lines); free(breaks); free(text); return false; }
+    for (i = 0; i < count; i++) {                    /* each line points into the copy of the block */
+        size_t a = ec_doc_line_start(d, l1 + i) - start, b = ec_doc_line_end(d, l1 + i) - start, term = (size_t)ec_doc_line_term(d, l1 + i);
+        lines[i].text = text + a;
+        lines[i].len = b - a - term;
+        lines[i].at = i;
+        if (column) {                                /* the key is what the selection covers on this line */
+            size_t ka = ec_view_pos_at(v, l1 + i, left), kb = ec_view_pos_at(v, l1 + i, right);
+            lines[i].key = ka - (start + a);
+            lines[i].key_len = kb > ka ? kb - ka : 0;
+        } else ec__sort_key(lines + i, options.column);
+        breaks[2 * i] = a + lines[i].len;
+        breaks[2 * i + 1] = term;
+        size += lines[i].len + term + 1;
+    }
+    ec__sorting = &options;
+    qsort(lines, count, sizeof *lines, ec__sort_cmp);
+    ec__sorting = NULL;
+    out = (char *)malloc(size);
+    if (!out) { free(lines); free(breaks); free(text); return false; }
+    kept = 0;
+    for (i = 0; i < count; i++) {                     /* Remove duplicates: a line whose key is one already kept is left out */
+        if (options.unique && kept) {
+            ec__sort_line prev = lines[kept - 1], this = lines[i];
+            if (ec__sort_text(prev.text + prev.key, prev.key_len, this.text + this.key, this.key_len, options.case_sensitive, false) == 0) continue;
+        }
+        lines[kept++] = lines[i];
+    }
+    for (i = 0; i < kept; i++) {
+        size_t j = i + 1 < kept ? i : count - 1;     /* the last line takes the line break the block ended with, if any */
+        memcpy(out + used, lines[i].text, lines[i].len);
+        used += lines[i].len;
+        memcpy(out + used, text + breaks[2 * j], breaks[2 * j + 1]);
+        used += breaks[2 * j + 1];
+    }
+    same = used == end - start && (used == 0 || memcmp(out, text, used) == 0);
+    free(lines);
+    free(breaks);
+    free(text);
+    if (same) { free(out); return false; }
+    ec_doc_set_selection(d, v->anchor, v->caret);
+    ec_doc_break_undo(d);
+    ok = ec_doc_replace(d, start, end - start, out, used);
+    free(out);
+    if (!ok) return false;
+    v->anchor = v->caret = start;
+    v->want_col = -1;
+    v->virtual_cells = 0;
+    ec_doc_set_selection(d, v->anchor, v->caret);
+    return true;
 }

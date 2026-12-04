@@ -58,6 +58,7 @@ add_library(editcraft_core STATIC
     src/core/ec_syntax.c
     src/core/ec_syntax_lex.c
     src/core/ec_view_match.c
+    src/core/ec_view_wrap.c
     src/core/ec_search.c)
 target_include_directories(editcraft_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_core PRIVATE ec_warnings)
@@ -88,7 +89,8 @@ add_library(editcraft_app STATIC
     src/app/preferences.c
     src/app/templates.c
     src/app/session.c
-    src/app/inspect.c)
+    src/app/inspect.c
+    src/app/docopts.c)
 target_include_directories(editcraft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_app PUBLIC editcraft_core cui::cui PRIVATE ec_warnings)
 

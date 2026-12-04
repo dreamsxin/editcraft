@@ -15,6 +15,63 @@
 /* tell the document where the selection is, so that undo steps can put it back */
 static void ec__sync(ec_view *v) { ec_doc_set_selection(v->doc, v->anchor, v->caret); }
 
+static bool ec__clip_active(const ec_view *v) {
+    if (!v->clip_ranges || v->clip_seq != v->doc->edit_seq) return false;
+    const ec_clip_range *field = &v->clip_ranges[v->clip_index];
+    return v->anchor >= field->start && v->anchor <= field->end &&
+           v->caret >= field->start && v->caret <= field->end;
+}
+
+bool ec_view_clip_cancel(ec_view *v) {
+    bool active = ec__clip_active(v);
+    free(v->clip_ranges);
+    v->clip_ranges = NULL;
+    return active;
+}
+
+static void ec__clip_check(ec_view *v) {
+    if (v->clip_ranges && !ec__clip_active(v)) ec_view_clip_cancel(v);
+}
+
+/* A contained edit resizes the active field and shifts subsequent fields.
+ * Earlier fields stay fixed even when two markers share a byte position. */
+static void ec__clip_edit(ec_view *v, uint64_t previous, size_t start, size_t end, size_t inserted) {
+    if (!v->clip_ranges || previous == v->doc->edit_seq) return;
+    ec_clip_range *field = &v->clip_ranges[v->clip_index];
+    if (v->clip_seq != previous || start < field->start || end > field->end) {
+        ec_view_clip_cancel(v);
+        return;
+    }
+    size_t removed = end - start;
+    field->end = field->end - removed + inserted;
+    for (size_t i = v->clip_index + 1; i < v->clip_count; i++) {
+        v->clip_ranges[i].start = v->clip_ranges[i].start - removed + inserted;
+        v->clip_ranges[i].end = v->clip_ranges[i].end - removed + inserted;
+    }
+    v->clip_end = v->clip_end - removed + inserted;
+    v->clip_seq = v->doc->edit_seq;
+}
+
+bool ec_view_clip_step(ec_view *v, bool backwards) {
+    ec__clip_check(v);
+    if (!v->clip_ranges) return false;
+    if (backwards) {
+        if (v->clip_index == 0) return true;
+        v->clip_index--;
+    } else {
+        if (v->clip_index + 1 == v->clip_count) {
+            size_t end = v->clip_end;
+            ec_view_clip_cancel(v);
+            ec_view_select(v, end, end);
+            return true;
+        }
+        v->clip_index++;
+    }
+    ec_clip_range field = v->clip_ranges[v->clip_index];
+    ec_view_select(v, field.start, field.end);
+    return true;
+}
+
 static int ec__tab(const ec_view *v) {
     int ts = v->tab_size > 0 ? v->tab_size : 4;
     return ts > EC_MAX_TAB ? EC_MAX_TAB : ts;
@@ -58,7 +115,13 @@ void ec_view_init(ec_view *v, ec_doc *doc) {
     v->doc = doc;
     v->tab_size = 4;
     v->auto_indent = true;        /* Document > Auto Indent is on unless turned off */
+    v->indent_open = '{';         /* Tab/Indent, as EditPlus has them */
+    v->indent_close = '}';
+    v->end_statement = ';';
+    v->wrap_col = 80;             /* Word Wrap Options: the format column, as in EditPlus */
     v->want_col = -1;
+    v->wrap_last = EC_WRAP_WINDOW;   /* Word-wrap Options: at the window edge unless said otherwise */
+    v->caret_row_pos = SIZE_MAX;
     v->m.line_h = 18;
     v->m.char_w = 8;
 }
@@ -117,6 +180,10 @@ int ec_view_caret_col(const ec_view *v) {
     return cells <= INT_MAX - 1 - column ? column + cells : INT_MAX - 1;
 }
 
+void ec_view_sticky_select(ec_view *v, bool on) {
+    v->sticky_select = on;
+}
+
 void ec_view_set_virtual_space(ec_view *v, bool enabled) {
     if (v->allow_virtual_space == enabled) return;
     v->allow_virtual_space = enabled;
@@ -127,12 +194,15 @@ void ec_view_set_virtual_space(ec_view *v, bool enabled) {
 /* -------------------------------------------------------- movement */
 
 void ec_view_move(ec_view *v, size_t pos, bool extend) {
+    if (v->sticky_select) extend = true;            /* Begin/End Selection: the move extends the selection */
     if (ec_view_column_mode(v) != EC_COLUMN_MARK) ec_view_column_clear(v);
     if (pos > v->doc->len) pos = v->doc->len;
     v->caret = pos;
     v->virtual_cells = 0;
     v->want_col = -1;
+    v->caret_row_pos = SIZE_MAX;      /* a move by bytes: at the end of a row, not at the start of the next */
     if (!extend) v->anchor = pos;
+    ec__clip_check(v);
     ec__sync(v);
     ec_doc_break_undo(v->doc);
 }
@@ -152,10 +222,12 @@ void ec_view_move_to_column(ec_view *v, size_t line, int col, bool extend) {
         if (pos == end) {
             int real_col = ec_view_col(v, pos);
             if (col == INT_MAX) col--;
-            if (col > real_col) { ec__move_virtual(v, pos, col - real_col); return; }
+            if (col > real_col) { ec__move_virtual(v, pos, col - real_col); goto shown; }
         }
     }
     ec_view_move(v, pos, extend);
+shown:
+    if (v->wrap != EC_WRAP_OFF) ec_view_caret_at_column(v, line, col);   /* a column is on the row that shows it */
 }
 
 void ec_view_left(ec_view *v, bool extend) {
@@ -203,53 +275,92 @@ static size_t ec__word_right(const ec_doc *d, size_t pos) {
 void ec_view_word_left(ec_view *v, bool extend) { ec_view_move(v, ec__word_left(v->doc, v->caret), extend); }
 void ec_view_word_right(ec_view *v, bool extend) { ec_view_move(v, ec__word_right(v->doc, v->caret), extend); }
 
+/* the caret goes to `col` cells into a row: virtual space past the end of the line's text when that is allowed */
+void ec_view_move_to_row(ec_view *v, size_t line, size_t row, int col, bool extend) {
+    size_t pos = ec_view_row_pos(v, line, row, col);
+    if (v->allow_virtual_space && !extend && col > 0) {
+        size_t start, end;
+        ec__content(v->doc, line, &start, &end);
+        if (pos == end) {
+            int real_col = ec_view_row_col(v, pos);
+            if (col == INT_MAX) col--;
+            if (col > real_col) { ec__move_virtual(v, pos, col - real_col); goto shown; }
+        }
+    }
+    ec_view_move(v, pos, extend);
+shown:
+    ec_view_caret_on_row(v, row);      /* it was put there for this row */
+}
+
 /* a vertical move: every one of them returns to the column the last one left */
-static void ec__vertical(ec_view *v, size_t line, bool extend) {
-    if (v->want_col < 0) v->want_col = ec_view_caret_col(v);
+static void ec__vertical(ec_view *v, size_t line, size_t row, bool extend) {
+    if (v->want_col < 0) v->want_col = ec_view_caret_x(v);
     int col = v->want_col;
-    ec_view_move_to_column(v, line, col, extend);
+    ec_view_move_to_row(v, line, row, col, extend);
     v->want_col = col;
 }
 
+/* the row the caret is shown on */
+static void ec__caret_row(const ec_view *v, size_t *line, size_t *row) {
+    *line = ec_view_caret_line(v);
+    *row = ec_view_caret_row(v);
+}
+
 void ec_view_up(ec_view *v, bool extend) {
-    size_t line = ec_view_caret_line(v);
-    if (line > 0) ec__vertical(v, line - 1, extend);
+    size_t line, row;
+    ec__caret_row(v, &line, &row);
+    if (row > 0) ec__vertical(v, line, row - 1, extend);
+    else if (line > 0) ec__vertical(v, line - 1, ec_view_row_count(v, line - 1) - 1, extend);
 }
 
 void ec_view_down(ec_view *v, bool extend) {
-    size_t line = ec_view_caret_line(v);
-    if (line + 1 < ec_doc_line_count(v->doc)) ec__vertical(v, line + 1, extend);
+    size_t line, row;
+    ec__caret_row(v, &line, &row);
+    if (row + 1 < ec_view_row_count(v, line)) ec__vertical(v, line, row + 1, extend);
+    else if (line + 1 < ec_doc_line_count(v->doc)) ec__vertical(v, line + 1, 0, extend);
 }
 
-static size_t ec__first_non_blank(const ec_doc *d, size_t line) {
-    size_t a, b, i;
-    ec__content(d, line, &a, &b);
-    for (i = a; i < b && (ec_doc_char(d, i) == ' ' || ec_doc_char(d, i) == '\t'); i = ec_doc_next(d, i)) {}
+static size_t ec__first_non_blank(const ec_doc *d, size_t from, size_t to) {
+    size_t i = from;
+    while (i < to && (ec_doc_char(d, i) == ' ' || ec_doc_char(d, i) == '\t')) i = ec_doc_next(d, i);
     return i;
 }
 
-/* Home: the first non-blank character, then the column 0, then back */
+/* brackets of any kind, as plain characters: what a statement is read by below */
+static bool ec__opener(char c) { return c == '(' || c == '[' || c == '{'; }
+static bool ec__closer(char c) { return c == ')' || c == ']' || c == '}'; }
+
+/* Home: the first non-blank character of the row, then the start of the row, then back */
 void ec_view_home(ec_view *v, bool extend) {
-    const ec_doc *d = v->doc;
-    size_t line = ec_view_caret_line(v), fb = ec__first_non_blank(d, line);
-    ec_view_move(v, v->caret != fb ? fb : ec_doc_line_start(d, line), extend);
+    size_t line, row, start, end, fb;
+    ec__caret_row(v, &line, &row);
+    ec_view_row_range(v, line, row, &start, &end);
+    fb = ec__first_non_blank(v->doc, start, end);
+    ec_view_move(v, v->caret != fb ? fb : start, extend);
+    ec_view_caret_on_row(v, row);      /* Home is of the row the caret is shown on, and keeps it there */
 }
 
+/* End: the end of what the row shows */
 void ec_view_end(ec_view *v, bool extend) {
-    size_t a, b;
-    ec__content(v->doc, ec_view_caret_line(v), &a, &b);
-    ec_view_move(v, b, extend);
+    size_t line, row, start, end;
+    ec__caret_row(v, &line, &row);
+    ec_view_row_range(v, line, row, &start, &end);
+    ec_view_move(v, end, extend);
 }
 
-void ec_view_page_up(ec_view *v, bool extend) {
-    size_t line = ec_view_caret_line(v), page = (size_t)(ec_view_visible_lines(v) - 1);
-    ec__vertical(v, page < line ? line - page : 0, extend);
+/* a page is the rows of the view but one, up or down from the row the caret is on */
+static void ec__page(ec_view *v, bool up, bool extend) {
+    size_t line, row;
+    long page = (long)ec_view_visible_lines(v) - 1;
+    ec__caret_row(v, &line, &row);
+    if (page <= 0) return;
+    ec_view_rows_move(v, line, row, up ? -page : page, &line, &row);
+    ec__vertical(v, line, row, extend);
 }
 
-void ec_view_page_down(ec_view *v, bool extend) {
-    size_t line = ec_view_caret_line(v), last = ec_doc_line_count(v->doc) - 1, page = (size_t)(ec_view_visible_lines(v) - 1);
-    ec__vertical(v, line + page < last ? line + page : last, extend);
-}
+void ec_view_page_up(ec_view *v, bool extend) { ec__page(v, true, extend); }
+
+void ec_view_page_down(ec_view *v, bool extend) { ec__page(v, false, extend); }
 
 void ec_view_doc_home(ec_view *v, bool extend) { ec_view_move(v, 0, extend); }
 void ec_view_doc_end(ec_view *v, bool extend) { ec_view_move(v, v->doc->len, extend); }
@@ -262,6 +373,7 @@ void ec_view_select(ec_view *v, size_t a, size_t b) {
     if (b > v->doc->len) b = v->doc->len;
     v->anchor = a;
     v->caret = b;
+    ec__clip_check(v);
     v->virtual_cells = 0;
     v->want_col = -1;
     ec__sync(v);
@@ -294,25 +406,36 @@ void ec_view_select_all(ec_view *v) { ec_view_select(v, 0, v->doc->len); }
 /* -------------------------------------------------------- scrolling */
 
 void ec_view_scroll_lines(ec_view *v, int lines) {
-    long top = (long)v->top_line + lines, n = (long)ec_doc_line_count(v->doc);
-    v->top_line = (size_t)(top < 0 ? 0 : top >= n ? n - 1 : top);
+    size_t n = ec_doc_line_count(v->doc);
+    if (v->wrap != EC_WRAP_OFF) {                  /* by the rows the lines are shown on */
+        ec_view_rows_move(v, v->top_line, v->top_row, lines, &v->top_line, &v->top_row);
+        return;
+    }
+    long top = (long)v->top_line + lines;
+    v->top_line = (size_t)(top < 0 ? 0 : top >= (long)n ? n - 1 : top);
+    v->top_row = 0;
 }
 
 void ec_view_scroll_to_line(ec_view *v, size_t line) {
     size_t n = ec_doc_line_count(v->doc);
     v->top_line = line < n ? line : n - 1;
+    v->top_row = 0;
 }
 
 void ec_view_scroll_x(ec_view *v, int px) { v->scroll_x = px > 0 ? px : 0; }
 
 void ec_view_ensure_visible(ec_view *v) {
     size_t line = ec_view_caret_line(v), n = ec_doc_line_count(v->doc);
+    size_t row = ec_view_caret_row(v);
     int vis = ec_view_visible_lines(v);
-    if (line < v->top_line) v->top_line = line;
-    else if (vis > 0 && line >= v->top_line + (size_t)vis) v->top_line = line - (size_t)vis + 1;
-    if (v->top_line + 1 > n) v->top_line = n - 1;
-    if (v->m.char_w > 0 && v->m.view_w > v->m.char_w) {
-        double x = (double)ec_view_caret_col(v) * v->m.char_w;
+    long off = ec_view_rows_between(v, v->top_line, v->top_row, line, row);   /* rows from the top to the caret; negative when it is above */
+    if (off < 0) { v->top_line = line; v->top_row = row; }
+    else if (vis > 0 && off >= vis) ec_view_rows_move(v, line, row, -(vis - 1), &v->top_line, &v->top_row);
+    if (v->top_line + 1 > n) { v->top_line = n - 1; v->top_row = 0; }
+    if (v->top_row && v->top_row >= ec_view_row_count(v, v->top_line)) v->top_row = 0;   /* the top line has fewer rows than it did */
+    if (v->wrap == EC_WRAP_WINDOW && !ec_view_virtual_cells(v)) v->scroll_x = 0;       /* every row is as wide as the window */
+    else if (v->m.char_w > 0 && v->m.view_w > v->m.char_w) {
+        double x = (double)ec_view_caret_x(v) * v->m.char_w;
         double right = (double)v->scroll_x + v->m.view_w - v->m.char_w;
         if (x < v->scroll_x) v->scroll_x = (int)x;
         else if (x > right) {
@@ -323,10 +446,11 @@ void ec_view_ensure_visible(ec_view *v) {
 }
 
 void ec_view_center(ec_view *v) {
-    size_t n = ec_doc_line_count(v->doc), line = ec_view_caret_line(v);
-    size_t half = (size_t)(ec_view_visible_lines(v) / 2);
-    v->top_line = line > half ? line - half : 0;
-    if (v->top_line + 1 > n) v->top_line = n - 1;
+    size_t n = ec_doc_line_count(v->doc), line, row;
+    long half = (long)(ec_view_visible_lines(v) / 2);
+    ec__caret_row(v, &line, &row);
+    ec_view_rows_move(v, line, row, -half, &v->top_line, &v->top_row);
+    if (v->top_line + 1 > n) { v->top_line = n - 1; v->top_row = 0; }
 }
 
 /* ---------------------------------------------------------- editing */
@@ -358,6 +482,8 @@ static bool ec__put_virtual(ec_view *v, const char *text, size_t *used, int cell
 static bool ec__put(ec_view *v, const char *text, size_t len, bool pad_virtual) {
     ec_doc *d = v->doc;
     size_t a, b;
+    ec__clip_check(v);
+    uint64_t previous = d->edit_seq;
     ec_view_sel(v, &a, &b);
     int cells = ec_view_virtual_cells(v);
     if (cells && pad_virtual) {
@@ -365,7 +491,7 @@ static bool ec__put(ec_view *v, const char *text, size_t len, bool pad_virtual) 
         if (!ec__put_virtual(v, text, &len, cells)) return false;
     } else if (a != b) {
         if (!ec_doc_replace(d, a, b - a, text, len)) return false;
-    } else if (v->overtype && len > 0 && !memchr(text, '\n', len) && !memchr(text, '\r', len)) {
+    } else if (v->overtype && !v->clip_ranges && len > 0 && !memchr(text, '\n', len) && !memchr(text, '\r', len)) {
         /* overtype writes over what is there, up to the end of the line */
         size_t ca, cb, e = v->caret, i = 0;
         ec__content(d, ec_view_caret_line(v), &ca, &cb);
@@ -377,6 +503,7 @@ static bool ec__put(ec_view *v, const char *text, size_t len, bool pad_virtual) 
         ec__sync(v);
         return true;
     } else if (!ec_doc_insert(d, v->caret, text, len)) return false;
+    ec__clip_edit(v, previous, a, b, len);
     v->caret = v->anchor = a + len;
     v->virtual_cells = 0;
     v->want_col = -1;
@@ -403,11 +530,14 @@ static char *ec__normalize(const ec_doc *d, const char *text, size_t len, size_t
     return out;
 }
 
+static bool ec__type_close(ec_view *v, char close);
+
 bool ec_view_type(ec_view *v, const char *text, size_t len) {
     if (v->doc->read_only || !text) return false;
     ec_column_mode mode = ec_view_column_mode(v);
     if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED)
         return ec_view_column_replace(v, text, len);
+    if (len == 1 && text[0] == v->indent_close && ec__type_close(v, text[0])) return true;
     size_t nlen = len;
     char *norm = ec__normalize(v->doc, text, len, &nlen);
     if (nlen != len && !norm) return false;
@@ -416,27 +546,71 @@ bool ec_view_type(ec_view *v, const char *text, size_t len) {
     return ok;
 }
 
-bool ec_view_insert_clip(ec_view *v, const char *body) {
+bool ec_view_insert_clip(ec_view *v, const char *body, const char *date) {
     ec_doc *doc = v->doc;
     ec_column_mode mode = ec_view_column_mode(v);
     if (!body || !*body || doc->read_only || mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return false;
     size_t a, b;
     ec_view_sel(v, &a, &b);
-    size_t n = strlen(body), selected = b - a, length = 0, hotspot = SIZE_MAX;
-    if (selected == SIZE_MAX || n > (SIZE_MAX - selected - 1) / 2) return false;
-    char *out = malloc(2 * n + selected + 1);
-    if (!out) return false;
+    size_t n = strlen(body), date_len = date ? strlen(date) : 0;
+    size_t selected = b - a, length = 0, first = SIZE_MAX;
+    size_t factor = date_len > 4 ? date_len : 4;
+    if (selected == SIZE_MAX || n > (SIZE_MAX - selected - 1) / factor ||
+        (date_len && !ec_utf8_valid(date, date_len))) return false;
+    size_t count = 0;
+    for (size_t i = 0; i + 1 < n; i++) {
+        if (body[i] != '^') continue;
+        if (body[i + 1] == '!') count++;
+        if (body[i + 1] == '!' || body[i + 1] == '^' || body[i + 1] == '#') i++;
+    }
+    if (count > SIZE_MAX / sizeof(ec_clip_range)) return false;
+    ec_clip_range *fields = count > 1 ? malloc(count * sizeof *fields) : NULL;
+    if (count > 1 && !fields) return false;
+    char *out = malloc(n * factor + selected + 1);
+    if (!out) { free(fields); return false; }
+    size_t field_index = 0;
     const char *eol = ec_eol_bytes(doc->eol);
     size_t eol_len = ec_eol_len(doc->eol);
     for (size_t i = 0; i < n; i++) {
         if (body[i] == '^' && i + 1 < n) {
             char next = body[i + 1];
+            if (next == '@' && date) {
+                memcpy(out + length, date, date_len);
+                length += date_len;
+                i++;
+                continue;
+            }
+            if (next == '%' && i + 3 < n) {
+                uint32_t codepoint = 0;
+                size_t digits = 0;
+                while (i + 2 + digits < n && digits < 6) {
+                    unsigned char c = (unsigned char)body[i + 2 + digits];
+                    unsigned char hex = c >= '0' && c <= '9' ? (unsigned char)(c - '0') :
+                                        c >= 'A' && c <= 'F' ? (unsigned char)(c - 'A' + 10) :
+                                        c >= 'a' && c <= 'f' ? (unsigned char)(c - 'a' + 10) : 255;
+                    if (hex > 15) break;
+                    codepoint = (codepoint << 4) | hex;
+                    digits++;
+                }
+                if (digits >= 2 && codepoint <= 0x10FFFF && !(codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
+                    char encoded[4];
+                    int bytes = ec_utf8_encode(encoded, codepoint);
+                    if (bytes > 0) {
+                        memcpy(out + length, encoded, (size_t)bytes);
+                        length += (size_t)bytes;
+                        i += 1 + digits;
+                        continue;
+                    }
+                }
+            }
             if (next == '!') {
-                if (hotspot == SIZE_MAX) {
-                    hotspot = length;
+                size_t start = length;
+                if (first == SIZE_MAX) {
+                    first = length;
                     ec_doc_copy(doc, a, b, out + length, selected + 1);
                     length += selected;
                 }
+                if (fields) fields[field_index++] = (ec_clip_range){start, length};
                 i++;
                 continue;
             }
@@ -450,42 +624,122 @@ bool ec_view_insert_clip(ec_view *v, const char *body) {
             i += (size_t)term - 1;
         } else out[length++] = body[i];
     }
-    if (!length) { free(out); return false; }
+    if (!length) { free(out); free(fields); return false; }
     bool reverse = v->caret < v->anchor, overtype = v->overtype;
+    ec_view_clip_cancel(v);
     ec_doc_set_selection(doc, v->anchor, v->caret);
     ec_doc_break_undo(doc);
     v->overtype = false;
     bool ok = ec__put(v, out, length, true);
     v->overtype = overtype;
     free(out);
-    if (!ok) return false;
-    if (hotspot != SIZE_MAX) {
-        size_t start = v->caret - length + hotspot;
+    if (!ok) { free(fields); return false; }
+    size_t end = v->caret, base = end - length;
+    if (first != SIZE_MAX) {
+        size_t start = base + first;
         ec_view_select(v, reverse ? start + selected : start, reverse ? start : start + selected);
     } else ec_doc_break_undo(doc);
+    if (fields) {
+        for (size_t i = 0; i < count; i++) {
+            fields[i].start += base;
+            fields[i].end += base;
+        }
+        v->clip_ranges = fields;
+        v->clip_count = count;
+        v->clip_index = 0;
+        v->clip_end = end;
+        v->clip_seq = doc->edit_seq;
+    }
     return true;
+}
+
+/* The indentation a new line gets (Tab/Indent): `from` is the line whose
+ * indentation it copies, `more` the levels on top of it. */
+static void ec__newline_indent(const ec_view *v, size_t caret, size_t ls, size_t *from, int *more) {
+    const ec_doc *d = v->doc;
+    size_t i = caret, stop = caret > (64u << 10) ? caret - (64u << 10) : 0, depth = 0;
+    char last = 0;
+    *from = ls;
+    *more = 0;
+    while (i > ls && (ec_doc_char(d, i - 1) == ' ' || ec_doc_char(d, i - 1) == '\t')) i--;
+    if (i > ls) last = ec_doc_char(d, i - 1);       /* the last character before the caret that is not a blank */
+    if (v->indent_open && last == v->indent_open) { *more = 1; return; }
+    if (!v->end_statement || last != v->end_statement) return;
+    /* The statement ends here. When its last group spans lines, the new line
+     * takes the indentation of the line the group opens on. The search stops
+     * at a statement that ended before, at the start of a line, or at a
+     * bracket that encloses the whole statement (a block, usually). */
+    i--;
+    while (i > stop) {
+        char c = ec_doc_char(d, --i);
+        if (ec__closer(c)) { depth++; continue; }
+        if (ec__opener(c)) {
+            if (depth > 0 && --depth == 0) { *from = ec_doc_line_start(d, ec_doc_line_of(d, i)); return; }
+            if (depth == 0) return;
+            continue;
+        }
+        if (depth == 0 && (c == v->end_statement || c == '\r' || c == '\n')) return;
+    }
 }
 
 /* a new line, with the indentation of the line it breaks when that is on */
 static bool ec__newline(ec_view *v) {
     const ec_doc *d = v->doc;
-    size_t a, b, line, ls, fb, il, el = ec_eol_len(d->eol);
+    size_t a, b, line, ls, fb, il, from, el = ec_eol_len(d->eol), unit;
+    int more;
     char *text;
     bool ok;
     if (!v->auto_indent) return ec__put(v, ec_eol_bytes(d->eol), el, false);
     ec_view_sel(v, &a, &b);
     line = ec_doc_line_of(d, a);
-    fb = ec__first_non_blank(d, line);
-    ls = ec_doc_line_start(d, line);
+    ec__content(d, line, &ls, &fb);
+    fb = ec__first_non_blank(d, ls, fb);
     if (a < fb) return ec__put(v, ec_eol_bytes(d->eol), el, false);   /* inside the indentation: the rest of it is already there */
-    il = fb - ls;
-    text = (char *)malloc(il + el + 1);   /* ec_doc_copy ends what it writes with a NUL */
+    from = ls;
+    ec__newline_indent(v, a, ls, &from, &more);
+    fb = ec__first_non_blank(d, from, ec_doc_line_end(d, ec_doc_line_of(d, from)));
+    il = fb - from;
+    unit = v->use_tabs ? 1 : (size_t)ec__tab(v);
+    text = (char *)malloc(il + el + (size_t)more * unit + 1);   /* ec_doc_copy ends what it writes with a NUL */
     if (!text) return false;
     memcpy(text, ec_eol_bytes(d->eol), el);
-    ec_doc_copy(d, ls, fb, text + el, il + 1);
-    ok = ec__put(v, text, il + el, false);
+    ec_doc_copy(d, from, fb, text + el, il + 1);
+    memset(text + el + il, v->use_tabs ? '\t' : ' ', (size_t)more * unit);
+    ok = ec__put(v, text, il + el + (size_t)more * unit, false);
     free(text);
     return ok;
+}
+
+/* Tab/Indent: the close character typed as the first character of an
+ * indented line takes the place of one level of the indentation. */
+static bool ec__type_close(ec_view *v, char close) {
+    ec_doc *d = v->doc;
+    size_t ls, le, fb, il, unit, keep;
+    char *text;
+    bool ok;
+    if (!v->auto_indent || v->overtype || v->clip_ranges || v->caret != v->anchor) return false;
+    ls = ec_doc_line_start(d, ec_view_caret_line(v));
+    le = ec_doc_line_end(d, ec_view_caret_line(v));
+    fb = ec__first_non_blank(d, ls, le);
+    il = fb - ls;
+    if (v->caret != fb || il == 0) return false;      /* not after the indentation of a line that has some */
+    unit = v->use_tabs ? 1 : (size_t)ec__tab(v);
+    keep = ec_doc_char(d, ls) == '\t' ? 1 : (il < unit ? il : unit);   /* one level comes off the front of the indentation */
+    text = (char *)malloc(il - keep + 2);
+    if (!text) return false;
+    ec_doc_copy(d, ls + keep, fb, text, il - keep + 1);
+    text[il - keep] = close;
+    text[il - keep + 1] = 0;
+    ec__sync(v);
+    ec_doc_break_undo(d);
+    ok = ec_doc_replace(d, ls, il, text, il - keep + 1);   /* the indentation becomes one level less, then the character */
+    free(text);
+    if (!ok) return false;
+    v->anchor = v->caret = fb - keep + 1;
+    v->want_col = -1;
+    v->virtual_cells = 0;
+    ec__sync(v);
+    return true;
 }
 
 /* Enter. The new line ends the undo step: what is typed on it is a step of
@@ -500,9 +754,12 @@ bool ec_view_newline(ec_view *v) {
 static bool ec__kill(ec_view *v, size_t a, size_t b) {
     if (a > b) { size_t t = a; a = b; b = t; }
     if (a == b) return false;
+    ec__clip_check(v);
+    uint64_t previous = v->doc->edit_seq;
     ec__sync(v);
     ec_doc_break_undo(v->doc);
     if (!ec_doc_delete(v->doc, a, b - a)) return false;
+    ec__clip_edit(v, previous, a, b, 0);
     v->caret = v->anchor = a;
     v->virtual_cells = 0;
     v->want_col = -1;
@@ -866,6 +1123,7 @@ bool ec_view_change_case(ec_view *v, int mode) {
 bool ec_view_undo(ec_view *v) {
     ec_sel s;
     if (!ec_doc_undo(v->doc, &s)) return false;
+    ec_view_clip_cancel(v);
     ec_view_column_clear(v);
     v->caret = s.caret;
     v->anchor = s.anchor;
@@ -878,6 +1136,7 @@ bool ec_view_undo(ec_view *v) {
 bool ec_view_redo(ec_view *v) {
     ec_sel s;
     if (!ec_doc_redo(v->doc, &s)) return false;
+    ec_view_clip_cancel(v);
     ec_view_column_clear(v);
     v->caret = s.caret;
     v->anchor = s.anchor;

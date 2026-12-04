@@ -36,6 +36,14 @@ bool ec_host_publish(const char *path, const char *temp, const char *data, size_
 
 FILE *ec_host_open_read(const char *path) { return fopen(path, "rb"); }
 
+bool ec_host_exists(const char *path) { return access(path, F_OK) == 0; }
+bool ec_host_rename(const char *from, const char *to) {
+    struct stat st;
+    if (stat(to, &st) == 0) return false;             /* a file that is there stays */
+    return rename(from, to) == 0;
+}
+bool ec_host_remove(const char *path) { return unlink(path) == 0; }
+
 char *ec_host_full_path(const char *path) {
     return realpath(path, NULL);
 }

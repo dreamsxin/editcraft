@@ -879,40 +879,114 @@ static void test_directory(void) {
     key(CUI_KEY_ESCAPE, 0); run(2);
     key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
     CHECK(app.side.show && app.side.page == EC_SIDE_CLIPTEXT);
-    CHECK(app.cliptext.library.count == 3);
+    CHECK(app.cliptext.library.count == 4);
     shot("21-cliptext-window");
     key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
     CHECK(!app.side.show);
 }
 
 static void test_cliptext(void) {
-    static const char ctl[] = "#TITLE=Test library\n#T=Wrap\n<^!>\n#\n#T=Plain\n";
-    char path[1200], temporary[1240];
+    static const char ctl[] = "#TITLE=Test library\n#T=Wrap\n<^!>\n#\n#T=Plain\n#T=Link\n[^!](^!)\n#T=Macros\n^@ ^%41 ^%1F642\n";
+    static const char extra[] = "#TITLE=Other library\n#T=Second\n";
+    char path[1200], second[1200], temporary[1240];
     snprintf(path, sizeof path, "%s%ctest clips.ctl", config, EC_SEP);
     snprintf(temporary, sizeof temporary, "%s.tmp", path);
     CHECK(ec_host_publish(path, temporary, ctl, sizeof ctl - 1, true));
+    snprintf(second, sizeof second, "%s%cother clips.ctl", config, EC_SEP);
+    snprintf(temporary, sizeof temporary, "%s.tmp", second);
+    CHECK(ec_host_publish(second, temporary, extra, sizeof extra - 1, true));
     CHECK(ec_app_open_text(&app, "clip-destination.txt", "item", strlen("item")));
     run(2);
     key(CUI_KEY_A, CUI_MOD_CTRL);
     key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
     test_field(105, 152, path);
     key(CUI_KEY_ENTER, 0); run(2);
-    CHECK(app.cliptext.library.count == 2 && strcmp(app.cliptext.library.title, "Test library") == 0);
+    CHECK(app.cliptext.library.count == 4 && strcmp(app.cliptext.library.title, "Test library") == 0);
     key(CUI_KEY_F5, CUI_MOD_ALT); run(2);
     CHECK(ec_row_list_has_input(ui, &app.cliptext.list));
     key(CUI_KEY_ENTER, 0); run(2);
     CHECK(text_is("<item>") && ec_view_has_sel(&shown()->view));
     key(CUI_KEY_Z, CUI_MOD_CTRL);
     CHECK(text_is("item"));
-    click(66, 254);
-    click(66, 254); run(2);
+    click(66, 296);
+    click(66, 296); run(2);
     CHECK(text_is("<item>"));
-    click(66, 278);
+    click(66, 320);
     click(120, 629); run(2);
     CHECK(text_is("Plain") && !shown()->doc.path);
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    click(66, 344);
+    click(66, 344); run(2);
+    CHECK(text_is("[Plain]()") && ec_view_has_sel(&shown()->view));
+    type("链接");
+    key(CUI_KEY_TAB, 0);
+    type("https://example.com");
+    key(CUI_KEY_TAB, CUI_MOD_SHIFT);
+    CHECK(ec_view_has_sel(&shown()->view) && shown()->view.caret == strlen("[链接"));
+    shot("41-cliptext-hotspots");
+    key(CUI_KEY_TAB, 0);
+    key(CUI_KEY_TAB, 0);
+    CHECK(text_is("[链接](https://example.com)") && shown()->view.caret == shown()->doc.len);
+    key(CUI_KEY_TAB, 0);
+    CHECK(shown()->doc.len > strlen("[链接](https://example.com)"));
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    type("Plain");
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    key(CUI_KEY_F5, CUI_MOD_ALT); run(2);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(text_is("[Plain]()") && ec_view_has_sel(&shown()->view));
+    key(CUI_KEY_ESCAPE, 0);
+    CHECK(!shown()->view.clip_ranges && text_is("[Plain]()"));
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is("Plain"));
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    click(82, 368);
+    click(82, 368); run(2);
+    char expected_macros[96];
+    snprintf(expected_macros, sizeof expected_macros, "%s A 🙂", ec_app_date("%m/%d/%Y"));
+    CHECK(text_is(expected_macros));
+    shot("42-cliptext-escapes");
+    key(CUI_KEY_A, CUI_MOD_CTRL);
+    type("Plain");
     test_field(105, 152, "missing-cliptext.ctl");
     key(CUI_KEY_ENTER, 0); run(2);
-    CHECK(app.cliptext.error[0] && app.cliptext.library.count == 2);
+    CHECK(app.cliptext.error[0] && app.cliptext.library.count == 4 && app.cliptext.count == 1);
+    test_field(105, 152, second);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(app.cliptext.count == 2 && app.cliptext.active == 1 && strcmp(app.cliptext.library.title, "Other library") == 0);
+    click(106, 235); run(2);
+    shot("40-cliptext-libraries");
+    key(CUI_KEY_UP, 0);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(app.cliptext.active == 0 && app.cliptext.library.count == 4 && text_is("Plain"));
+    click(105, 196); run(2);
+    CHECK(app.cliptext.count == 2 && app.cliptext.active == 0);
+    CHECK(ec_session_save(&app));
+    {
+        ec_app restored;
+        ec_app_init(&restored, config);
+        ec_session_load(&restored);
+        CHECK(restored.cliptext.count == 2 && strcmp(restored.cliptext.restore_path, path) == 0);
+        /* Loading stays lazy until the side panel is opened. */
+        CHECK(!restored.cliptext.initialized);
+        restored.side.show = true;
+        restored.side.page = EC_SIDE_CLIPTEXT;
+        ec_cliptext_pending(&restored);
+        CHECK(restored.cliptext.active == 0 && restored.cliptext.library.count == 4);
+        ec_app_free(&restored);
+    }
+    CHECK(remove(second) == 0);
+    click(106, 235); run(2);
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_ENTER, 0); run(2);
+    CHECK(app.cliptext.active == 0 && app.cliptext.switch_to == 1 && app.cliptext.error[0]);
+    click(235, 235); run(2);
+    CHECK(app.cliptext.count == 1 && app.cliptext.active == 0 && !app.cliptext.error[0]);
+    click(235, 235); run(2);
+    CHECK(app.cliptext.count == 0 && strcmp(app.cliptext.library.title, "Examples") == 0);
+    FILE *source = ec_host_open_read(path);
+    CHECK(source != NULL);
+    if (source) fclose(source);
     key(CUI_KEY_1, CUI_MOD_ALT | CUI_MOD_SHIFT); run(2);
     CHECK(!app.side.show);
     remove(path);
@@ -1750,6 +1824,313 @@ static void test_inspect(void) {
     remove(path);
 }
 
+/* The middle of a control of a dialog, by the dialog's title and the name the
+ * control was made with. A dialog keeps its controls in a scope of its own,
+ * made again here as cui_dialog_begin makes it; a checkbox's id carries a
+ * mark of its own (cui_checkbox_ex). */
+static bool control(const char *dialog, const char *id, cui_id mark, float *x, float *y) {
+    cui_id scope = cui_make_id(ui, dialog) ^ 0xD1A106u;
+    cui_rect r;
+    cui_push_id_int(ui, (int)scope);
+    cui_push_id_int(ui, (int)app.doc_options.generation);   /* the controls are new each time a dialog opens */
+    r = cui_get_rect(ui, cui_make_id(ui, id) ^ mark);
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    if (r.w <= 0 || r.h <= 0) return false;
+    *x = r.x + r.w * 0.5f;
+    *y = r.y + r.h * 0.5f;
+    return true;
+}
+
+static void dialog_click(const char *dialog, const char *id) {
+    float x = 0, y = 0;
+    bool found = control(dialog, id, 0, &x, &y);
+    CHECK(found);
+    if (found) click(x, y);
+}
+
+static void dialog_tick(const char *dialog, const char *label) {
+    float x = 0, y = 0;
+    bool found = control(dialog, label, 0xC0EC0001u, &x, &y);
+    CHECK(found);
+    if (found) click(x, y);
+}
+
+static void dialog_field(const char *dialog, const char *id, const char *value) {
+    float x = 0, y = 0;
+    bool found = control(dialog, id, 0, &x, &y);
+    CHECK(found);
+    if (found) test_field(x, y, value);
+}
+
+#define EC_WRAP_DIALOG "Word Wrap Options"
+
+/* Word wrap as the editor shows it (the rows a line takes on the screen, the
+ * keys and the pointer by rows), Word Wrap Options, Tab/Indent, Go to
+ * Line/Offset, Go to Column, and the marks of View > White Spaces. */
+static void test_word_wrap(void) {
+    /* at the format column 20 the first line is four rows; the places below are taken from the text, not counted */
+    static const char wrapped[] = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima\nsecond line here\nthird\n";
+    /* what Save wrapped lines with CR/LF writes for it: a break where every row but the last of a line ends */
+    static const char saved[] = "alpha bravo charlie \ndelta echo foxtrot \ngolf hotel india \njuliet kilo lima\nsecond line here\nthird\n";
+    static const char indent_text[] = "if (x) {\n";
+    static const char goto_text[] = "one\ntwo\nthree\n";
+    static const char spaces_text[] = "a\tb c  \nd\r\n";
+    char long_line[360], path[1200], *got;
+    size_t len, limit, rows, start, end = 0, at, prev, second, golf, line, row_end;
+    row_end = strlen("alpha bravo charlie ");                /* the cells the first row of the first line shows: the blank that ends it fits */
+    float cell;
+    cui_rect anchor;
+    ec_app again;
+    ec_view *v;
+
+    /* at the window edge: no row is wider than the text area, and each begins after the one before */
+    for (int i = 0; i < 70; i++) memcpy(long_line + i * 5, "word ", 5);
+    memcpy(long_line + 350, "\nlast\n", 6);
+    CHECK(ec_app_open_text(&app, "wrap-long.txt", long_line, 356));
+    run(2);
+    v = &shown()->view;
+    CHECK(v->wrap == EC_WRAP_OFF && ec_view_row_count(v, 0) == 1);   /* a new document does not wrap: EditPlus keeps the setting for the document only */
+    key(CUI_KEY_W, CUI_MOD_CTRL | CUI_MOD_SHIFT);
+    run(2);
+    CHECK(v->wrap == EC_WRAP_WINDOW);
+    limit = (size_t)ec_view_wrap_limit(v);
+    CHECK(limit >= 8);
+    rows = ec_view_row_count(v, 0);
+    CHECK(rows >= 3 && ec_view_row_count(v, 1) == 1);
+    prev = 0;
+    for (size_t k = 0; k < rows; k++) {
+        CHECK(ec_view_row_width(v, 0, k) <= (int)limit);
+        ec_view_row_range(v, 0, k, &at, &end);
+        CHECK((k == 0 || at > prev) && end > at);
+        prev = at;
+    }
+    CHECK(end == 356 - strlen("\nlast\n"));             /* the last row runs on to the end of the line */
+    shot("43-word-wrap-window");
+    key(CUI_KEY_W, CUI_MOD_CTRL | CUI_MOD_SHIFT);
+    run(2);
+    CHECK(v->wrap == EC_WRAP_OFF);
+
+    /* Word Wrap Options: the dialog shows the settings of the document; OK gives them to it */
+    CHECK(ec_app_open_text(&app, "wrap.txt", wrapped, sizeof wrapped - 1));
+    run(2);
+    v = &shown()->view;
+    second = (size_t)(strstr(wrapped, "second") - wrapped);
+    golf = (size_t)(strstr(wrapped, "golf") - wrapped);
+    CHECK(v->wrap == EC_WRAP_OFF);
+    ec_app_run(&app, EC_DOC_WORD_WRAP_OPTIONS);
+    run(3);
+    CHECK(app.doc_options.wrap_open && app.dialog_open);
+    CHECK(!app.doc_options.wrap_on && app.doc_options.wrap_method == 0 && strcmp(app.doc_options.wrap_col, "80") == 0);
+    shot("44-word-wrap-options");
+    dialog_field(EC_WRAP_DIALOG, "format column number", "20");
+    {
+        float x = 0, y = 0;
+        CHECK(control(EC_WRAP_DIALOG, "word wrap method", 0, &x, &y));
+        click(x, y);                                     /* the list of the methods */
+        key(CUI_KEY_DOWN, 0);
+        key(CUI_KEY_ENTER, 0);
+    }
+    CHECK(app.doc_options.wrap_method == 1);
+    dialog_tick(EC_WRAP_DIALOG, "Enable word wrap");
+    dialog_tick(EC_WRAP_DIALOG, "Save wrapped lines with CR/LF");
+    CHECK(app.doc_options.wrap_on && app.doc_options.wrap_save);
+    dialog_click(EC_WRAP_DIALOG, "OK");
+    run(2);
+    CHECK(!app.doc_options.wrap_open);
+    CHECK(v->wrap == EC_WRAP_COLUMN && v->wrap_col == 20 && v->wrap_save);
+
+    /* the rows of the first line */
+    CHECK(ec_view_row_count(v, 0) == 4 && ec_view_row_count(v, 1) == 1 && ec_view_row_count(v, 2) == 1);
+    ec_view_row_range(v, 0, 0, &start, &end);
+    CHECK(start == 0 && end == row_end);
+    ec_view_row_range(v, 0, 1, &start, &end);
+    CHECK(start == row_end && end == golf);
+    ec_view_row_range(v, 0, 2, &start, &end);
+    CHECK(start == golf && end == (size_t)(strstr(wrapped, "juliet") - wrapped));
+    ec_view_row_range(v, 0, 3, &start, &end);
+    CHECK(start == (size_t)(strstr(wrapped, "juliet") - wrapped) && end == second - 1);
+
+    /* End is the end of the row, which is where the next row begins: the
+     * caret stays at the end of the row it is on; Down goes to the row below
+     * and keeps the column */
+    key(CUI_KEY_HOME, CUI_MOD_CTRL);
+    run(1);
+    key(CUI_KEY_END, 0);
+    run(2);
+    CHECK(v->caret == row_end && ec_view_caret_row(v) == 0 && ec_view_caret_x(v) == (int)row_end);
+    key(CUI_KEY_END, 0);
+    run(2);
+    CHECK(v->caret == row_end && ec_view_caret_row(v) == 0);
+    key(CUI_KEY_DOWN, 0);
+    run(2);
+    CHECK(ec_view_caret_row(v) == 1 && v->caret == golf && ec_view_caret_x(v) == ec_view_row_width(v, 0, 1));   /* the column is more than the row shows: its end, where the next row begins */
+    key(CUI_KEY_DOWN, 0);
+    run(2);
+    CHECK(ec_view_caret_row(v) == 2 && ec_view_caret_x(v) == ec_view_row_width(v, 0, 2));
+    shot("45-word-wrap-column");
+
+    /* the pointer on a row that is not the first of its line: three cells into the third row */
+    key(CUI_KEY_HOME, 0);
+    run(2);
+    CHECK(v->caret == golf && ec_view_caret_row(v) == 2);
+    CHECK(app.inspect.has_ime_anchor);
+    anchor = app.inspect.ime_anchor;
+    cell = cui_measure_text(ui, CUI_FONT_MONO, app.font_size, "M", 1).width;
+    click(anchor.x + cell * 3.5f, anchor.y + anchor.h * 0.5f);
+    run(2);
+    CHECK(v->caret == golf + 3);
+    click(anchor.x + cell * 3.5f, anchor.y + anchor.h * 0.5f - (float)(anchor.h * 2));   /* two rows higher: the same cells of the first row */
+    run(2);
+    CHECK(v->caret == 3);
+
+    /* Save wrapped lines with CR/LF: the file has a break where each row ends; the document is as it was */
+    snprintf(path, sizeof path, "%s%cec-wrap.txt", config, EC_SEP);
+    CHECK(ec_doc_set_path(&shown()->doc, path));
+    type(" ");
+    key(CUI_KEY_BACKSPACE, 0);
+    run(2);
+    CHECK(shown()->doc.modified && text_is(wrapped));
+    ec_app_run(&app, EC_FILE_SAVE);
+    run(2);
+    CHECK(!shown()->doc.modified && text_is(wrapped));
+    got = slurp(path, &len);
+    CHECK(got && strcmp(got, saved) == 0);
+    if (!got || strcmp(got, saved)) fprintf(stderr, "     the file holds \"%s\", not \"%s\"\n", got ? got : "(none)", saved);
+    free(got);
+
+    /* Tab/Indent: the settings are the file type's. Text is told to put two
+     * blanks to a stop: a document of Text opened afterwards has them, and a
+     * document of another type has its own. */
+    {
+        ec_tab_indent text = *ec_file_type_tab_indent(0), c = *ec_file_type_tab_indent(ec_file_type_of_name_exact("C/C++"));
+        const int c_type = ec_file_type_of_name_exact("C/C++");
+        ec_app_run(&app, EC_DOC_TAB_INDENT);
+        run(3);
+        CHECK(app.doc_options.tab_open && app.doc_options.tab_type == 0);   /* a document without a type is Text */
+        CHECK(strcmp(app.doc_options.tab_size, "4") == 0 && strcmp(app.doc_options.indent_open, "{") == 0 && strcmp(app.doc_options.end_statement, ";") == 0);
+        CHECK(app.doc_options.insert_spaces && cui_wants_keyboard(ui));   /* the field takes the keyboard as the dialog opens */
+        shot("46-tab-indent");
+        dialog_field("Tab/Indent", "tab size", "2");
+        dialog_click("Tab/Indent", "OK");
+        run(2);
+        CHECK(!app.doc_options.tab_open && v->tab_size == 2 && !v->use_tabs);
+        /* Enter after the open character gives a level more; the close character typed first takes it away */
+        CHECK(ec_app_open_text(&app, "indent.txt", indent_text, sizeof indent_text - 1));
+        run(2);
+        v = &shown()->view;
+        CHECK(v->tab_size == 2 && v->indent_open == '{');
+        key(CUI_KEY_UP, 0);
+        run(1);
+        key(CUI_KEY_END, 0);
+        run(1);
+        key(CUI_KEY_ENTER, 0);
+        run(2);
+        CHECK(text_is("if (x) {\n  \n"));
+        type("}");
+        CHECK(text_is("if (x) {\n}\n"));
+        /* C/C++ keeps its own, and is told to insert tab characters */
+        CHECK(ec_app_open_text(&app, "indent.c", indent_text, sizeof indent_text - 1));
+        run(2);
+        v = &shown()->view;
+        CHECK(v->tab_size == 4 && !v->use_tabs && v->indent_open == '{');
+        ec_app_run(&app, EC_DOC_TAB_INDENT);
+        run(3);
+        CHECK(app.doc_options.tab_type == c_type && strcmp(app.doc_options.tab_size, "4") == 0 && app.doc_options.insert_spaces);
+        dialog_tick("Tab/Indent", "Insert spaces instead of tab");
+        dialog_click("Tab/Indent", "OK");
+        run(2);
+        CHECK(!app.doc_options.tab_open && v->use_tabs && v->tab_size == 4);
+        key(CUI_KEY_UP, 0);
+        run(1);
+        key(CUI_KEY_END, 0);
+        run(1);
+        key(CUI_KEY_ENTER, 0);
+        run(2);
+        CHECK(text_is("if (x) {\n\t\n"));                   /* a level is a tab character now */
+        type("}");
+        CHECK(text_is("if (x) {\n}\n"));
+        CHECK(ec_app_open_text(&app, "other.c", "int x;\n", 7));
+        run(2);
+        CHECK(shown()->view.use_tabs && shown()->view.tab_size == 4);   /* opened after the change: it takes the type's settings */
+        CHECK(ec_file_type_set_tab_indent(0, &text) && ec_file_type_set_tab_indent(c_type, &c));   /* as they were */
+        ec_app_tab_indent_changed(&app, 0);
+        ec_app_tab_indent_changed(&app, c_type);
+    }
+
+    /* Go to Line/Offset, and Go to Column */
+    CHECK(ec_app_open_text(&app, "goto.txt", goto_text, sizeof goto_text - 1));
+    run(2);
+    v = &shown()->view;
+    line = (size_t)(strstr(goto_text, "three") - goto_text);
+    key(CUI_KEY_G, CUI_MOD_CTRL);
+    run(3);
+    CHECK(app.doc_options.go_line_open && app.dialog_open);
+    shot("47-go-to-line");
+    type("3");
+    key(CUI_KEY_ENTER, 0);
+    run(2);
+    CHECK(!app.doc_options.go_line_open && v->caret == line);
+    CHECK(strstr(app.status, "Line 3") != NULL);
+    key(CUI_KEY_G, CUI_MOD_CTRL);
+    run(3);
+    CHECK(app.doc_options.go_line_open && cui_wants_keyboard(ui));   /* opened again: the field takes the keyboard again */
+    type("9");
+    key(CUI_KEY_ENTER, 0);
+    run(2);
+    CHECK(app.doc_options.go_line_open && app.doc_options.error[0] && v->caret == line);
+    CHECK(text_is(goto_text));                          /* what was typed went to the field, not to the document */
+    key(CUI_KEY_ESCAPE, 0);                              /* the first leaves the field, the second closes the dialog */
+    run(2);
+    key(CUI_KEY_ESCAPE, 0);
+    run(2);
+    CHECK(!app.doc_options.go_line_open);
+    key(CUI_KEY_G, CUI_MOD_CTRL | CUI_MOD_SHIFT);
+    run(3);
+    CHECK(app.doc_options.go_column_open && app.dialog_open);
+    type("2");
+    key(CUI_KEY_ENTER, 0);
+    run(2);
+    CHECK(!app.doc_options.go_column_open && v->caret == line + 1);
+    CHECK(strstr(app.status, "Column 2") != NULL);
+
+    /* View > White Spaces with their keys; the session keeps what is shown */
+    CHECK(ec_app_open_text(&app, "spaces.txt", spaces_text, sizeof spaces_text - 1));
+    run(2);
+    CHECK(!app.show_ws_tabs && !app.show_ws_spaces && !app.show_ws_break);
+    key(CUI_KEY_I, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    run(2);
+    CHECK(app.show_ws_tabs && !app.show_ws_spaces && !app.show_ws_break);
+    key(CUI_KEY_O, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    run(2);
+    CHECK(app.show_ws_tabs && app.show_ws_spaces && app.show_ws_break);
+    shot("48-white-spaces");
+    key(CUI_KEY_K, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    run(2);
+    CHECK(app.show_ws_tabs && !app.show_ws_spaces && app.show_ws_break);
+    key(CUI_KEY_O, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    run(2);
+    CHECK(app.show_ws_tabs && app.show_ws_spaces && app.show_ws_break);   /* All turns on whichever is off */
+    key(CUI_KEY_O, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    run(2);
+    CHECK(!app.show_ws_tabs && !app.show_ws_spaces && !app.show_ws_break);
+    key(CUI_KEY_L, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    run(2);
+    CHECK(app.show_ws_break);
+    app.prefs.reload_files = app.prefs.reload_buffers = true;   /* the tests before may have turned them off: here the session is asked for its documents */
+    CHECK(ec_session_save(&app));
+    ec_app_init(&again, config);
+    again.pick_file = on_pick;
+    again.set_title = on_title;
+    CHECK(ec_session_load(&again));
+    CHECK(again.count > 0);
+    CHECK(again.show_ws_break && !again.show_ws_tabs && !again.show_ws_spaces);
+    ec_app_free(&again);
+    key(CUI_KEY_L, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    run(2);
+    CHECK(!app.show_ws_break);
+}
+
 static void test_exit(void) {
     /* File > Exit with documents that have changes: the question comes first,
      * once for each of them, and only then does the window close */
@@ -1814,6 +2195,7 @@ int main(int argc, char **argv) {
     test_templates();
     test_cliptext();
     test_inspect();
+    test_word_wrap();
     test_exit();
     ec_app_free(&app);
 

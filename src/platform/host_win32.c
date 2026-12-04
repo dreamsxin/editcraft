@@ -56,6 +56,28 @@ bool ec_host_publish(const char *path, const char *temp, const char *data, size_
     return ok;
 }
 
+bool ec_host_exists(const char *path) {
+    wchar_t *wide = ec_wide_path(path);
+    bool ok = wide && GetFileAttributesW(wide) != INVALID_FILE_ATTRIBUTES;
+    free(wide);
+    return ok;
+}
+
+bool ec_host_rename(const char *from, const char *to) {
+    wchar_t *a = ec_wide_path(from), *b = ec_wide_path(to);
+    bool ok = a && b && MoveFileExW(a, b, 0) != 0;   /* without MOVEFILE_REPLACE_EXISTING: a file that is there stays */
+    free(a);
+    free(b);
+    return ok;
+}
+
+bool ec_host_remove(const char *path) {
+    wchar_t *wide = ec_wide_path(path);
+    bool ok = wide && DeleteFileW(wide) != 0;
+    free(wide);
+    return ok;
+}
+
 FILE *ec_host_open_read(const char *path) {
     wchar_t *wide = ec_wide_path(path);
     HANDLE h = wide ? CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,

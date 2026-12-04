@@ -122,6 +122,8 @@ bool ec_template_create(ec_app *a, int index) {
     ec_document *document = &a->docs[tab];
     doc.name = document->doc.name;
     document->doc.name = NULL;
+    ec_view_clip_cancel(&document->view);
+    ec_view_rows_free(&document->view);           /* the rows were of the old text */
     ec_doc_free(&document->doc);
     document->doc = doc;
     document->serial = ++a->next_document_serial;
@@ -130,6 +132,7 @@ bool ec_template_create(ec_app *a, int index) {
     ec_view_column_clear(&document->view);
     ec_view_select(&document->view, caret, caret);
     document->view.top_line = 0;
+    document->view.top_row = 0;
     document->view.scroll_x = 0;
     ec_app_set_file_type(a, document, file_type);
     a->editor_focus_request = true;

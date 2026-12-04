@@ -73,7 +73,19 @@ static bool ec_room_for(ec_app *a, int count) {
     if (!p) return false;
     a->docs = p;
     a->cap = cap;
+    ec_relink(a);
     return true;
+}
+
+/* Tab/Indent: what a file type says of the tab stops, of what Tab inserts,
+ * and of the auto indent */
+static void ec_take_tab_indent(ec_document *d, const ec_tab_indent *s) {
+    d->view.tab_size = s->tab_size;
+    d->view.use_tabs = !s->insert_spaces;
+    d->view.auto_indent = s->auto_indent;
+    d->view.indent_open = s->indent_open;
+    d->view.indent_close = s->indent_close;
+    d->view.end_statement = s->end_statement;
 }
 
 static void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
@@ -83,6 +95,12 @@ static void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
     v->clip.user = NULL;
     v->clip.get = ec_clip_get;
     v->clip.set = ec_clip_set;
+}
+
+/* the dialogs a command opens (step 1 of a frame), by the flags they set */
+static bool ec_dialog_opened(const ec_app *a) {
+    const ec_doc_options *o = &a->doc_options;
+    return a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->go_line_open || o->go_column_open;
 }
 
 void ec_app_activate(ec_app *a, int index) {
@@ -180,6 +198,7 @@ int ec_app_new(ec_app *a) {
         ec_view_start(a, &d->view, &d->doc);
         d->serial = ++a->next_document_serial;
         d->file_type = -1;                        /* no name yet: no type chosen for it */
+        ec_take_tab_indent(d, ec_file_type_tab_indent(0));   /* as Text, the type it is shown as */
         a->count++;
     }
     d->doc.eol = (ec_eol)a->prefs.eol;
@@ -214,14 +233,18 @@ static bool ec_attach(ec_app *a, ec_doc *doc) {
     d = &a->docs[index];
     if (index == a->count) a->count++;
     else {
+        ec_view_clip_cancel(&d->view);
+        ec_view_rows_free(&d->view);
         ec_doc_free(&d->doc);
         ec_lex_cache_free(&d->lex);
     }
     memset(d, 0, sizeof *d);
     d->doc = *doc;
     d->serial = ++a->next_document_serial;
+    d->file_type = -1;                            /* no type yet, so that the one it takes brings its settings */
     ec_view_start(a, &d->view, &d->doc);
     ec_app_set_file_type(a, d, ec_file_type_of_name(d->doc.name));
+    if (d->file_type < 0) ec_take_tab_indent(d, ec_file_type_tab_indent(0));   /* as Text, the type it is shown as */
     ec_restore_place(a, d);
     a->last_active = a->active;
     a->active = index;
@@ -265,7 +288,15 @@ bool ec_app_save(ec_app *a, int index) {
         if (!a->pick_file || !a->pick_file(a, true, path, sizeof path) || !path[0]) return false;
         if (!ec_doc_set_path(&d->doc, path)) return false;
     }
-    if (!ec_doc_save(&d->doc, d->doc.path, err, sizeof err)) { ec_status(a, err); return false; }
+    /* Word Wrap Options > Save wrapped lines with CR/LF: the file gets a line break where every row but the last of a line ends */
+    if (d->view.wrap != EC_WRAP_OFF && d->view.wrap_save) {
+        size_t len = 0;
+        char *wrapped = ec_view_wrapped_text(&d->view, &len);
+        if (!wrapped) { ec_status(a, "Out of memory."); return false; }
+        bool ok = ec_doc_save_text(&d->doc, wrapped, len, d->doc.path, err, sizeof err);
+        free(wrapped);
+        if (!ok) { ec_status(a, err); return false; }
+    } else if (!ec_doc_save(&d->doc, d->doc.path, err, sizeof err)) { ec_status(a, err); return false; }
     ec_app_set_recent(a, d->doc.path);
     ec_app_statusf(a, "Saved %s", d->doc.name ? d->doc.name : d->doc.path);
     return true;
@@ -283,6 +314,8 @@ static bool ec_reload(ec_app *a, int index) {
     if (!ec_doc_load(&doc, d->doc.path, err, sizeof err)) { ec_doc_free(&doc); ec_status(a, err); return false; }
     caret = d->view.caret;
     anchor = d->view.anchor;
+    ec_view_clip_cancel(&d->view);
+    ec_view_rows_free(&d->view);                    /* the rows were of the old text */
     ec_doc_free(&d->doc);
     ec_lex_cache_free(&d->lex);                      /* the text is new: nothing of it is known */
     d->doc = doc;
@@ -305,6 +338,8 @@ static void ec_close_now(ec_app *a, int index) {
     ec_document *d = ec_doc_at(a, index);
     if (!d) return;
     ec_remember_place(a, d);
+    ec_view_clip_cancel(&d->view);
+    ec_view_rows_free(&d->view);
     ec_doc_free(&d->doc);
     ec_lex_cache_free(&d->lex);
     memmove(&a->docs[index], &a->docs[index + 1], (size_t)(a->count - index - 1) * sizeof(ec_document));
@@ -355,7 +390,7 @@ void ec_app_close_tab(ec_app *a, int index) {
 }
 
 /* ------------------------------------------------------------ the commands ---- */
-static const char *ec_date(const char *format) {
+const char *ec_app_date(const char *format) {
     static char buf[128];
     time_t now = time(NULL);
     strftime(buf, sizeof buf, format, localtime(&now));
@@ -428,7 +463,21 @@ void ec_app_set_file_type(ec_app *a, ec_document *d, int type) {
     if (type < -1 || type >= (int)n) return;
     if (type == d->file_type) return;
     d->file_type = type;
+    ec_take_tab_indent(d, ec_file_type_tab_indent(type));   /* Tab/Indent are the type's */
     ec_lex_cache_free(&d->lex);                   /* coloured again from the other syntax */
+}
+
+/* Document > Tab/Indent changed the settings of a file type: every open
+ * document of the type takes them (a document without a type is Text). */
+void ec_app_tab_indent_changed(ec_app *a, int type) {
+    const ec_tab_indent *settings = ec_file_type_tab_indent(type);
+    for (int i = 0; i < a->count; i++) {
+        ec_document *d = &a->docs[i];
+        if (d->file_type == type || (type <= 0 && d->file_type < 0)) {
+            ec_take_tab_indent(d, settings);
+            ec_view_scroll_x(&d->view, 0);        /* the columns are other ones now */
+        }
+    }
 }
 
 bool ec_app_lexer(const ec_app *a, const ec_document *d, ec_lexer *lx) {
@@ -490,6 +539,8 @@ bool ec_app_run(ec_app *a, int cmd) {
         if (!d) return false;
         ec_functions_command(a, cmd); break;
     case EC_SEARCH_FIND_IN_FILES: ec_find_files_open(a, NULL); break;
+    case EC_SEARCH_GO_LINE: if (d) ec_go_line_open(a); break;
+    case EC_SEARCH_GO_COLUMN: if (d) ec_go_column_open(a); break;
     case EC_VIEW_OUTPUT_WINDOW:
         a->output.show = !a->output.show;
         if (!a->output.show) { a->output.list.owner = 0; a->editor_focus_request = true; }
@@ -595,7 +646,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_CAPITALIZE: done = v && ec_view_change_case(v, EC_CASE_CAPITALIZE); break;
     case EC_EDIT_DATE: case EC_EDIT_DATE_LONG: case EC_EDIT_TIME: case EC_EDIT_TIME_LONG: {
         /* Edit > Insert: the date and the time as the short and the long form give them */
-        const char *text = ec_date(cmd == EC_EDIT_DATE ? "%m/%d/%Y" : cmd == EC_EDIT_DATE_LONG ? "%A, %B %d, %Y" :
+        const char *text = ec_app_date(cmd == EC_EDIT_DATE ? "%m/%d/%Y" : cmd == EC_EDIT_DATE_LONG ? "%A, %B %d, %Y" :
                                  cmd == EC_EDIT_TIME ? "%H:%M" : "%H:%M:%S");
         done = v && ec_view_type(v, text, strlen(text));
         break;
@@ -730,11 +781,27 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_VIEW_ZOOM_CTRL_WHEEL: a->zoom_ctrl_wheel = !a->zoom_ctrl_wheel; break;
     case EC_VIEW_SYNTAX_HIGHLIGHTING: a->show_syntax = !a->show_syntax; ec_app_statusf(a, "Syntax highlighting %s.", a->show_syntax ? "on" : "off"); break;
     case EC_VIEW_BRACE_HIGHLIGHTING: a->show_brace = !a->show_brace; ec_app_statusf(a, "Brace highlighting %s.", a->show_brace ? "on" : "off"); break;
+    case EC_VIEW_WS_TABS: a->show_ws_tabs = !a->show_ws_tabs; break;
+    case EC_VIEW_WS_SPACES: a->show_ws_spaces = !a->show_ws_spaces; break;
+    case EC_VIEW_WS_LINE_BREAK: a->show_ws_break = !a->show_ws_break; break;
+    case EC_VIEW_WS_ALL: {                            /* all of them, or none when all show */
+        bool on = !(a->show_ws_tabs && a->show_ws_spaces && a->show_ws_break);
+        a->show_ws_tabs = a->show_ws_spaces = a->show_ws_break = on;
+        break;
+    }
     case EC_VIEW_FONT_LARGER: if (a->font_size < 72) a->font_size += 1; break;
     case EC_VIEW_FONT_SMALLER: if (a->font_size > 6) a->font_size -= 1; break;
 
     /* ---- Document ---- */
     case EC_DOC_AUTO_INDENT: if (v) { v->auto_indent = !v->auto_indent; ec_app_statusf(a, "Auto indent %s", v->auto_indent ? "on" : "off"); } break;
+    case EC_DOC_WORD_WRAP:                           /* off, or back to the method Word Wrap Options last asked for */
+        if (v) {
+            ec_view_set_wrap(v, v->wrap == EC_WRAP_OFF ? v->wrap_last : EC_WRAP_OFF);
+            ec_app_statusf(a, "Word wrap %s", v->wrap == EC_WRAP_OFF ? "off" : v->wrap == EC_WRAP_COLUMN ? "on, after the format column" : "on, at the window edge");
+        }
+        break;
+    case EC_DOC_WORD_WRAP_OPTIONS: if (d) ec_wrap_options_open(a, d); break;
+    case EC_DOC_TAB_INDENT: if (d) ec_tab_options_open(a, d); break;
     case EC_DOC_EOL_PC: if (v) ec_set_eol(a, d, EC_EOL_CRLF); break;
     case EC_DOC_EOL_UNIX: if (v) ec_set_eol(a, d, EC_EOL_LF); break;
     case EC_DOC_EOL_MAC: if (v) ec_set_eol(a, d, EC_EOL_CR); break;
@@ -897,6 +964,7 @@ static void ec_run_queue(ec_app *a) {
         else if (e->kind == EV_KEY) {
             if (e->key == CUI_KEY_ESCAPE && d && ec_view_column_mode(&d->view) != EC_COLUMN_NONE)
                 ec_view_column_clear(&d->view);
+            else if (e->key == CUI_KEY_ESCAPE && d && ec_view_clip_cancel(&d->view)) { /* leave Cliptext navigation */ }
             else if (e->key == CUI_KEY_ESCAPE && a->find_files.show) a->find_files.show = false;
             else if (e->key == CUI_KEY_ESCAPE && a->find.open) a->find.open = false;   /* the Find panel's own Escape */
             else if (d) ec_editor_key(&d->view, e->mods, e->key);
@@ -1002,9 +1070,12 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
 
     ec_functions_pending(a);
 
-    /* 2. the editor keeps the keyboard unless a menu, a dialog or a field has it */
+    /* 2. the editor keeps the keyboard unless a menu, a dialog or a field has
+     * it. dialog_open is from the frame before: a dialog that step 1 opened
+     * is asked by its own flag, or the editor would be given the keyboard
+     * back on the very frame the dialog's field takes it. */
     d = ec_current(a);
-    if (d && a->editor_id && !a->fill_open && !a->dialog_open && !a->menu_open &&
+    if (d && a->editor_id && !ec_dialog_opened(a) && !a->dialog_open && !a->menu_open &&
         (a->editor_focus_request || (!a->editor_focused && !a->field_focused &&
          !(a->output.show && ec_row_list_has_input(ui, &a->output.list)) &&
          !ec_side_has_input(ui, a))))
@@ -1037,10 +1108,13 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_preferences_panel(ui, a);
     ec_fill_dialog(ui, a);
     ec_functions_dialog(ui, a);
+    ec_doc_options_dialogs(ui, a);
 
     d = ec_current(a);
     a->editor_focused = d && a->editor_id && cui_component_has_input(ui, a->editor_id);
-    a->field_focused = cui_wants_keyboard(ui) && !a->editor_focused;
+    bool clip_selector_focused = a->side.show && a->side.page == EC_SIDE_CLIPTEXT &&
+                                 a->cliptext.library_selector && a->cliptext.library_selector == cui_focused_id(ui);
+    a->field_focused = (cui_wants_keyboard(ui) || clip_selector_focused) && !a->editor_focused;
 
     if (a->inspect.path) ec_inspect_stage(ui, a);
 
@@ -1079,6 +1153,8 @@ void ec_app_init(ec_app *a, const char *config_dir) {
 
 void ec_app_free(ec_app *a) {
     for (int i = 0; i < a->count; i++) {
+        ec_view_clip_cancel(&a->docs[i].view);
+        ec_view_rows_free(&a->docs[i].view);
         ec_doc_free(&a->docs[i].doc);
         ec_lex_cache_free(&a->docs[i].lex);
     }

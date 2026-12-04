@@ -67,6 +67,21 @@ typedef struct ec_find {
     size_t marker_sel;          /* the row chosen in the Marker List */
 } ec_find;
 
+/* What the dialogs Document > Word-wrap Options and Document > Tab/Indent
+ * show until OK (docopts.c). */
+typedef struct ec_doc_options {
+    bool wrap_open, tab_open, go_line_open, go_column_open;
+    bool wrap_on, wrap_save;          /* Word Wrap Options */
+    int wrap_method;                  /* 0: at the window edge; 1: after the format column */
+    char wrap_col[12];
+    bool insert_spaces, auto_indent;  /* Tab/Indent */
+    char tab_size[12], indent_open[4], indent_close[4], end_statement[4];
+    int tab_type;                     /* the file type Tab/Indent is about (a document without one is Text) */
+    char go_line[24], go_column[24];  /* what the Go To dialogs are asked for */
+    unsigned generation;              /* counts the openings: the controls of a dialog are new each time */
+    char error[80];
+} ec_doc_options;
+
 typedef struct ec_app {
     ec_document *docs;
     int count, cap;
@@ -79,6 +94,7 @@ typedef struct ec_app {
     bool show_toolbar, show_status_bar, show_tabs, show_line_numbers, show_ruler, zoom_ctrl_wheel;
     bool allow_virtual_space, fixed_column_paste;
     bool show_syntax, show_brace;   /* syntax colours; the bracket that goes with the one at the caret */
+    bool show_ws_tabs, show_ws_spaces, show_ws_break;   /* View > White Spaces: the marks for tabs, spaces and line breaks */
     float font_size;           /* of the editor, in points */
     int format_col;            /* the Format column: split, reformat and align to it (EditPlus: 80) */
 
@@ -95,6 +111,7 @@ typedef struct ec_app {
     int fill_mode;
     bool fill_column;
     ec_find find;
+    ec_doc_options doc_options;
     ec_find_files find_files;
     ec_output output;
     ec_side side;
@@ -147,6 +164,7 @@ void ec_app_set_recent(ec_app *a, const char *path);
 
 /* Runs a command on the active document. false when it cannot (yet) run. */
 bool ec_app_run(ec_app *a, int cmd);
+const char *ec_app_date(const char *format);
 bool ec_app_column_blocks(const ec_view *v, int cmd);
 void ec_app_post_command(int cmd);
 void ec_app_post_template(int index);
@@ -154,6 +172,8 @@ void ec_app_post_template(int index);
  * below 0. What it remembered of its lines is dropped: they are coloured
  * again from the new syntax. */
 void ec_app_set_file_type(ec_app *a, ec_document *d, int type);
+/* The Tab/Indent settings of a file type changed: the documents of the type take them. */
+void ec_app_tab_indent_changed(ec_app *a, int type);
 /* The lexer that colours a document: false when it has no syntax, or when
  * syntax highlighting is off. What comes back is good until the next frame. */
 bool ec_app_lexer(const ec_app *a, const ec_document *d, ec_lexer *lx);
@@ -188,6 +208,13 @@ void ec_find_replace_every(ec_app *a);
  * shut or there is nothing to look for. What comes back is good until the
  * next command. */
 bool ec_find_matcher(ec_app *a, const ec_document *d, ec_matcher *m);
+
+/* The dialogs of the Document menu (docopts.c). */
+void ec_wrap_options_open(ec_app *a, ec_document *d);   /* Word Wrap Options, showing the document's settings */
+void ec_tab_options_open(ec_app *a, ec_document *d);    /* Tab/Indent, showing the document's settings */
+void ec_go_line_open(ec_app *a);                        /* Search > Go To > Go to Line/Offset */
+void ec_go_column_open(ec_app *a);                      /* Search > Go To > Go to Column */
+void ec_doc_options_dialogs(cui_ctx *ui, ec_app *a);    /* the two, when one is open */
 
 /* The session: the open files, where the caret was, the window, the recent
  * files (ec_session.c). */

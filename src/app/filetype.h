@@ -50,6 +50,21 @@ bool ec_file_types_validate_custom(const ec_custom_file_type *types, size_t coun
 /* Validates and atomically persists the custom types before replacing the live table. */
 bool ec_file_types_set_custom(const ec_custom_file_type *types, size_t count, char *err, size_t err_cap);
 
+/* Document > Tab/Indent has the settings of a file type: every document of
+ * the type takes them with the type, and again when they are changed. They
+ * last as long as the program runs; keeping them is Settings & Syntax' to do
+ * (EditPlus writes them to the INI only from there). */
+typedef struct ec_tab_indent {
+    int tab_size;
+    bool insert_spaces;        /* Tab puts blanks up to the next stop, not a tab character */
+    bool auto_indent;
+    char indent_open, indent_close, end_statement;   /* 0: none */
+} ec_tab_indent;
+/* The settings of the type; a type below 0 is Text. What comes back is good
+ * until the settings are changed. */
+const ec_tab_indent *ec_file_type_tab_indent(int type);
+bool ec_file_type_set_tab_indent(int type, const ec_tab_indent *settings);
+
 /* Where the syntax files are looked for, in this order: the EC_SYNTAX_DIR
  * variable when it is set, `config_dir`/syntax, `exe_dir`/assets/syntax. */
 void ec_file_types_init(const char *config_dir, const char *exe_dir);

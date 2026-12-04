@@ -122,7 +122,14 @@ ec_eol ec_eol_at(const char *s, size_t len, size_t pos, int *term_len);   /* ter
 
 /* Files, in ec_doc_io.c. */
 bool ec_doc_load(ec_doc *d, const char *path, char *err, size_t err_cap);
+/* Reload As: the file read again as `enc`, whatever a byte order mark or a
+ * guess would say (EC_ENC_SYSTEM: through the registered converter). The
+ * document is not changed when the file cannot be read that way. */
+bool ec_doc_load_as(ec_doc *d, const char *path, ec_enc enc, char *err, size_t err_cap);
 bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap);
+/* The same, with other text in place of the document's (ec_view_wrap.c:
+ * Save wrapped lines with CR/LF). The document is not changed, only marked saved. */
+bool ec_doc_save_text(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap);
 
 /* The system code page codec (EC_ENC_SYSTEM). The core has none of its own;
  * the platform layer registers one at start-up. */
