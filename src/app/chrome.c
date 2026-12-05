@@ -32,6 +32,11 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_FILE_NEW_TEMPLATE: return a->prefs.templates.count > 0;
     case EC_EDIT_CUT: return sel && !ro;
     case EC_EDIT_COPY: return sel;
+    case EC_EDIT_CUT_APPEND: return sel && !ro;
+    case EC_EDIT_COPY_APPEND: return sel;
+    case EC_EDIT_INSERT_FILE: return doc && !ro;
+    case EC_EDIT_CUT_MARKED_LINES: return doc && !ro && ec_doc_marker_count(&d->doc) > 0;
+    case EC_EDIT_COPY_MARKED_LINES: return doc && ec_doc_marker_count(&d->doc) > 0;
     case EC_EDIT_COLUMN_SELECT: case EC_EDIT_BEGIN_END_COLUMN: case EC_EDIT_BEGIN_END_SELECTION:
     case EC_SEARCH_NEXT_FUNCTION: case EC_SEARCH_PREV_FUNCTION: case EC_DOC_FUNCTION_PATTERN:
     case EC_DOC_WORD_WRAP: case EC_DOC_WORD_WRAP_OPTIONS: case EC_DOC_TAB_INDENT:
@@ -39,7 +44,7 @@ static bool ec_can_run(ec_app *a, int cmd) {
         return doc;
     case EC_TOOLS_SORT: case EC_DOC_FORMAT_CHANGE:                   /* they change the text */
         return doc && !ro;
-    case EC_DOC_ENCODING_CONVERT: case EC_FILE_SAVE_COPY_AS:
+    case EC_DOC_ENCODING_CONVERT: case EC_FILE_SAVE_COPY_AS: case EC_DOC_ENCODING_CONVERT_MULTIPLE:
         return doc;
     case EC_FILE_RENAME: case EC_FILE_DELETE_FILE: case EC_DOC_RELOAD_AS:   /* of the document's file */
         return doc && d->doc.path != NULL;

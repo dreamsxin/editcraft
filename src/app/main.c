@@ -45,6 +45,9 @@ static void full_screen(ec_app *a, bool on) {
     ec_host_full_screen(cui_app_native_window(the_window), on);
 }
 
+/* The window's close button: the documents are asked about as File > Exit does */
+static bool close_requested(void *user) { return ec_app_close_requested(user); }
+
 int main(int argc, char **argv) {
     ec_app a;
     char **args;
@@ -106,6 +109,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     the_window = app;
+    cui_app_set_close_callback(app, close_requested, &a);   /* unsaved documents are asked about before the window goes */
     ec_host_font(cui_app_ui(app));               /* a font for the scripts the built-in ones lack */
 
     while (cui_app_frame(app)) {

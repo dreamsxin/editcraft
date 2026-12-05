@@ -925,6 +925,55 @@ bool ec_view_copy(ec_view *v) {
     return true;
 }
 
+/* What is copied, the selection of a stream selection or the text of a column one;
+ * NULL when there is nothing selected. */
+static char *ec__selected(ec_view *v, size_t *len) {
+    ec_column_mode mode = ec_view_column_mode(v);
+    size_t a, b;
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return ec_view_column_text(v, len);
+    ec_view_sel(v, &a, &b);
+    if (a == b) return NULL;
+    *len = b - a;
+    return ec_doc_slice(v->doc, a, b);
+}
+
+/* `text` goes after what the clipboard holds; it is freed here whatever happens */
+static bool ec__copy_append(ec_view *v, char *text, size_t len) {
+    char *old = v->clip.get ? v->clip.get(v->clip.user) : NULL, *out = NULL;
+    size_t before = old ? strlen(old) : 0;
+    bool ok = v->clip.set && text;
+    if (ok && before) {
+        ok = (out = (char *)malloc(before + len + 1)) != NULL;
+        if (ok) {
+            memcpy(out, old, before);
+            memcpy(out + before, text, len);
+            v->clip.set(v->clip.user, out, before + len);
+        }
+    } else if (ok) v->clip.set(v->clip.user, text, len);   /* the clipboard was empty: this is the copy alone */
+    free(old);
+    free(out);
+    free(text);
+    return ok;
+}
+
+bool ec_view_copy_append(ec_view *v) {
+    size_t len = 0;
+    char *text = ec__selected(v, &len);
+    return ec__copy_append(v, text, len);
+}
+
+bool ec_view_cut_append(ec_view *v) {
+    ec_column_mode mode = ec_view_column_mode(v);
+    size_t a, b, len = 0;
+    char *text;
+    if (v->doc->read_only) return false;
+    text = ec__selected(v, &len);
+    if (!text || !ec__copy_append(v, text, len)) return false;
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return ec_view_column_replace(v, "", 0);
+    ec_view_sel(v, &a, &b);
+    return ec__kill(v, a, b);
+}
+
 bool ec_view_paste(ec_view *v) {
     char *t;
     bool ok;

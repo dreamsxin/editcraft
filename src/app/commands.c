@@ -93,10 +93,10 @@
     X(EC_EDIT_BEGIN_END_SELECTION, "Begin/End Selection", E, "Alt+Shift+B", 1) \
     X(EC_EDIT_BEGIN_END_COLUMN, "Begin/End Column", E, "Alt+Shift+E", 1) \
     X(EC_EDIT_SELECT_WORD_ALL, "Select Word All", E, NULL, 0) \
-    X(EC_EDIT_CUT_APPEND, "Cut Append", E, "Ctrl+Shift+C", 0) \
-    X(EC_EDIT_COPY_APPEND, "Copy Append", E, "Ctrl+Shift+X", 0) \
-    X(EC_EDIT_CUT_MARKED_LINES, "Cut Marked Lines", E, NULL, 0) \
-    X(EC_EDIT_COPY_MARKED_LINES, "Copy Marked Lines", E, NULL, 0) \
+    X(EC_EDIT_CUT_APPEND, "Cut Append", E, "Ctrl+Shift+C", 1) \
+    X(EC_EDIT_COPY_APPEND, "Copy Append", E, "Ctrl+Shift+X", 1) \
+    X(EC_EDIT_CUT_MARKED_LINES, "Cut Marked Lines", E, NULL, 1) \
+    X(EC_EDIT_COPY_MARKED_LINES, "Copy Marked Lines", E, NULL, 1) \
     X(EC_EDIT_PASTE_AS_COLUMN, "Paste as Column", E, NULL, 1) \
     X(EC_EDIT_COPY_AS_HTML, "Copy as HTML", E, NULL, 0) \
     X(EC_EDIT_COPY_URL, "Copy URL", E, NULL, 0) \
@@ -142,7 +142,7 @@
     X(EC_EDIT_SUGGEST_CLIPTEXT, "Suggest from Cliptext", E, "Shift+F2", 0) \
     X(EC_EDIT_SUGGEST_TAGS, "Suggest From Tag File", E, "Alt+F2", 0) \
     X(EC_EDIT_SUGGEST_CTAGS, "Suggest from ctags", E, NULL, 0) \
-    X(EC_EDIT_INSERT_FILE, "Insert File", E, NULL, 0) \
+    X(EC_EDIT_INSERT_FILE, "Insert File", E, NULL, 1) \
     X(EC_EDIT_INSERT_PAGE_BREAK, "Insert Page Break", E, NULL, 0) \
     X(EC_EDIT_DATE, "Date", E, "Ctrl+D", 1) \
     X(EC_EDIT_DATE_LONG, "Date Long", E, "Ctrl+Shift+D", 1) \
@@ -265,7 +265,7 @@
     X(EC_DOC_TYPE_REFRESH, "Refresh STX/ACP", V, NULL, 1) \
     X(EC_DOC_TYPE_MULTIPLE, "File Type Multiple", V, NULL, 0) \
     X(EC_DOC_ENCODING_CONVERT, "Convert Encoding", V, NULL, 1) \
-    X(EC_DOC_ENCODING_CONVERT_MULTIPLE, "Convert Encoding Multiple", V, NULL, 0) \
+    X(EC_DOC_ENCODING_CONVERT_MULTIPLE, "Convert Encoding Multiple", V, NULL, 1) \
     X(EC_DOC_MONITOR_CLIPBOARD, "Monitor Clipboard", V, NULL, 0) \
     X(EC_DOC_LOG_FILE_WATCH, "Log File Watch", V, NULL, 0) \
     X(EC_DOC_READ_ONLY, "Set Read-Only", V, NULL, 1) \

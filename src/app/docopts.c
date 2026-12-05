@@ -394,6 +394,71 @@ static void ec_encoding_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
     else ec_app_set_encoding(a, d, ec__encodings[o->encoding_index]);
 }
 
+/* Convert Encoding Multiple: the open documents are listed, ticked; the ticked
+ * ones take the encoding chosen below. The layout is our own: the manual says
+ * only that it converts several documents. */
+void ec_encoding_multi_open(ec_app *a) {
+    ec_doc_options *o = &a->doc_options;
+    ec_document *d = a->active >= 0 && a->active < a->count ? &a->docs[a->active] : NULL;
+    o->multi_count = a->count < EC_ENCODING_MULTI_MAX ? a->count : EC_ENCODING_MULTI_MAX;
+    for (int i = 0; i < o->multi_count; i++) o->multi_checked[i] = true;
+    o->encoding_index = 0;
+    if (d) for (int i = 0; i < EC_ENCODING_COUNT; i++) if (ec__encodings[i] == d->doc.enc) o->encoding_index = i;
+    o->generation++;
+    o->multi_open = true;
+}
+
+static void ec_encoding_multi_dialog(cui_ctx *ui, ec_app *a) {
+    ec_doc_options *o = &a->doc_options;
+    bool submit = false;
+    const char *names[EC_ENCODING_COUNT];
+    char label[EC_PATH_MAX + 48];
+    ec_enc enc;
+    int changed = 0, ticked = 0;
+    for (int i = 0; i < EC_ENCODING_COUNT; i++) names[i] = ec_enc_name(ec__encodings[i]);
+    a->dialog_open = true;
+    cui_dialog(ui, "Convert Encoding Multiple", &o->multi_open,
+               .description = "The ticked documents are saved in this encoding from now on. Their text does not change.",
+               .width = 480) {
+        cui_push_id_int(ui, (int)o->generation);
+        if (o->multi_count > 0) {                   /* the list scrolls when there are many documents */
+            cui_scroll_begin(ui, &(cui_scroll_opts){ .id = "documents", .width = CUI_FILL, .gap = 2,
+                                                     .height = { CUI_SIZE_FIXED, (float)(o->multi_count < 10 ? o->multi_count * 26 : 260) } });
+            for (int i = 0; i < o->multi_count; i++) {
+                const ec_document *doc = &a->docs[i];
+                const char *name = doc->doc.name ? doc->doc.name : "Untitled";
+                for (int j = 0; j < i; j++)               /* two documents can share a name: the path then tells them apart */
+                    if (a->docs[j].doc.name && strcmp(a->docs[j].doc.name, name) == 0 && doc->doc.path) name = doc->doc.path;
+                snprintf(label, sizeof label, "%s%s (%s)", name, doc->doc.modified ? " *" : "", ec_enc_name(doc->doc.enc));
+                cui_checkbox(ui, label, &o->multi_checked[i]);
+            }
+            cui_scroll_end(ui);
+        } else cui_label(ui, "No document is open.");
+        cui_select(ui, "encoding", names, EC_ENCODING_COUNT, &o->encoding_index, .label = "Encoding", .width = CUI_FILL);
+        cui_dialog_footer(ui) {
+            if (o->multi_count > 0 && cui_button(ui, "None")) for (int i = 0; i < o->multi_count; i++) o->multi_checked[i] = false;
+            if (o->multi_count > 0 && cui_button(ui, "All")) for (int i = 0; i < o->multi_count; i++) o->multi_checked[i] = true;
+            if (cui_button(ui, "Cancel")) o->multi_open = false;
+            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) submit = true;
+        }
+        cui_pop_id(ui);
+    }
+    if (!o->multi_open || !submit) return;
+    o->multi_open = false;
+    enc = ec__encodings[o->encoding_index];
+    for (int i = 0; i < o->multi_count; i++) {      /* as Convert Encoding does for one document */
+        if (!o->multi_checked[i]) continue;
+        ticked++;
+        if (a->docs[i].doc.enc == enc) continue;
+        a->docs[i].doc.enc = enc;
+        a->docs[i].doc.modified = true;             /* the file changes when the document is saved */
+        changed++;
+    }
+    if (!ticked) ec_app_statusf(a, "No document was ticked.");
+    else if (!changed) ec_app_statusf(a, "The documents are saved as %s already", ec_enc_name(enc));
+    else ec_app_statusf(a, "%d document%s will be saved as %s", changed, changed == 1 ? "" : "s", ec_enc_name(enc));
+}
+
 /* ----------------------------------------------------------------- Rename ---- */
 
 void ec_rename_open(ec_app *a, ec_document *d) {
@@ -517,6 +582,7 @@ void ec_doc_options_dialogs(cui_ctx *ui, ec_app *a) {
     if (a->doc_options.sort_open) ec_sort_dialog(ui, a);
     if (a->doc_options.format_open) ec_format_dialog(ui, a, d);
     if (a->doc_options.encoding_open) ec_encoding_dialog(ui, a, d);
+    if (a->doc_options.multi_open) ec_encoding_multi_dialog(ui, a);
     if (a->doc_options.rename_open) ec_rename_dialog(ui, a, d);
     if (a->doc_options.delete_open) ec_delete_dialog(ui, a, d);
     if (a->doc_options.recent_open) ec_recent_dialog(ui, a);

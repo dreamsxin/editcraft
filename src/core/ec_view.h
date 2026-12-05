@@ -158,6 +158,9 @@ void ec_view_column_finish(ec_view *v);
 void ec_view_column_clear(ec_view *v);
 bool ec_view_column_range(const ec_view *v, size_t *first, int *left, size_t *last, int *right);
 bool ec_view_column_cells(const ec_view *v, size_t line, int *left, int *right);
+/* The text of the column selection: its rows, separated by the document's line
+ * breaks, terminated; NULL when there is none. The caller frees it. */
+char *ec_view_column_text(ec_view *v, size_t *len);
 bool ec_view_column_copy(ec_view *v);
 bool ec_view_column_replace(ec_view *v, const char *text, size_t len);
 bool ec_view_column_paste(ec_view *v, const char *text, size_t len);
@@ -184,6 +187,8 @@ bool ec_view_delete_line(ec_view *v);
 bool ec_view_tab(ec_view *v);
 bool ec_view_cut(ec_view *v);
 bool ec_view_copy(ec_view *v);
+bool ec_view_copy_append(ec_view *v);          /* what is copied follows the clipboard's text (Edit > Clipboard > Copy Append) */
+bool ec_view_cut_append(ec_view *v);
 bool ec_view_paste(ec_view *v);
 bool ec_view_duplicate_line(ec_view *v);
 bool ec_view_move_lines(ec_view *v, bool up);
@@ -289,6 +294,11 @@ bool ec_view_paste_column(ec_view *v);            /* the clipboard's lines side 
 
 /* Delete Marked Lines / Delete Unmarked Lines: the whole document. */
 bool ec_view_delete_lines_where(ec_view *v, bool marked);
+/* Copy Marked Lines: the marked lines, each with its line break, replace the
+ * clipboard. Cut Marked Lines copies them so and deletes them in one step.
+ * false when no line is marked. */
+bool ec_view_copy_marked_lines(ec_view *v);
+bool ec_view_cut_marked_lines(ec_view *v);
 /* Set Marker Dup Lines: a marker on every line whose text appears twice. */
 bool ec_view_mark_duplicates(ec_view *v);
 

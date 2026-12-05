@@ -314,7 +314,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     float s = w ? w->scale : 1.0f;
     switch (msg) {
     case WM_CLOSE:
-        app->running = false;
+        cui__app_close(app);
         return 0;
     case WM_SIZE:
         if (w) {

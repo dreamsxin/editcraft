@@ -21,6 +21,10 @@ add_executable(cui_test_text_select_all test_text_select_all.c)
 target_link_libraries(cui_test_text_select_all PRIVATE cui::cui)
 add_test(NAME cui_test_text_select_all COMMAND cui_test_text_select_all)
 
+add_executable(cui_test_close_request test_close_request.c)
+target_link_libraries(cui_test_close_request PRIVATE cui::cui)
+add_test(NAME cui_test_close_request COMMAND cui_test_close_request)
+
 add_executable(cui_test_file_places test_file_places.c)
 target_link_libraries(cui_test_file_places PRIVATE cui::cui)
 add_test(NAME cui_test_file_places COMMAND cui_test_file_places)

@@ -102,7 +102,7 @@ static void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
     return a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->go_line_open || o->go_column_open
-        || o->sort_open || o->format_open || o->encoding_open || o->rename_open || o->delete_open || o->recent_open;
+        || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open;
 }
 
 void ec_app_activate(ec_app *a, int index) {
@@ -517,6 +517,12 @@ void ec_app_quit(ec_app *a) {
     if (a->quit) a->quit(a);
 }
 
+bool ec_app_close_requested(ec_app *a) {
+    (void)a;
+    ec_app_post_command(EC_FILE_EXIT);             /* runs when the next frame begins: it asks, and closes the window when every document is answered for */
+    return false;
+}
+
 static bool ec_save_all(ec_app *a) {
     int shown = a->active;
     for (int i = 0; i < a->count; i++) {
@@ -551,6 +557,29 @@ void ec_app_set_encoding(ec_app *a, ec_document *d, ec_enc enc) {
     d->doc.enc = enc;
     d->doc.modified = true;                         /* the file changes when the document is saved */
     ec_app_statusf(a, "The document will be saved as %s", ec_enc_name(enc));
+}
+
+/* Edit > Insert > Insert File: the file's text goes where the caret is, as if
+ * it were pasted (it takes the document's line breaks). */
+static bool ec_insert_file(ec_app *a, ec_document *d) {
+    char path[EC_PATH_MAX], err[200], *text;
+    const char *base;
+    ec_doc file;
+    bool ok = false;
+    path[0] = 0;
+    if (!a->pick_file || !a->pick_file(a, false, path, sizeof path) || !path[0]) return false;
+    ec_doc_init(&file);
+    if (!ec_doc_load(&file, path, err, sizeof err)) { ec_doc_free(&file); ec_status(a, err); return false; }
+    text = ec_doc_slice(&file, 0, file.len);
+    ok = text && ec_view_type(&d->view, text, file.len);
+    free(text);
+    ec_doc_free(&file);
+    if (ok) {
+        for (base = path; *base; base++) {}
+        while (base > path && base[-1] != '/' && base[-1] != '\\') base--;
+        ec_app_statusf(a, "Inserted %s", base);
+    }
+    return ok;
 }
 
 /* The line comment prefix of a document: the one its syntax names, else the
@@ -752,6 +781,11 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_REDO_ALL: for (; v && ec_doc_can_redo(&d->doc);) ec_view_redo(v); break;
     case EC_EDIT_CUT: done = v && ec_view_cut(v); break;
     case EC_EDIT_COPY: done = v && ec_view_copy(v); break;
+    case EC_EDIT_CUT_APPEND: done = v && ec_view_cut_append(v); break;
+    case EC_EDIT_COPY_APPEND: done = v && ec_view_copy_append(v); break;
+    case EC_EDIT_CUT_MARKED_LINES: done = v && ec_view_cut_marked_lines(v); break;
+    case EC_EDIT_COPY_MARKED_LINES: done = v && ec_view_copy_marked_lines(v); break;
+    case EC_EDIT_INSERT_FILE: done = v && ec_insert_file(a, d); break;
     case EC_EDIT_PASTE: done = v && ec_view_paste(v); break;
     case EC_EDIT_DELETE: done = v && ec_view_delete(v); break;
     case EC_EDIT_DELETE_WORD: done = v && ec_view_delete_word(v); break;
@@ -965,6 +999,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_DOC_ENC_UTF16BE: if (d) ec_app_set_encoding(a, d, EC_ENC_UTF16BE); break;
     case EC_DOC_ENC_SYSTEM: if (d) ec_app_set_encoding(a, d, EC_ENC_SYSTEM); break;
     case EC_DOC_ENCODING_CONVERT: if (d) ec_encoding_open(a, d, false); break;
+    case EC_DOC_ENCODING_CONVERT_MULTIPLE: if (d) ec_encoding_multi_open(a); else done = false; break;
     case EC_DOC_RELOAD_AS: if (d && d->doc.path) ec_encoding_open(a, d, true); else done = false; break;
     case EC_DOC_READ_ONLY:
         if (d) { d->doc.read_only = !d->doc.read_only; ec_app_statusf(a, "Read only %s", d->doc.read_only ? "on" : "off"); }

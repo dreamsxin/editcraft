@@ -167,19 +167,29 @@ static bool ec__copy_row(const ec_view *v, ec_column_buffer *out, ec_column_slic
     return col >= slice.right || ec__append(out, NULL, (size_t)(slice.right - col));
 }
 
-bool ec_view_column_copy(ec_view *v) {
+char *ec_view_column_text(ec_view *v, size_t *len) {
     size_t first, last;
     int left, right;
-    if (!v->clip.set || !ec_view_column_range(v, &first, &left, &last, &right)) return false;
     ec_column_buffer out = { 0 };
-    bool ok = true;
-    for (size_t line = first; line <= last && ok; line++) {
+    bool ok = ec_view_column_range(v, &first, &left, &last, &right);
+    for (size_t line = first; ok && line <= last; line++) {
         if (line > first) ok = ec__append(&out, ec_eol_bytes(v->doc->eol), ec_eol_len(v->doc->eol));
         if (ok) ok = ec__copy_row(v, &out, ec__slice(v, line, left, right));
     }
-    if (ok) v->clip.set(v->clip.user, out.text, out.len);
-    free(out.text);
-    return ok;
+    if (!ok) { free(out.text); return NULL; }
+    *len = out.len;
+    return out.text;                              /* terminated, for the caller's convenience */
+}
+
+bool ec_view_column_copy(ec_view *v) {
+    size_t len;
+    char *text;
+    if (!v->clip.set) return false;
+    text = ec_view_column_text(v, &len);
+    if (!text) return false;
+    v->clip.set(v->clip.user, text, len);
+    free(text);
+    return true;
 }
 
 static size_t ec__repeat_char(const char *text, size_t len, size_t offset, int *cells) {

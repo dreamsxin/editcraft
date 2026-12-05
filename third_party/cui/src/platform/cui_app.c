@@ -179,6 +179,17 @@ static cui_app *cui__app_or_current(cui_app *app) { return app ? app : cui__curr
 
 cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ? app->ui : NULL; }
 void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
+void cui_app_set_close_callback(cui_app *app, cui_app_close_fn close_requested, void *user) {
+    app = cui__app_or_current(app);
+    if (app) { app->close_requested = close_requested; app->close_user = user; }
+}
+void cui__app_close(cui_app *app) {
+    if (app->close_requested && !app->close_requested(app->close_user)) {
+        if (app->ui) cui_request_redraw(app->ui);   /* the app has something to show (a question, a dialog) */
+        return;
+    }
+    app->running = false;
+}
 bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
 void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
 const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }

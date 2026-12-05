@@ -2217,6 +2217,127 @@ static void test_word_wrap(void) {
     CHECK(!app.show_ws_break);
 }
 
+/* the row of a document in the Convert Encoding Multiple dialog: its name, the
+ * mark of changes not saved, and the encoding */
+static const char *doc_row(const char *path, const char *encoding) {
+    static char row[300];
+    for (int i = 0; i < app.count; i++) {
+        const ec_document *d = &app.docs[i];
+        if (!d->doc.path || strcmp(d->doc.path, path) != 0) continue;
+        snprintf(row, sizeof row, "%s%s (%s)", d->doc.name ? d->doc.name : d->doc.path, d->doc.modified ? " *" : "", encoding);
+        return row;
+    }
+    snprintf(row, sizeof row, "no document is named %s", path);
+    return row;
+}
+
+/* Edit > Clipboard: Cut/Copy Append and Cut/Copy Marked Lines; Edit > Insert >
+ * Insert File; Document > File Encoding > Convert Encoding Multiple. A command
+ * that has no key of its own runs from a key bound to it for the time. */
+static void test_clipboard_commands(void) {
+    static const char lines[] = "alpha\nbeta\ngamma\n";
+    static const char marked[] = "alpha\ngamma\n";
+    static const char target[] = "line one\nline two after";    /* the file goes in front of "after" */
+    static const char inserted[] = "line one\nline two from the file\nafter";   /* the file's CRLF became the document's LF */
+    ec_enc before[EC_ENCODING_MULTI_MAX];
+    char path[1200];
+    int n;
+
+    /* Copy Append (Ctrl+Shift+X) and Cut Append (Ctrl+Shift+C): what is copied follows the clipboard's text */
+    cui_set_clipboard_text(ui, "was");
+    CHECK(ec_app_open_text(&app, "append.txt", "one two", strlen("one two")));
+    run(2);
+    ec_view_select(&shown()->view, 0, 3);
+    run(1);
+    key(CUI_KEY_X, CUI_MOD_CTRL | CUI_MOD_SHIFT);
+    CHECK(text_is("one two") && strcmp(clipboard, "wasone") == 0);
+    ec_view_select(&shown()->view, 4, 7);
+    run(1);
+    key(CUI_KEY_C, CUI_MOD_CTRL | CUI_MOD_SHIFT);
+    CHECK(text_is("one ") && strcmp(clipboard, "wasonetwo") == 0);
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is("one two") && strcmp(clipboard, "wasonetwo") == 0);    /* one step; the clipboard stays as it is */
+
+    /* Cut/Copy Marked Lines: the marked lines with their line breaks; cut removes them in one step */
+    CHECK(ec_app_open_text(&app, "marked.txt", lines, sizeof lines - 1));
+    run(2);
+    run_keyed(EC_EDIT_COPY_MARKED_LINES);
+    CHECK(text_is(lines) && strcmp(clipboard, "wasonetwo") == 0);        /* no line is marked: nothing */
+    key(CUI_KEY_F9, 0);                                                  /* a marker on line 1 */
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_F9, 0);                                                  /* and on line 3 */
+    run_keyed(EC_EDIT_COPY_MARKED_LINES);
+    CHECK(text_is(lines) && strcmp(clipboard, marked) == 0);
+    run_keyed(EC_EDIT_CUT_MARKED_LINES);
+    CHECK(text_is("beta\n") && strcmp(clipboard, marked) == 0 && ec_doc_marker_count(&shown()->doc) == 0);
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(lines) && !ec_doc_can_undo(&shown()->doc));
+
+    /* Insert File: the file's text goes where the caret is, with the document's line breaks */
+    snprintf(path, sizeof path, "%s%cinsert-me.txt", config, EC_SEP);
+    test_fixture(path, "from the file\r\n");
+    CHECK(ec_app_open_text(&app, "target.txt", target, sizeof target - 1));
+    run(2);
+    ec_view_move(&shown()->view, (size_t)(strstr(target, "after") - target), false);   /* in front of "after" */
+    run(1);
+    snprintf(picked, sizeof picked, "%s", path);
+    app.pick_file = on_pick_path;
+    run_keyed(EC_EDIT_INSERT_FILE);
+    app.pick_file = on_pick;
+    CHECK(text_is(inserted) && status_has("Inserted insert-me.txt"));
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(target) && !ec_doc_can_undo(&shown()->doc));
+    snprintf(picked, sizeof picked, "%s%cnot-there.txt", config, EC_SEP);
+    app.pick_file = on_pick_path;
+    app.status[0] = 0;
+    run_keyed(EC_EDIT_INSERT_FILE);
+    app.pick_file = on_pick;
+    CHECK(text_is(target) && app.status[0] != 0);                        /* said why, and changed nothing */
+
+    /* Convert Encoding Multiple: every open document is ticked; the ticked ones take the encoding */
+    n = app.count;
+    CHECK(n > 2 && n <= EC_ENCODING_MULTI_MAX);
+    for (int i = 0; i < n; i++) before[i] = app.docs[i].doc.enc;
+    run_keyed(EC_DOC_ENCODING_CONVERT_MULTIPLE);
+    CHECK(app.doc_options.multi_open && app.dialog_open && app.doc_options.multi_count == n);
+    shot("56-convert-encoding-multiple");
+    dialog_click("Convert Encoding Multiple", "None");
+    {   /* the documents opened here are at the end of the list: the wheel brings them into view */
+        float x = 0, y = 0;
+        CHECK(control("Convert Encoding Multiple", "encoding", 0, &x, &y));
+        mouse(x, y - 60, 1);
+        for (int i = 0; i < 12; i++) cui_input_scroll(ui, 0, -5);
+        run(2);
+    }
+    dialog_tick("Convert Encoding Multiple", doc_row("append.txt", "UTF-8"));
+    dialog_tick("Convert Encoding Multiple", doc_row("target.txt", "UTF-8"));
+    shot("57-convert-encoding-multiple-ticked");
+    dialog_click("Convert Encoding Multiple", "encoding");              /* the list of encodings */
+    key(CUI_KEY_DOWN, 0);                                                /* UTF-8 BOM */
+    key(CUI_KEY_ENTER, 0);
+    CHECK(app.doc_options.encoding_index == 1);
+    dialog_click("Convert Encoding Multiple", "OK");
+    CHECK(!app.doc_options.multi_open && status_has("2 documents will be saved as UTF-8 BOM"));
+    for (int i = 0; i < n; i++) {
+        bool ticked = app.docs[i].doc.path && (strcmp(app.docs[i].doc.path, "append.txt") == 0 || strcmp(app.docs[i].doc.path, "target.txt") == 0);
+        CHECK(app.docs[i].doc.enc == (ticked ? EC_ENC_UTF8_BOM : before[i]));
+    }
+    run(2);
+
+    /* what was opened here is closed, its changes thrown away */
+    for (int guard = 0; guard < 12; guard++) {
+        int i = app.count - 1;
+        while (i >= 0 && (!app.docs[i].doc.path || (strcmp(app.docs[i].doc.path, "append.txt") != 0 && strcmp(app.docs[i].doc.path, "marked.txt") != 0
+                                                     && strcmp(app.docs[i].doc.path, "target.txt") != 0))) i--;
+        if (i < 0) break;
+        ec_app_close_tab(&app, i);
+        if (app.ask != EC_ASK_NONE) ec_app_answer(&app, 2);
+        run(1);
+    }
+    unbind_key();
+}
+
 /* Tools > Sort; Edit > Begin/End Selection; Document > Change File Format,
  * Convert Encoding and Reload As; File > Rename, Save Copy As, Delete File and
  * More Recent Files. The files are in a folder of this run. A command that has
@@ -2549,6 +2670,32 @@ static void test_exit_without_workspace(void) {
     app.skip_session = false;
 }
 
+/* The window's close button: the documents are asked about as File > Exit does,
+ * and the window stays open until they are answered for */
+static void test_close_request(void) {
+    quit_called = false;
+    CHECK(ec_app_new(&app) >= 0);
+    run(2);
+    CHECK(!ec_app_close_requested(&app));           /* the button does not close the window by itself */
+    run(2);
+    CHECK(quit_called && app.ask == EC_ASK_NONE);   /* nothing unsaved: the program ends as Exit does */
+    quit_called = false;
+    CHECK(ec_app_new(&app) >= 0);
+    type("changed");
+    CHECK(!ec_app_close_requested(&app));
+    run(3);
+    CHECK(!quit_called && app.ask == EC_ASK_EXIT);
+    ec_app_answer(&app, 3);                         /* Cancel: the window stays, and the program goes on */
+    run(2);
+    CHECK(!quit_called && app.ask == EC_ASK_NONE && app.count == 1 && text_is("changed"));
+    CHECK(!ec_app_close_requested(&app));
+    run(3);
+    CHECK(app.ask == EC_ASK_EXIT);
+    ec_app_answer(&app, 2);                         /* thrown away: the program ends */
+    run(2);
+    CHECK(quit_called && app.count == 0);
+}
+
 static void test_exit(void) {
     /* File > Exit with documents that have changes: the question comes first,
      * once for each of them, and only then does the window close */
@@ -2614,9 +2761,11 @@ int main(int argc, char **argv) {
     test_cliptext();
     test_inspect();
     test_word_wrap();
+    test_clipboard_commands();
     test_file_tools();
     test_exit();
     test_exit_without_workspace();
+    test_close_request();
     ec_app_free(&app);
 
     printf("%d checks, %d failed\n", checks, failed);

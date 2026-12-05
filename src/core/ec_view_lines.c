@@ -818,9 +818,11 @@ bool ec_view_delete_lines_where(ec_view *v, bool marked) {
         }
     }
     if (kept == n) goto done;                         /* nothing matches the filter: no step */
-    /* the document's own ending is kept: when it did not end with a line
-     * break, the last line of the result does not either */
-    if (ec_doc_line_term(d, n - 1) == 0) {
+    /* The document's own ending is kept. A document that ends with a line
+     * break has an empty line after it; one that does not ends with a line
+     * that has no break. In the second case the last line of the result gets
+     * no break either, for the last line may be among those deleted. */
+    if (!(n > 1 && ec_doc_line_start(d, n - 1) == d->len)) {
         size_t el = ec_eol_len(d->eol);
         while (out.n >= el && memcmp(out.p + out.n - el, ec_eol_bytes(d->eol), el) == 0) out.n -= el;
     }
@@ -830,6 +832,35 @@ done:
     free(content.p);
     free(out.p);
     return ok;
+}
+
+/* the marked lines in order, each with the line break it had; NULL when no line is marked */
+static char *ec__marked_lines(ec_view *v, size_t *len) {
+    ec_doc *d = v->doc;
+    size_t n = ec_doc_line_count(d);
+    ec_buf content = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+    for (size_t l = 0; l < n; l++) {
+        if (!ec_doc_marker_has(d, l)) continue;
+        size_t text = ec__read(v, l, &content);
+        if (!ec__put(&out, content.p, text) || !ec__put_break(v, &out, l)) { free(content.p); free(out.p); return NULL; }
+    }
+    free(content.p);
+    *len = out.n;
+    return out.p;
+}
+
+bool ec_view_copy_marked_lines(ec_view *v) {
+    size_t len;
+    char *text = ec__marked_lines(v, &len);
+    if (!text || !v->clip.set) { free(text); return false; }
+    v->clip.set(v->clip.user, text, len);
+    free(text);
+    return true;
+}
+
+bool ec_view_cut_marked_lines(ec_view *v) {
+    if (v->doc->read_only) return false;
+    return ec_view_copy_marked_lines(v) && ec_view_delete_lines_where(v, true);
 }
 
 bool ec_view_mark_duplicates(ec_view *v) {

@@ -36,7 +36,13 @@ struct cui_app {
     int screenshot_frames;
     int frames;
     cui_window_placement placement;   /* the copy desc.placement points to, when one was given */
+    cui_app_close_fn close_requested;   /* asked before the user's close request ends the loop */
+    void *close_user;
 };
+
+/* The user asked to close the window: the app's callback may keep it open
+ * (cui_app_set_close_callback); otherwise the loop ends after this frame. */
+void cui__app_close(cui_app *app);
 
 /* Implemented by each backend. */
 bool cui__plat_init(cui_app *app);

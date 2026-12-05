@@ -1621,6 +1621,70 @@ static void test_sticky_selection(void) {
     ec_view_sticky_select(&g_v, false);
 }
 
+/* Copy Append / Cut Append, the text of a column selection, and Cut/Copy Marked Lines */
+static void test_clipboard_more(void) {
+    static const char block[] = "bc\n  \nyz";
+    size_t len = 0;
+    char *text;
+
+    /* what is copied follows the clipboard's text */
+    open_doc("hello world");
+    at(3);
+    CHECK(!ec_view_copy_append(&g_v) && !ec_view_cut_append(&g_v));     /* nothing selected */
+    ec_view_select(&g_v, 0, 5);
+    CHECK(ec_view_copy_append(&g_v) && is_text("hello world") && strcmp(g_clip, "hello") == 0);     /* the clipboard was empty */
+    ec_view_select(&g_v, 6, 11);
+    CHECK(ec_view_copy_append(&g_v) && strcmp(g_clip, "helloworld") == 0);
+    ec_view_select(&g_v, 0, 6);
+    CHECK(ec_view_cut_append(&g_v) && is_text("world") && strcmp(g_clip, "helloworldhello ") == 0 && g_v.caret == 0);
+    CHECK(ec_view_undo(&g_v) && is_text("hello world") && strcmp(g_clip, "helloworldhello ") == 0); /* one step; the clipboard is not undone */
+    g_doc.read_only = true;
+    ec_view_select(&g_v, 0, 5);
+    CHECK(!ec_view_cut_append(&g_v) && is_text("hello world") && strcmp(g_clip, "helloworldhello ") == 0);
+    CHECK(ec_view_copy_append(&g_v) && strcmp(g_clip, "helloworldhello hello") == 0);               /* copying goes */
+    g_doc.read_only = false;
+
+    /* a column selection */
+    open_doc("abcd\na\nxyzw\n");
+    text = ec_view_column_text(&g_v, &len);
+    CHECK(text == NULL);                                             /* there is none */
+    free(text);
+    select_column(0, 1, 2, 3);
+    text = ec_view_column_text(&g_v, &len);
+    CHECK(text && len == strlen(block) && strcmp(text, block) == 0 && text[len] == 0);
+    free(text);
+    CHECK(ec_view_copy_append(&g_v) && strcmp(g_clip, block) == 0 && is_text("abcd\na\nxyzw\n"));
+    CHECK(ec_view_cut_append(&g_v) && strcmp(g_clip, "bc\n  \nyzbc\n  \nyz") == 0 && is_text("ad\na\nxw\n"));
+    CHECK(ec_view_undo(&g_v) && is_text("abcd\na\nxyzw\n"));
+    ec_view_clip_cancel(&g_v);
+
+    /* the marked lines, each with the line break it had */
+    open_doc("one\r\ntwo\r\nthree\r\nfour");
+    CHECK(!ec_view_copy_marked_lines(&g_v) && !ec_view_cut_marked_lines(&g_v));     /* no line is marked */
+    ec_doc_marker_set(&g_doc, 1, true);
+    ec_doc_marker_set(&g_doc, 3, true);
+    CHECK(ec_view_copy_marked_lines(&g_v) && strcmp(g_clip, "two\r\nfour") == 0 && is_text("one\r\ntwo\r\nthree\r\nfour"));
+    CHECK(ec_view_cut_marked_lines(&g_v) && strcmp(g_clip, "two\r\nfour") == 0 && is_text("one\r\nthree") && ec_doc_marker_count(&g_doc) == 0);
+    CHECK(ec_view_undo(&g_v) && is_text("one\r\ntwo\r\nthree\r\nfour"));
+    g_doc.read_only = true;
+    ec_doc_markers_clear(&g_doc);
+    ec_doc_marker_set(&g_doc, 0, true);
+    CHECK(!ec_view_cut_marked_lines(&g_v) && is_text("one\r\ntwo\r\nthree\r\nfour"));
+    CHECK(ec_view_copy_marked_lines(&g_v) && strcmp(g_clip, "one\r\n") == 0);        /* copying goes */
+    g_doc.read_only = false;
+
+    /* a document that ends with a line break keeps it when lines are cut or deleted */
+    open_doc("one\r\ntwo\r\nthree\r\nfour\r\n");
+    ec_doc_marker_set(&g_doc, 1, true);
+    CHECK(ec_view_cut_marked_lines(&g_v) && strcmp(g_clip, "two\r\n") == 0 && is_text("one\r\nthree\r\nfour\r\n"));
+    ec_doc_marker_set(&g_doc, 2, true);                    /* the last line that has text */
+    CHECK(ec_view_delete_lines_where(&g_v, true) && is_text("one\r\nthree\r\n"));
+    CHECK(!ec_view_delete_lines_where(&g_v, true));
+    ec_view_undo(&g_v);
+    ec_view_undo(&g_v);
+    CHECK(is_text("one\r\ntwo\r\nthree\r\nfour\r\n"));              /* the markers do not come back with undo: they follow the text */
+}
+
 int main(void) {
     ec_test_start();
     test_columns();
@@ -1643,6 +1707,7 @@ int main(void) {
     test_indent_brackets();
     test_sort();
     test_sticky_selection();
+    test_clipboard_more();
     ec_view_clip_cancel(&g_v);
     ec_view_rows_free(&g_v);
     ec_doc_free(&g_doc);

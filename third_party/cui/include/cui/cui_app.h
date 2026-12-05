@@ -106,6 +106,14 @@ CUI_API int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, voi
  * cui_app_run callback reaches its window: cui_app_quit(NULL). */
 /* Ends the loop after the current frame: cui_app_frame returns false, cui_app_run returns. */
 CUI_API void cui_app_quit(cui_app *app);
+
+/* Called when the user asks to close the window (its close button, a quit
+ * shortcut, the taskbar's or the Dock's Close). Return false to keep it open:
+ * for an app that has something to ask first and closes the window itself
+ * with cui_app_quit. True, or no callback, closes it as before. The callback
+ * runs on the frame thread, outside of a frame. */
+typedef bool (*cui_app_close_fn)(void *user);
+CUI_API void cui_app_set_close_callback(cui_app *app, cui_app_close_fn close_requested, void *user);
 CUI_API void cui_app_set_title(cui_app *app, const char *title);
 /* The window's size in logical points (the same units as cui_app_desc.width). */
 CUI_API void cui_app_set_size(cui_app *app, int width, int height);

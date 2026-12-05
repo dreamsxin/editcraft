@@ -119,7 +119,17 @@ static void cb_char(GLFWwindow *w, unsigned int cp) {
     cui_input_text(cui__glfw_app(w)->ui, buf);
 }
 static void cb_focus(GLFWwindow *w, int f) { cui_input_focus(cui__glfw_app(w)->ui, f != 0); }
-static void cb_close(GLFWwindow *w) { cui__glfw_app(w)->running = false; }
+/* GLFW has set the window's close flag already when it calls this: a callback that keeps the
+ * window open has to take the flag away again. */
+static void cb_close(GLFWwindow *w) {
+    cui_app *app = cui__glfw_app(w);
+    if (app->close_requested && !app->close_requested(app->close_user)) {
+        glfwSetWindowShouldClose(w, GLFW_FALSE);
+        if (app->ui) cui_request_redraw(app->ui);
+        return;
+    }
+    app->running = false;
+}
 static void cb_refresh(GLFWwindow *w) { cui_request_redraw(cui__glfw_app(w)->ui); }
 static void cb_geometry(GLFWwindow *w, int a, int b) { (void)a; (void)b; cui__g(cui__glfw_app(w))->geometry_changed = true; }
 

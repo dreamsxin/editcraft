@@ -36,6 +36,7 @@ extern "C" {
 #endif
 
 #define EC_RECENT_MAX 32
+#define EC_ENCODING_MULTI_MAX 256     /* the documents Convert Encoding Multiple can list */
 
 typedef struct ec_document {
     ec_doc doc;
@@ -87,6 +88,9 @@ typedef struct ec_doc_options {
     bool encoding_open;               /* Document > Reload As and Convert Encoding: the Encoding dialog */
     bool encoding_reload;             /* Reload As: the file is read again; else the document is saved in the encoding from now on */
     int encoding_index;
+    bool multi_open;                  /* Document > File Encoding > Convert Encoding Multiple: which documents, and the encoding */
+    int multi_count;                  /* the documents listed: the first `multi_count` that are open */
+    bool multi_checked[EC_ENCODING_MULTI_MAX];
     bool rename_open;                 /* File > Rename */
     char rename_name[256];
     bool delete_open;                 /* File > Delete File: its question */
@@ -214,6 +218,10 @@ bool ec_app_lexer(const ec_app *a, const ec_document *d, ec_lexer *lx);
 const char *ec_app_comment_prefix(const ec_document *d);
 void ec_app_statusf(ec_app *a, const char *format, ...);
 void ec_app_quit(ec_app *a);                      /* closes the window, through the host */
+/* The window was asked to close (its button, a quit shortcut): the documents are
+ * asked about as File > Exit does. Returns false, and the window stays open:
+ * the program closes it itself once every document has been answered for. */
+bool ec_app_close_requested(ec_app *a);
 
 /* The parts of the frame. */
 void ec_menu_bar(cui_ctx *ui, ec_app *a);
@@ -249,6 +257,7 @@ void ec_go_column_open(ec_app *a);                      /* Search > Go To > Go t
 void ec_sort_open(ec_app *a);                           /* Tools > Sort, with the options it was left with */
 void ec_format_open(ec_app *a, ec_document *d);         /* Document > Change File Format */
 void ec_encoding_open(ec_app *a, ec_document *d, bool reload);   /* the Encoding dialog: Reload As, or Convert Encoding */
+void ec_encoding_multi_open(ec_app *a);                /* Convert Encoding Multiple: the open documents, ticked, and the encoding */
 void ec_rename_open(ec_app *a, ec_document *d);         /* File > Rename */
 void ec_delete_open(ec_app *a, ec_document *d);         /* File > Delete File */
 void ec_recent_open(ec_app *a);                         /* File > More Recent Files */
