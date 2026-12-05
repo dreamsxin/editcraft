@@ -1,9 +1,12 @@
-/* ec_docopts: the small dialogs of the Document and Search menus that ask for
- * a few settings of the document or a number: Word Wrap Options, Tab/Indent,
- * Go to Line/Offset and Go to Column. Each shows a draft of the document's
- * settings; OK copies the draft to the document, Cancel drops it. The field
- * layout of the two Go To dialogs is not in the EditPlus facts: it is this
- * program's own. */
+/* ec_docopts: the small dialogs of the Document, Search, File and Tools menus
+ * that ask for a few settings, a number or a name: Word Wrap Options,
+ * Tab/Indent, Go to Line/Offset, Go to Column, Sort, Change File Format, the
+ * Encoding dialog (Reload As, Convert Encoding), Rename, Delete File and More
+ * Recent Files. Each shows a draft; OK copies the draft to the document or
+ * the file, Cancel drops it. The fields are those of the EditPlus dialogs
+ * where the facts have them (docs/附录 A); the layouts are this program's
+ * own, and so are the Rename and Delete File dialogs and the layout of the
+ * two Go To dialogs. */
 #include "app/app.h"
 
 #include <limits.h>
@@ -115,7 +118,7 @@ static void ec_tab_dialog(cui_ctx *ui, ec_app *a) {
     cui_dialog(ui, "Tab/Indent", &o->tab_open, .width = 440) {
         cui_push_id_int(ui, (int)o->generation);   /* the controls are new each time it opens: the field that takes the keyboard at once does so again */
         int flags = cui_input(ui, "tab size", o->tab_size, sizeof o->tab_size,
-                              .label = "Tab size", .error = o->error[0] ? o->error : NULL, .autofocus = true, .width = CUI_FILL);
+                              .label = "Tab size", .error = o->error[0] ? o->error : NULL, .autofocus = true, .select_all = true, .width = CUI_FILL);
         if (flags & CUI_CHANGED) o->error[0] = 0;
         submit = (flags & CUI_SUBMITTED) != 0;
         cui_checkbox(ui, "Insert spaces instead of tab", &o->insert_spaces);
@@ -250,6 +253,259 @@ static void ec_go_column_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
     ec_app_statusf(a, "Column %ld", col);
 }
 
+/* ----------------------------------------------------------------- Sort ---- */
+
+enum { EC_SORT_COL_MAX = 2000 };   /* Starting column #, the range EditPlus gives */
+
+void ec_sort_open(ec_app *a) {
+    ec_doc_options *o = &a->doc_options;
+    if (!o->sort_column[0]) snprintf(o->sort_column, sizeof o->sort_column, "1");
+    o->sort_all = false;                            /* of this opening only: sorting every document is not a setting to carry over */
+    o->error[0] = 0;
+    o->generation++;
+    o->sort_open = true;
+}
+
+/* one document: its selected lines, or all of them */
+static bool ec__sort_document(ec_document *d, const ec_sort *s) {
+    if (d->doc.read_only || !ec_view_sort_lines(&d->view, s)) return false;
+    ec_view_ensure_visible(&d->view);               /* the caret went to the start of the sorted lines */
+    return true;
+}
+
+static void ec_sort_dialog(cui_ctx *ui, ec_app *a) {
+    static bool never = false;                      /* Locale sensitive: the core compares code points, by no locale */
+    ec_doc_options *o = &a->doc_options;
+    bool submit = false;
+    ec_sort s;
+    long col = 1;
+    int sorted = 0, writable = 0;
+    a->dialog_open = true;
+    cui_dialog(ui, "Sort", &o->sort_open, .width = 400) {
+        cui_push_id_int(ui, (int)o->generation);    /* the controls are new each time it opens */
+        cui_row(ui, .gap = 16) {
+            cui_radio(ui, "Ascending", &o->sort_order, 0);
+            cui_radio(ui, "Descending", &o->sort_order, 1);
+        }
+        int flags = cui_input(ui, "starting column", o->sort_column, sizeof o->sort_column,
+                              .label = "Starting column #", .error = o->error[0] ? o->error : NULL, .autofocus = true, .select_all = true, .width = CUI_FILL);
+        if (flags & CUI_CHANGED) o->error[0] = 0;
+        submit = (flags & CUI_SUBMITTED) != 0;
+        cui_checkbox(ui, "Case sensitive", &o->sort_case);
+        cui_checkbox(ui, "Remove duplicates", &o->sort_unique);
+        cui_checkbox(ui, "Locale sensitive", &never, .disabled = true);
+        cui_checkbox(ui, "Numeric sort", &o->sort_numeric);
+        cui_checkbox(ui, "Sort all open files", &o->sort_all);
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "Cancel")) o->sort_open = false;
+            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) submit = true;
+        }
+        cui_pop_id(ui);
+    }
+    if (!o->sort_open || !submit) return;
+    if (o->sort_column[0] && !ec__number(o->sort_column, 1, EC_SORT_COL_MAX, &col)) {
+        snprintf(o->error, sizeof o->error, "The starting column is a whole number from 1 to %d, or nothing.", EC_SORT_COL_MAX);
+        return;
+    }
+    o->sort_open = false;
+    memset(&s, 0, sizeof s);
+    s.descending = o->sort_order == 1;
+    s.case_sensitive = o->sort_case;
+    s.unique = o->sort_unique;
+    s.numeric = o->sort_numeric;
+    s.column = (int)col;
+    for (int i = 0; i < a->count; i++) {
+        if (!o->sort_all && i != a->active) continue;
+        if (a->docs[i].doc.read_only) continue;
+        writable++;
+        if (ec__sort_document(&a->docs[i], &s)) sorted++;
+    }
+    if (!writable) ec_app_statusf(a, "Nothing to sort: the document can only be read.");
+    else if (!sorted) ec_app_statusf(a, o->sort_all ? "The documents are in order already." : "The lines are in order already.");
+    else if (o->sort_all) ec_app_statusf(a, "Sorted %d of %d document%s.", sorted, writable, writable == 1 ? "" : "s");
+    else ec_app_statusf(a, "Sorted%s.", o->sort_unique ? ", duplicates removed" : "");
+}
+
+/* ----------------------------------------------------- Change File Format ---- */
+
+void ec_format_open(ec_app *a, ec_document *d) {
+    ec_doc_options *o = &a->doc_options;
+    o->format_eol = d->doc.eol == EC_EOL_CR ? 2 : d->doc.eol == EC_EOL_LF ? 1 : 0;
+    o->generation++;
+    o->format_open = true;
+}
+
+static void ec_format_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
+    ec_doc_options *o = &a->doc_options;
+    bool submit = false;
+    a->dialog_open = true;
+    cui_dialog(ui, "Change File Format", &o->format_open, .description = "The line breaks of the document, and so of the file it is saved as", .width = 400) {
+        cui_push_id_int(ui, (int)o->generation);
+        cui_radio(ui, "PC (Windows)", &o->format_eol, 0);
+        cui_radio(ui, "UNIX", &o->format_eol, 1);
+        cui_radio(ui, "Mac", &o->format_eol, 2);
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "Cancel")) o->format_open = false;
+            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) submit = true;
+        }
+        cui_pop_id(ui);
+    }
+    if (!o->format_open || !submit || !d) return;
+    o->format_open = false;
+    ec_app_set_eol(a, d, o->format_eol == 1 ? EC_EOL_LF : o->format_eol == 2 ? EC_EOL_CR : EC_EOL_CRLF);
+}
+
+/* ------------------------------------------------------ Encoding dialog ---- */
+
+static const ec_enc ec__encodings[] = { EC_ENC_UTF8, EC_ENC_UTF8_BOM, EC_ENC_UTF16LE, EC_ENC_UTF16BE, EC_ENC_SYSTEM };
+enum { EC_ENCODING_COUNT = (int)(sizeof ec__encodings / sizeof ec__encodings[0]) };
+
+/* The Encoding dialog (docs/附录 A §5.16), for Reload As and for Convert Encoding */
+void ec_encoding_open(ec_app *a, ec_document *d, bool reload) {
+    ec_doc_options *o = &a->doc_options;
+    o->encoding_reload = reload;
+    o->encoding_index = 0;
+    if (d) for (int i = 0; i < EC_ENCODING_COUNT; i++) if (ec__encodings[i] == d->doc.enc) o->encoding_index = i;
+    o->generation++;
+    o->encoding_open = true;
+}
+
+static void ec_encoding_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
+    ec_doc_options *o = &a->doc_options;
+    bool reload = o->encoding_reload, submit = false;
+    const char *names[EC_ENCODING_COUNT];
+    for (int i = 0; i < EC_ENCODING_COUNT; i++) names[i] = ec_enc_name(ec__encodings[i]);
+    a->dialog_open = true;
+    cui_dialog(ui, reload ? "Reload As" : "Convert Encoding", &o->encoding_open,
+               .description = reload ? "The document is read again from its file, as this encoding. Changes that were not saved are lost."
+                                     : "From now on the document is saved in this encoding. Its text does not change.",
+               .width = 420) {
+        cui_push_id_int(ui, (int)o->generation);
+        cui_select(ui, "encoding", names, EC_ENCODING_COUNT, &o->encoding_index, .label = "Encoding", .width = CUI_FILL);
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "Cancel")) o->encoding_open = false;
+            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) submit = true;
+        }
+        cui_pop_id(ui);
+    }
+    if (!o->encoding_open || !submit || !d) return;
+    o->encoding_open = false;
+    if (reload) ec_reload_file(a, a->active, ec__encodings[o->encoding_index]);
+    else ec_app_set_encoding(a, d, ec__encodings[o->encoding_index]);
+}
+
+/* ----------------------------------------------------------------- Rename ---- */
+
+void ec_rename_open(ec_app *a, ec_document *d) {
+    ec_doc_options *o = &a->doc_options;
+    snprintf(o->rename_name, sizeof o->rename_name, "%s", d->doc.name ? d->doc.name : "");
+    o->error[0] = 0;
+    o->generation++;
+    o->rename_open = true;
+}
+
+/* The file is named in a field of its own, not in the description: a path has
+ * no blanks to break at, and a long one would carry the dialog's title row
+ * past its edge. */
+static void ec_rename_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
+    ec_doc_options *o = &a->doc_options;
+    char path[EC_PATH_MAX];
+    bool submit = false;
+    a->dialog_open = true;
+    snprintf(path, sizeof path, "%s", d && d->doc.path ? d->doc.path : "");
+    cui_dialog(ui, "Rename", &o->rename_open, .description = "The file gets the new name in its folder. The document and its changes go with it.", .width = 480) {
+        cui_push_id_int(ui, (int)o->generation);
+        cui_input(ui, "file", path, sizeof path, .label = "File", .read_only = true, .width = CUI_FILL);
+        int flags = cui_input(ui, "new name", o->rename_name, sizeof o->rename_name,
+                              .label = "New file name", .error = o->error[0] ? o->error : NULL, .autofocus = true, .select_all = true, .width = CUI_FILL);
+        if (flags & CUI_CHANGED) o->error[0] = 0;
+        submit = (flags & CUI_SUBMITTED) != 0;
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "Cancel")) o->rename_open = false;
+            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) submit = true;
+        }
+        cui_pop_id(ui);
+    }
+    if (!o->rename_open || !submit || !d) return;
+    if (!ec_app_rename(a, a->active, o->rename_name, o->error, sizeof o->error)) return;   /* it stays open, with the reason under the field */
+    o->rename_open = false;
+}
+
+/* ------------------------------------------------------------- Delete File ---- */
+
+void ec_delete_open(ec_app *a, ec_document *d) {
+    ec_doc_options *o = &a->doc_options;
+    (void)d;
+    o->generation++;
+    o->delete_open = true;
+}
+
+static void ec_delete_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
+    ec_doc_options *o = &a->doc_options;
+    char path[EC_PATH_MAX];                        /* as in Rename: the file in a field, the question in the description */
+    bool go = false;
+    a->dialog_open = true;
+    snprintf(path, sizeof path, "%s", d && d->doc.path ? d->doc.path : "");
+    cui_dialog(ui, "Delete File", &o->delete_open,
+               .description = "The file is deleted from the disk. The document closes, and changes that were not saved are lost.", .width = 480) {
+        cui_push_id_int(ui, (int)o->generation);
+        cui_input(ui, "file", path, sizeof path, .label = "File", .read_only = true, .width = CUI_FILL);
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "Cancel")) o->delete_open = false;
+            if (cui_button(ui, "Delete", .variant = CUI_BUTTON_DANGER)) go = true;
+        }
+        cui_pop_id(ui);
+    }
+    if (!o->delete_open || !go || !d) return;
+    o->delete_open = false;
+    ec_app_delete_file(a, a->active);
+}
+
+/* ------------------------------------------------------ More Recent Files ---- */
+
+void ec_recent_open(ec_app *a) {
+    ec_doc_options *o = &a->doc_options;
+    o->recent_sel = 0;
+    o->generation++;
+    o->recent_open = true;
+}
+
+static void ec_recent_dialog(cui_ctx *ui, ec_app *a) {
+    ec_doc_options *o = &a->doc_options;
+    int first = 0, last = -1;
+    a->dialog_open = true;
+    cui_dialog(ui, "More Recent Files", &o->recent_open, .description = "The files opened lately, the latest first", .width = 640) {
+        cui_push_id_int(ui, (int)o->generation);
+        if (a->recent_count == 0) {
+            cui_label(ui, "No recent files.");
+        } else {
+            if (o->recent_sel >= a->recent_count) o->recent_sel = 0;
+            cui_virtual_list_begin(ui, "recent files", a->recent_count, 30, (cui_size){ CUI_SIZE_FIXED, 300 }, &first, &last);
+            for (int i = first > 0 ? first : 0; i < a->recent_count && i <= last; i++) {
+                if (cui_list_item(ui, a->recent[i], .selected = i == o->recent_sel)) {
+                    o->recent_sel = i;
+                    o->recent_goto = i;
+                    o->recent_pending = true;   /* opened when the next frame begins, not while this one is drawn */
+                    o->recent_open = false;
+                }
+            }
+            cui_virtual_list_end(ui);
+        }
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "Close", .variant = CUI_BUTTON_PRIMARY)) o->recent_open = false;
+        }
+        cui_pop_id(ui);
+    }
+}
+
+/* What a dialog decided while it was drawn, for the start of the next frame. */
+void ec_doc_options_pending(ec_app *a) {
+    ec_doc_options *o = &a->doc_options;
+    if (!o->recent_pending) return;
+    o->recent_pending = false;
+    if (o->recent_goto >= 0 && o->recent_goto < a->recent_count && a->recent[o->recent_goto]) ec_app_open(a, a->recent[o->recent_goto]);
+}
+
 /* ------------------------------------------------------------------- all ---- */
 
 void ec_doc_options_dialogs(cui_ctx *ui, ec_app *a) {
@@ -258,4 +514,10 @@ void ec_doc_options_dialogs(cui_ctx *ui, ec_app *a) {
     if (a->doc_options.tab_open) ec_tab_dialog(ui, a);
     if (a->doc_options.go_line_open) ec_go_line_dialog(ui, a, d);
     if (a->doc_options.go_column_open) ec_go_column_dialog(ui, a, d);
+    if (a->doc_options.sort_open) ec_sort_dialog(ui, a);
+    if (a->doc_options.format_open) ec_format_dialog(ui, a, d);
+    if (a->doc_options.encoding_open) ec_encoding_dialog(ui, a, d);
+    if (a->doc_options.rename_open) ec_rename_dialog(ui, a, d);
+    if (a->doc_options.delete_open) ec_delete_dialog(ui, a, d);
+    if (a->doc_options.recent_open) ec_recent_dialog(ui, a);
 }

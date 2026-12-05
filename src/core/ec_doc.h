@@ -126,6 +126,9 @@ bool ec_doc_load(ec_doc *d, const char *path, char *err, size_t err_cap);
  * guess would say (EC_ENC_SYSTEM: through the registered converter). The
  * document is not changed when the file cannot be read that way. */
 bool ec_doc_load_as(ec_doc *d, const char *path, ec_enc enc, char *err, size_t err_cap);
+/* Save Copy As: `text` written to `path` in the document's encoding. The
+ * document keeps its path, its name and its modified state. */
+bool ec_doc_save_copy(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap);
 bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap);
 /* The same, with other text in place of the document's (ec_view_wrap.c:
  * Save wrapped lines with CR/LF). The document is not changed, only marked saved. */

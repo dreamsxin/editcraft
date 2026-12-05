@@ -481,6 +481,18 @@ static void test_load_as(void) {
     ec_io_set_system_codec(NULL, NULL);
     remove(g_path);
     CHECK(!ec_doc_load_as(&d, g_path, EC_ENC_UTF8, err, sizeof err) && err[0] != 0 && same_as(&d, "caf\xc3\xa9", 5));
+
+    /* Save Copy As: the file gets the text in the document's encoding; the document keeps its path and its changes */
+    put("one", 3);
+    CHECK(ec_doc_load(&d, g_path, err, sizeof err) && d.enc == EC_ENC_UTF8 && ec_doc_set_path(&d, "somewhere/original.txt"));
+    CHECK(ec_doc_insert(&d, 3, " two", 4) && d.modified);
+    CHECK(ec_doc_save_copy(&d, "one two", 7, g_path, err, sizeof err) && err[0] == 0 && memcmp(read_back(&n), "one two", 7) == 0 && n == 7);
+    CHECK(d.modified && d.path && strcmp(d.path, "somewhere/original.txt") == 0 && d.name && strcmp(d.name, "original.txt") == 0 && same_as(&d, "one two", 7));
+    d.enc = EC_ENC_UTF16BE;
+    CHECK(ec_doc_save_copy(&d, "one two", 7, g_path, err, sizeof err) && memcmp(read_back(&n), "\xFE\xFF" "\x00" "o", 4) == 0 && n == 16 && d.modified);
+    CHECK(ec_doc_save_copy(&d, "other text", 10, g_path, err, sizeof err) && memcmp(read_back(&n), "\xFE\xFF" "\x00" "o", 4) == 0 && n == 22);   /* the text given, not the document's */
+    d.enc = EC_ENC_SYSTEM;                             /* a character the code page cannot write, and no converter: refused */
+    CHECK(!ec_doc_save_copy(&d, "caf\xc3\xa9", 5, g_path, err, sizeof err) && err[0] != 0 && d.modified && strcmp(d.path, "somewhere/original.txt") == 0);
     ec_doc_free(&d);
 }
 

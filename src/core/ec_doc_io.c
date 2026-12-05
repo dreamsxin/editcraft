@@ -197,10 +197,8 @@ bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap) {
     return ok;
 }
 
-/* Writes `text` as the document's file, in its encoding: what ec_doc_save
- * does with other text in place of the document's (Save wrapped lines with
- * CR/LF). The document itself is not changed, only marked saved. */
-bool ec_doc_save_text(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap) {
+/* `text` written as a file at `path`, in the document's encoding. */
+static bool ec__write(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap) {
     ec__err(err, err_cap, "");
     const char *bytes = text;
     size_t n = len;
@@ -246,7 +244,21 @@ bool ec_doc_save_text(ec_doc *d, const char *text, size_t len, const char *path,
     }
     if (owned != text) free(owned);
     free(bom);
-    if (!ok) return false;
+    return ok;
+}
+
+/* Writes `text` as the document's file, in its encoding: what ec_doc_save
+ * does with other text in place of the document's (Save wrapped lines with
+ * CR/LF). The document itself is not changed, only marked saved. */
+bool ec_doc_save_text(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap) {
+    if (!ec__write(d, text, len, path, err, err_cap)) return false;
     d->modified = false;
     return ec_doc_set_path(d, path);
+}
+
+/* Save Copy As: `text` written to another file, in the document's encoding.
+ * The document is not touched: it keeps its name, its path and whether it has
+ * changes. */
+bool ec_doc_save_copy(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap) {
+    return ec__write(d, text, len, path, err, err_cap);
 }

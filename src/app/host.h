@@ -43,7 +43,7 @@ char *ec_host_full_path(const char *path);       /* malloc'd, NULL on failure */
  * The first publication fails rather than replacing an existing destination. */
 bool ec_host_publish(const char *path, const char *temp, const char *data, size_t len, bool replace);
 bool ec_host_make_dir(const char *path);
-/* Files by their UTF-8 names. Renameing does not write over a file that is
+/* Files by their UTF-8 names. Renaming does not write over a file that is
  * there: it fails instead. */
 bool ec_host_exists(const char *path);
 bool ec_host_rename(const char *from, const char *to);
@@ -53,6 +53,12 @@ FILE *ec_host_open_read(const char *path);
 /* A font for the scripts the built-in fonts do not cover, when the system has
  * one: the editor needs one to show Chinese, Japanese and Korean. */
 void ec_host_font(cui_ctx *ui);
+
+/* View > Full Screen: the window fills the monitor it is on, without border or
+ * title bar; switched off, it is back where and how it was. `window` is what
+ * cui_app_native_window gives. Not every system has it: ask first. */
+bool ec_host_can_full_screen(void);
+void ec_host_full_screen(void *window, bool on);
 
 #ifdef __cplusplus
 }

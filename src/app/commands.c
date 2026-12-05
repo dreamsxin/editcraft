@@ -53,8 +53,8 @@
     X(EC_FILE_OPEN_HEADER, "Open Header", G, "Ctrl+Shift+H", 0) \
     X(EC_FILE_GO_TO_FILE, "Go to File", G, "F7", 0) \
     X(EC_FILE_CLOSE_OTHERS, "Close Others", G, NULL, 1) \
-    X(EC_FILE_RENAME, "Rename", G, NULL, 0) \
-    X(EC_FILE_SAVE_COPY_AS, "Save Copy As", G, NULL, 0) \
+    X(EC_FILE_RENAME, "Rename", G, NULL, 1) \
+    X(EC_FILE_SAVE_COPY_AS, "Save Copy As", G, NULL, 1) \
     X(EC_FILE_COPY_NAME, "Copy Name", G, NULL, 1) \
     X(EC_FILE_SEND_MAIL, "Send Mail", G, NULL, 0) \
     X(EC_FILE_LOCK_FILES, "Lock Files", G, NULL, 0) \
@@ -62,11 +62,11 @@
     X(EC_FILE_EXPORT_WORKSPACE, "Export Workspace", G, NULL, 0) \
     X(EC_FILE_IMPORT_WORKSPACE, "Import Workspace", G, NULL, 0) \
     X(EC_FILE_RELOAD_WORKSPACE, "Reload Workspace", G, NULL, 0) \
-    X(EC_FILE_EXIT_WITHOUT_WORKSPACE, "Exit without Workspace", G, NULL, 0) \
-    X(EC_FILE_DELETE_FILE, "Delete File", G, NULL, 0) \
+    X(EC_FILE_EXIT_WITHOUT_WORKSPACE, "Exit without Workspace", G, NULL, 1) \
+    X(EC_FILE_DELETE_FILE, "Delete File", G, NULL, 1) \
     X(EC_FILE_PROPERTIES, "Properties", G, NULL, 0) \
     X(EC_FILE_RECENT, "Recent Files", G, NULL, 1) \
-    X(EC_FILE_RECENT_MORE, "More Recent Files", G, NULL, 0) \
+    X(EC_FILE_RECENT_MORE, "More Recent Files", G, NULL, 1) \
     X(EC_FILE_RECENT_CLEAR, "Clear Recent Files List", G, NULL, 1) \
     X(EC_FILE_SAVE_EXIT, "Save & Exit", G, NULL, 1) \
     X(EC_FILE_EXIT, "Exit", G, "Alt+F4", 1) \
@@ -90,7 +90,7 @@
     X(EC_EDIT_SELECT_LINE, "Select Line", E, "Ctrl+R", 1) \
     X(EC_EDIT_SELECT_ALL, "Select All", E, "Ctrl+A", 1) \
     X(EC_EDIT_COLUMN_SELECT, "Column Select", E, "Alt+C", 1) \
-    X(EC_EDIT_BEGIN_END_SELECTION, "Begin/End Selection", E, "Alt+Shift+B", 0) \
+    X(EC_EDIT_BEGIN_END_SELECTION, "Begin/End Selection", E, "Alt+Shift+B", 1) \
     X(EC_EDIT_BEGIN_END_COLUMN, "Begin/End Column", E, "Alt+Shift+E", 1) \
     X(EC_EDIT_SELECT_WORD_ALL, "Select Word All", E, NULL, 0) \
     X(EC_EDIT_CUT_APPEND, "Cut Append", E, "Ctrl+Shift+C", 0) \
@@ -214,7 +214,7 @@
     X(EC_VIEW_FOLDING_EXPAND_LEVEL, "Expand One Level", V, "Ctrl+Shift+Num +", 0) \
     X(EC_VIEW_FOLDING_COLLAPSE_ALL, "Collapse All", V, "Ctrl+Alt+Num -", 0) \
     X(EC_VIEW_FOLDING_EXPAND_ALL, "Expand All", V, "Ctrl+Alt+Num +", 0) \
-    X(EC_VIEW_FULL_SCREEN, "Full Screen", V, "Alt+Shift+0", 0) \
+    X(EC_VIEW_FULL_SCREEN, "Full Screen", V, "Alt+Shift+0", 1) \
     X(EC_VIEW_IN_BROWSER, "Browser 1", V, "Ctrl+B", 0) \
     /* Search */ \
     X(EC_SEARCH_FIND, "Find", E, "Ctrl+F", 1) \
@@ -259,18 +259,18 @@
     X(EC_DOC_COLUMN_MARKER_SHOW, "Show Column Marker", V, "Alt+Shift+M", 0) \
     X(EC_DOC_COLUMN_MARKER_NEXT, "Next Column Marker", V, NULL, 0) \
     X(EC_DOC_COLUMN_MARKER_PREV, "Prev Column Marker", V, NULL, 0) \
-    X(EC_DOC_FORMAT_CHANGE, "Change File Format", V, NULL, 0) \
+    X(EC_DOC_FORMAT_CHANGE, "Change File Format", V, NULL, 1) \
     X(EC_DOC_FORMAT_MULTIPLE, "File Format Multiple", V, NULL, 0) \
     X(EC_DOC_TYPE_CHANGE, "Change File Type", V, NULL, 1) \
     X(EC_DOC_TYPE_REFRESH, "Refresh STX/ACP", V, NULL, 1) \
     X(EC_DOC_TYPE_MULTIPLE, "File Type Multiple", V, NULL, 0) \
-    X(EC_DOC_ENCODING_CONVERT, "Convert Encoding", V, NULL, 0) \
+    X(EC_DOC_ENCODING_CONVERT, "Convert Encoding", V, NULL, 1) \
     X(EC_DOC_ENCODING_CONVERT_MULTIPLE, "Convert Encoding Multiple", V, NULL, 0) \
     X(EC_DOC_MONITOR_CLIPBOARD, "Monitor Clipboard", V, NULL, 0) \
     X(EC_DOC_LOG_FILE_WATCH, "Log File Watch", V, NULL, 0) \
     X(EC_DOC_READ_ONLY, "Set Read-Only", V, NULL, 1) \
     X(EC_DOC_RELOAD, "Reload", V, NULL, 1) \
-    X(EC_DOC_RELOAD_AS, "Reload As", V, NULL, 0) \
+    X(EC_DOC_RELOAD_AS, "Reload As", V, NULL, 1) \
     X(EC_DOC_PERMANENT_SETTINGS, "Permanent Settings", V, NULL, 0) \
     X(EC_DOC_EOL_PC, "PC (Windows)", V, NULL, 1) \
     X(EC_DOC_EOL_UNIX, "UNIX", V, NULL, 1) \
@@ -284,7 +284,7 @@
     X(EC_TOOLS_PREFERENCES, "Preferences", G, NULL, 1) \
     X(EC_TOOLS_SET_DIRECTORIES, "Set Directories", G, NULL, 0) \
     X(EC_TOOLS_SPELL_CHECK, "Spell Check", G, NULL, 0) \
-    X(EC_TOOLS_SORT, "Sort", G, NULL, 0) \
+    X(EC_TOOLS_SORT, "Sort", G, NULL, 1) \
     X(EC_TOOLS_SUM, "Sum", G, NULL, 0) \
     X(EC_TOOLS_SPEECH_START, "Start/End Speech", G, NULL, 0) \
     X(EC_TOOLS_SPEECH_PAUSE, "Pause/Resume", G, NULL, 0) \

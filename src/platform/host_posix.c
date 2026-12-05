@@ -36,6 +36,11 @@ bool ec_host_publish(const char *path, const char *temp, const char *data, size_
 
 FILE *ec_host_open_read(const char *path) { return fopen(path, "rb"); }
 
+/* Full screen is not there on this system yet: the window belongs to the
+ * interface library's X11 or Wayland backend. */
+bool ec_host_can_full_screen(void) { return false; }
+void ec_host_full_screen(void *window, bool on) { (void)window; (void)on; }
+
 bool ec_host_exists(const char *path) { return access(path, F_OK) == 0; }
 bool ec_host_rename(const char *from, const char *to) {
     struct stat st;

@@ -362,6 +362,7 @@ bool ec_session_save(ec_app *a) {
     char path[EC_PATH_MAX], temp[EC_PATH_MAX], recover_dir[EC_PATH_MAX];
     FILE *f, *r;
     int changed = 0;
+    if (a->skip_session) return true;               /* File > Exit without Workspace: the session stays as it was */
     if (!a->config_dir) return false;
     ec_make_dir(a->config_dir);
     snprintf(recover_dir, sizeof recover_dir, "%s%crecover", a->config_dir, EC_DIR_SEP);

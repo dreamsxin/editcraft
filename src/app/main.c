@@ -37,6 +37,14 @@ static void quit(ec_app *a) {
     cui_app_quit(NULL);
 }
 
+static cui_app *the_window;        /* the full screen works on the window's native handle, reached through it */
+
+/* View > Full Screen: the window covers its monitor, or is back where it was */
+static void full_screen(ec_app *a, bool on) {
+    (void)a;
+    ec_host_full_screen(cui_app_native_window(the_window), on);
+}
+
 int main(int argc, char **argv) {
     ec_app a;
     char **args;
@@ -79,6 +87,7 @@ int main(int argc, char **argv) {
     a.pick_file = pick_file;
     a.set_title = set_title;
     a.quit = quit;
+    a.full_screen = full_screen;
 
     /* the documents of the last session, then the files asked for */
     ec_session_load(&a);
@@ -96,6 +105,7 @@ int main(int argc, char **argv) {
         ec_app_free(&a);
         return 1;
     }
+    the_window = app;
     ec_host_font(cui_app_ui(app));               /* a font for the scripts the built-in ones lack */
 
     while (cui_app_frame(app)) {

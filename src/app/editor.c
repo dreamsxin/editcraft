@@ -71,6 +71,7 @@ static float ec_snap(cui_ctx *ui, float x) {       /* on a pixel edge, so text d
 /* ------------------------------------------------------------- drawing ---- */
 typedef struct {
     ec_app *a;
+    uint64_t serial;           /* the document the frame was built for: a dialog of that frame may close it before the painter runs */
     ec_view *v;
     ec_doc *d;
     bool focused;
@@ -190,12 +191,27 @@ static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, size_t fro
 
 static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
     ec_paint *p = (ec_paint *)user;
-    const ec_view *v = p->v;
-    const ec_doc *d = p->d;
-    size_t rows = (size_t)(st.text.h / (float)st.line_h) + 1, n = ec_doc_line_count(d);
-    size_t caret_line = ec_view_caret_line(v), caret_row = ec_view_caret_row(v), sel_a, sel_b;
-    size_t line = v->top_line, srow = v->top_row, coloured = n;   /* srow is a row of `line`; `coloured`: the line the tokens were made for */
-    long caret_off;                                                 /* the caret's row, counted from the top of the view */
+    ec_document *doc;
+    const ec_view *v;
+    const ec_doc *d;
+    size_t rows, n;
+    size_t caret_line, caret_row, sel_a, sel_b;
+    size_t line, srow, coloured;                    /* srow is a row of `line`; `coloured`: the line the tokens were made for */
+    long caret_off;                                 /* the caret's row, counted from the top of the view */
+    /* The painter runs once the frame is built. A dialog of this frame may have
+     * closed the document it was built for, or put another in its place: then
+     * what was gathered here is of no document, and this frame shows none. */
+    doc = p->a && p->a->active >= 0 && p->a->active < p->a->count ? &p->a->docs[p->a->active] : NULL;
+    if (!doc || doc->serial != p->serial) {
+        cui_draw_rect(ui, (cui_rect){ r.x, r.y, r.w, r.h }, CUI_CORNERS(0), CUI_COLOR_BACKGROUND);
+        return;
+    }
+    v = &doc->view;
+    d = &doc->doc;
+    rows = (size_t)(st.text.h / (float)st.line_h) + 1, n = ec_doc_line_count(d);
+    caret_line = ec_view_caret_line(v), caret_row = ec_view_caret_row(v);
+    line = v->top_line, srow = v->top_row, coloured = n;
+    caret_off = 0;
     bool sel = ec_view_has_sel(v);
     size_t col_first, col_last;
     int col_left, col_right;
@@ -485,6 +501,7 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
     focused = cui_component_has_input(ui, id);
     shift = (cui_key_mods(ui) & CUI_MOD_SHIFT) != 0;
     data.a = a;
+    data.serial = doc->serial;
     data.v = v;
     data.d = d;
     data.focused = focused;

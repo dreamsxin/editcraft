@@ -78,6 +78,40 @@ bool ec_host_remove(const char *path) {
     return ok;
 }
 
+/* ---------------------------------------------------------- full screen ---- */
+
+bool ec_host_can_full_screen(void) { return true; }
+
+static WINDOWPLACEMENT ec_window;      /* where and how the window was before it covered the screen */
+static bool ec_window_saved;
+
+void ec_host_full_screen(void *window, bool on) {
+    HWND w = (HWND)window;
+    MONITORINFO monitor;
+    DWORD style;
+    if (!w) return;
+    style = (DWORD)GetWindowLongPtrW(w, GWL_STYLE);
+    if (on) {
+        memset(&monitor, 0, sizeof monitor);
+        monitor.cbSize = sizeof monitor;
+        if (!GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+        if (!ec_window_saved) {                     /* taken once, so that switching it on again is no change */
+            memset(&ec_window, 0, sizeof ec_window);
+            ec_window.length = sizeof ec_window;
+            ec_window_saved = GetWindowPlacement(w, &ec_window) != 0;
+        }
+        SetWindowLongPtrW(w, GWL_STYLE, (LONG_PTR)(style & ~WS_OVERLAPPEDWINDOW));
+        SetWindowPos(w, HWND_TOP, monitor.rcMonitor.left, monitor.rcMonitor.top,
+                     monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+                     SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+    } else {
+        SetWindowLongPtrW(w, GWL_STYLE, (LONG_PTR)(style | WS_OVERLAPPEDWINDOW));
+        if (ec_window_saved) SetWindowPlacement(w, &ec_window);
+        else SetWindowPos(w, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        ec_window_saved = false;
+    }
+}
+
 FILE *ec_host_open_read(const char *path) {
     wchar_t *wide = ec_wide_path(path);
     HANDLE h = wide ? CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,

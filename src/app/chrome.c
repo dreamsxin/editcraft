@@ -3,6 +3,7 @@
  * its submenus. A command that cannot run now shows disabled; one that is a
  * setting shows a check mark when it is on. */
 #include "app/app.h"
+#include "app/host.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -10,16 +11,6 @@
 #define EC_TABS_MAX 256
 
 static ec_document *ec_shown(ec_app *a) { return a->active >= 0 && a->active < a->count ? &a->docs[a->active] : NULL; }
-
-static const char *ec_enc_name(ec_enc enc) {
-    switch (enc) {
-    case EC_ENC_UTF8_BOM: return "UTF-8 BOM";
-    case EC_ENC_UTF16LE: return "UTF-16 LE";
-    case EC_ENC_UTF16BE: return "UTF-16 BE";
-    case EC_ENC_SYSTEM: return "ANSI";
-    default: return "UTF-8";
-    }
-}
 
 /* ------------------------------------------------------- command state ---- */
 static bool ec_can_run(ec_app *a, int cmd) {
@@ -41,11 +32,17 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_FILE_NEW_TEMPLATE: return a->prefs.templates.count > 0;
     case EC_EDIT_CUT: return sel && !ro;
     case EC_EDIT_COPY: return sel;
-    case EC_EDIT_COLUMN_SELECT: case EC_EDIT_BEGIN_END_COLUMN:
+    case EC_EDIT_COLUMN_SELECT: case EC_EDIT_BEGIN_END_COLUMN: case EC_EDIT_BEGIN_END_SELECTION:
     case EC_SEARCH_NEXT_FUNCTION: case EC_SEARCH_PREV_FUNCTION: case EC_DOC_FUNCTION_PATTERN:
     case EC_DOC_WORD_WRAP: case EC_DOC_WORD_WRAP_OPTIONS: case EC_DOC_TAB_INDENT:
     case EC_SEARCH_GO_LINE: case EC_SEARCH_GO_COLUMN:
         return doc;
+    case EC_TOOLS_SORT: case EC_DOC_FORMAT_CHANGE:                   /* they change the text */
+        return doc && !ro;
+    case EC_DOC_ENCODING_CONVERT: case EC_FILE_SAVE_COPY_AS:
+        return doc;
+    case EC_FILE_RENAME: case EC_FILE_DELETE_FILE: case EC_DOC_RELOAD_AS:   /* of the document's file */
+        return doc && d->doc.path != NULL;
     case EC_EDIT_SPLIT_LINES: case EC_EDIT_REFORMAT: case EC_EDIT_ALIGN_LEFT: case EC_EDIT_ALIGN_CENTER:
     case EC_EDIT_ALIGN_RIGHT: case EC_EDIT_ALIGN_EQUAL_SIGNS:
         return doc && !ro;
@@ -73,7 +70,9 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_FILE_RELOAD_ALL: case EC_WINDOW_CLOSE_ALL:
         return a->count > 0;
     case EC_FILE_RECENT_CLEAR: return a->recent_count > 0;
+    case EC_FILE_RECENT_MORE: return a->recent_count > 0;
     case EC_WINDOW_NEXT: case EC_WINDOW_PREV: return a->count > 1;
+    case EC_VIEW_FULL_SCREEN: return a->full_screen != NULL && ec_host_can_full_screen();
     case EC_WINDOW_LAST_VISITED: return a->last_active >= 0 && a->last_active < a->count && a->last_active != a->active;
     case EC_WINDOW_1: case EC_WINDOW_2: case EC_WINDOW_3: case EC_WINDOW_4: case EC_WINDOW_5:
     case EC_WINDOW_6: case EC_WINDOW_7: case EC_WINDOW_8: case EC_WINDOW_9:
@@ -88,6 +87,7 @@ static bool ec_is_on(ec_app *a, int cmd) {
     switch (cmd) {
     case EC_EDIT_COLUMN_SELECT: return d && ec_view_column_mode(&d->view) == EC_COLUMN_TRACK;
     case EC_EDIT_BEGIN_END_COLUMN: return d && ec_view_column_mode(&d->view) == EC_COLUMN_MARK;
+    case EC_EDIT_BEGIN_END_SELECTION: return d && d->view.sticky_select;
     case EC_VIEW_TOOLBAR: return a->show_toolbar;
     case EC_VIEW_STATUS_BAR: return a->show_status_bar;
     case EC_VIEW_CLIPTEXT_WINDOW: return a->side.show && a->side.page == EC_SIDE_CLIPTEXT;
@@ -106,6 +106,7 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_VIEW_WS_SPACES: return a->show_ws_spaces;
     case EC_VIEW_WS_LINE_BREAK: return a->show_ws_break;
     case EC_VIEW_WS_ALL: return a->show_ws_tabs && a->show_ws_spaces && a->show_ws_break;
+    case EC_VIEW_FULL_SCREEN: return a->full_screen_on;
     default: break;
     }
     if (!d) return false;

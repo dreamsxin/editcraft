@@ -67,8 +67,8 @@ typedef struct ec_find {
     size_t marker_sel;          /* the row chosen in the Marker List */
 } ec_find;
 
-/* What the dialogs Document > Word-wrap Options and Document > Tab/Indent
- * show until OK (docopts.c). */
+/* What the small dialogs of the Document, Search, File and Tools menus show
+ * until OK (docopts.c). */
 typedef struct ec_doc_options {
     bool wrap_open, tab_open, go_line_open, go_column_open;
     bool wrap_on, wrap_save;          /* Word Wrap Options */
@@ -78,6 +78,22 @@ typedef struct ec_doc_options {
     char tab_size[12], indent_open[4], indent_close[4], end_statement[4];
     int tab_type;                     /* the file type Tab/Indent is about (a document without one is Text) */
     char go_line[24], go_column[24];  /* what the Go To dialogs are asked for */
+    bool sort_open;                   /* Tools > Sort */
+    int sort_order;                   /* Order: 0 ascending, 1 descending */
+    char sort_column[8];              /* Starting column # */
+    bool sort_case, sort_unique, sort_numeric, sort_all;   /* Case sensitive, Remove duplicates, Numeric sort, Sort all open files; left as they were */
+    bool format_open;                 /* Document > Change File Format */
+    int format_eol;                   /* PC, UNIX or Mac: an ec_eol */
+    bool encoding_open;               /* Document > Reload As and Convert Encoding: the Encoding dialog */
+    bool encoding_reload;             /* Reload As: the file is read again; else the document is saved in the encoding from now on */
+    int encoding_index;
+    bool rename_open;                 /* File > Rename */
+    char rename_name[256];
+    bool delete_open;                 /* File > Delete File: its question */
+    bool recent_open;                 /* File > More Recent Files */
+    int recent_sel;                   /* the row chosen in that list */
+    bool recent_pending;              /* a row was taken: its file opens when the next frame begins */
+    int recent_goto;
     unsigned generation;              /* counts the openings: the controls of a dialog are new each time */
     char error[80];
 } ec_doc_options;
@@ -92,6 +108,7 @@ typedef struct ec_app {
 
     /* what is shown, and how */
     bool show_toolbar, show_status_bar, show_tabs, show_line_numbers, show_ruler, zoom_ctrl_wheel;
+    bool full_screen_on;       /* View > Full Screen: the window covers its monitor */
     bool allow_virtual_space, fixed_column_paste;
     bool show_syntax, show_brace;   /* syntax colours; the bracket that goes with the one at the caret */
     bool show_ws_tabs, show_ws_spaces, show_ws_break;   /* View > White Spaces: the marks for tabs, spaces and line breaks */
@@ -123,7 +140,7 @@ typedef struct ec_app {
     int output_jump;
     bool editor_focus_request;
     cui_id editor_id;
-    char status[200];          /* the message at the left of the status bar */
+    char status[200];          /* the message at the left of the status bar; it goes when the document shown with it closes */
     bool status_sticky;        /* a message stays until the next one */
 
     /* a question waiting for its answer */
@@ -137,12 +154,14 @@ typedef struct ec_app {
 
     char *config_dir;          /* where the session and the settings go */
     cui_window_placement placement;
+    bool skip_session;         /* File > Exit without Workspace: the session is not written when the program ends */
     bool hook_set;             /* the input hook is installed */
 
     /* the host: the window and the dialogs that are not drawn by the interface library */
     bool (*pick_file)(struct ec_app *a, bool saving, char *path, size_t cap);
     void (*set_title)(struct ec_app *a, const char *title);
     void (*quit)(struct ec_app *a);
+    void (*full_screen)(struct ec_app *a, bool on);   /* View > Full Screen; NULL where the window cannot do it */
 } ec_app;
 
 void ec_app_init(ec_app *a, const char *config_dir);
@@ -160,6 +179,19 @@ void ec_app_move_tab(ec_app *a, int from, int to);   /* a tab changes place in t
 void ec_app_close_tab(ec_app *a, int index);      /* closes a tab, asking about its changes when it has any */
 void ec_app_answer(ec_app *a, int answer);        /* the answer to that question: 1 save the changes, 2 throw them away, 3 close nothing */
 bool ec_app_save(ec_app *a, int index);           /* saves; asks for a name when the document has none */
+/* Save Copy As: asks for a file and writes the document to it; the document keeps its name and its changes. */
+bool ec_app_save_copy(ec_app *a, int index);
+/* File > Rename: the document's file gets `name` in its folder, and the document goes with it. */
+bool ec_app_rename(ec_app *a, int index, const char *name, char *err, size_t cap);
+/* File > Delete File: the document's file is deleted and the document closed, whatever changes it has. */
+bool ec_app_delete_file(ec_app *a, int index);
+/* Reads the file of a document again; `enc` is the encoding to read it as, or
+ * (ec_enc)-1 for whatever the file says it is (Reload As, Reload). The caret
+ * stays where it was, as far as the new text goes; the changes are gone. */
+bool ec_reload_file(ec_app *a, int index, ec_enc enc);
+void ec_app_set_eol(ec_app *a, ec_document *d, ec_eol eol);          /* Change File Format, and the three items of the menu */
+void ec_app_set_encoding(ec_app *a, ec_document *d, ec_enc enc);     /* Convert Encoding, and the items of the menu */
+const char *ec_enc_name(ec_enc enc);                                 /* as the status bar and the Encoding dialog show it */
 void ec_app_set_recent(ec_app *a, const char *path);
 
 /* Runs a command on the active document. false when it cannot (yet) run. */
@@ -209,12 +241,19 @@ void ec_find_replace_every(ec_app *a);
  * next command. */
 bool ec_find_matcher(ec_app *a, const ec_document *d, ec_matcher *m);
 
-/* The dialogs of the Document menu (docopts.c). */
+/* The small dialogs of the Document, Search, File and Tools menus (docopts.c). */
 void ec_wrap_options_open(ec_app *a, ec_document *d);   /* Word Wrap Options, showing the document's settings */
 void ec_tab_options_open(ec_app *a, ec_document *d);    /* Tab/Indent, showing the document's settings */
 void ec_go_line_open(ec_app *a);                        /* Search > Go To > Go to Line/Offset */
 void ec_go_column_open(ec_app *a);                      /* Search > Go To > Go to Column */
-void ec_doc_options_dialogs(cui_ctx *ui, ec_app *a);    /* the two, when one is open */
+void ec_sort_open(ec_app *a);                           /* Tools > Sort, with the options it was left with */
+void ec_format_open(ec_app *a, ec_document *d);         /* Document > Change File Format */
+void ec_encoding_open(ec_app *a, ec_document *d, bool reload);   /* the Encoding dialog: Reload As, or Convert Encoding */
+void ec_rename_open(ec_app *a, ec_document *d);         /* File > Rename */
+void ec_delete_open(ec_app *a, ec_document *d);         /* File > Delete File */
+void ec_recent_open(ec_app *a);                         /* File > More Recent Files */
+void ec_doc_options_pending(ec_app *a);                 /* at the start of a frame: what a dialog decided while it was drawn */
+void ec_doc_options_dialogs(cui_ctx *ui, ec_app *a);    /* those that are open */
 
 /* The session: the open files, where the caret was, the window, the recent
  * files (ec_session.c). */

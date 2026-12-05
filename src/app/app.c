@@ -1,5 +1,6 @@
 /* ec_app: the application. See app.h. */
 #include "app/app.h"
+#include "app/host.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -100,7 +101,8 @@ static void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 /* the dialogs a command opens (step 1 of a frame), by the flags they set */
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
-    return a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->go_line_open || o->go_column_open;
+    return a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->go_line_open || o->go_column_open
+        || o->sort_open || o->format_open || o->encoding_open || o->rename_open || o->delete_open || o->recent_open;
 }
 
 void ec_app_activate(ec_app *a, int index) {
@@ -182,6 +184,35 @@ void ec_app_set_recent(ec_app *a, const char *path) {
     a->recent_caret[0] = 0;
     a->recent_top[0] = 0;
     a->recent_count++;
+}
+
+/* a file leaves the recent files: it is gone (Delete File), or has another name (Rename) */
+static void ec_recent_remove(ec_app *a, const char *path) {
+    for (int i = 0; i < a->recent_count; i++) {
+        size_t rest;
+        if (!a->recent[i] || strcmp(a->recent[i], path) != 0) continue;
+        free(a->recent[i]);
+        rest = (size_t)(a->recent_count - i - 1);
+        memmove(&a->recent[i], &a->recent[i + 1], rest * sizeof(char *));
+        memmove(&a->recent_anchor[i], &a->recent_anchor[i + 1], rest * sizeof(size_t));
+        memmove(&a->recent_caret[i], &a->recent_caret[i + 1], rest * sizeof(size_t));
+        memmove(&a->recent_top[i], &a->recent_top[i + 1], rest * sizeof(size_t));
+        a->recent_count--;
+        return;
+    }
+}
+
+static void ec_recent_rename(ec_app *a, const char *was, const char *path) {
+    char *copy = ec_strdup(path);
+    if (!copy) return;
+    for (int i = 0; i < a->recent_count; i++) {
+        if (a->recent[i] && strcmp(a->recent[i], was) == 0) {
+            free(a->recent[i]);
+            a->recent[i] = copy;                   /* where the caret was stays with the entry */
+            return;
+        }
+    }
+    free(copy);
 }
 
 static const char *const ec_html_template =
@@ -279,31 +310,115 @@ bool ec_app_open(ec_app *a, const char *path) {
     return true;
 }
 
+/* The text Save writes for the document: its own, or with a line break where
+ * every row but the last of a wrapped line ends (Word Wrap Options > Save
+ * wrapped lines with CR/LF). malloc'd. */
+static char *ec_saved_text(const ec_document *d, size_t *len) {
+    if (d->view.wrap != EC_WRAP_OFF && d->view.wrap_save) return ec_view_wrapped_text(&d->view, len);
+    *len = d->doc.len;
+    return ec_doc_slice(&d->doc, 0, d->doc.len);
+}
+
 bool ec_app_save(ec_app *a, int index) {
     ec_document *d = ec_doc_at(a, index);
-    char path[EC_PATH_MAX], err[200];
+    char path[EC_PATH_MAX], err[200], *text;
+    size_t len = 0;
     if (!d) return false;
     if (!d->doc.path) {                             /* no name yet: ask for one */
         path[0] = 0;
         if (!a->pick_file || !a->pick_file(a, true, path, sizeof path) || !path[0]) return false;
         if (!ec_doc_set_path(&d->doc, path)) return false;
     }
-    /* Word Wrap Options > Save wrapped lines with CR/LF: the file gets a line break where every row but the last of a line ends */
-    if (d->view.wrap != EC_WRAP_OFF && d->view.wrap_save) {
-        size_t len = 0;
-        char *wrapped = ec_view_wrapped_text(&d->view, &len);
-        if (!wrapped) { ec_status(a, "Out of memory."); return false; }
-        bool ok = ec_doc_save_text(&d->doc, wrapped, len, d->doc.path, err, sizeof err);
-        free(wrapped);
-        if (!ok) { ec_status(a, err); return false; }
-    } else if (!ec_doc_save(&d->doc, d->doc.path, err, sizeof err)) { ec_status(a, err); return false; }
+    text = ec_saved_text(d, &len);
+    if (!text) { ec_status(a, "Out of memory."); return false; }
+    bool ok = ec_doc_save_text(&d->doc, text, len, d->doc.path, err, sizeof err);
+    free(text);
+    if (!ok) { ec_status(a, err); return false; }
     ec_app_set_recent(a, d->doc.path);
     ec_app_statusf(a, "Saved %s", d->doc.name ? d->doc.name : d->doc.path);
     return true;
 }
 
-/* read the file again: the caret stays where it was, as far as the new text goes */
-static bool ec_reload(ec_app *a, int index) {
+bool ec_app_save_copy(ec_app *a, int index) {
+    ec_document *d = ec_doc_at(a, index);
+    char path[EC_PATH_MAX], err[200], *text;
+    const char *base;
+    size_t len = 0;
+    if (!d) return false;
+    path[0] = 0;
+    if (!a->pick_file || !a->pick_file(a, true, path, sizeof path) || !path[0]) return false;
+    text = ec_saved_text(d, &len);
+    if (!text) { ec_status(a, "Out of memory."); return false; }
+    bool ok = ec_doc_save_copy(&d->doc, text, len, path, err, sizeof err);
+    free(text);
+    if (!ok) { ec_status(a, err); return false; }
+    for (base = path; *base; base++) {}             /* the name alone, of the path the file dialog gave */
+    while (base > path && base[-1] != '/' && base[-1] != '\\') base--;
+    ec_app_statusf(a, "Copy saved as %s", base);
+    return true;
+}
+
+bool ec_app_rename(ec_app *a, int index, const char *name, char *err, size_t cap) {
+    ec_document *d = ec_doc_at(a, index);
+    char to[EC_PATH_MAX], was[EC_PATH_MAX];
+    const char *s, *base, *cut;
+    size_t folder;
+    if (err && cap) err[0] = 0;
+    if (!d) return false;
+    while (*name == ' ' || *name == '\t') name++;
+    if (!d->doc.path) { snprintf(err, cap, "The document has no file yet: save it first."); return false; }
+    if (!*name) { snprintf(err, cap, "Give the new name of the file."); return false; }
+    for (cut = name; *cut; cut++) {}                /* the blanks at the end are not part of a name */
+    while (cut > name && (cut[-1] == ' ' || cut[-1] == '\t')) cut--;
+    for (s = name; s < cut; s++) {
+        if (*s == '/' || *s == '\\' || *s == ':' || (unsigned char)*s < 0x20) {
+            snprintf(err, cap, "Give the name alone: the file stays in its folder.");
+            return false;
+        }
+    }
+    if ((cut - name == 1 && name[0] == '.') || (cut - name == 2 && name[0] == '.' && name[1] == '.')) {
+        snprintf(err, cap, "That is not a file name.");
+        return false;
+    }
+    if (d->doc.name && strlen(d->doc.name) == (size_t)(cut - name) && strncmp(d->doc.name, name, (size_t)(cut - name)) == 0) {
+        ec_app_statusf(a, "The file is called %s already.", d->doc.name);
+        return true;
+    }
+    base = d->doc.path;
+    for (s = d->doc.path; *s; s++) if (*s == '/' || *s == '\\') base = s + 1;
+    folder = (size_t)(base - d->doc.path);
+    if (folder + (size_t)(cut - name) >= sizeof to) { snprintf(err, cap, "The name is too long."); return false; }
+    memcpy(to, d->doc.path, folder);
+    memcpy(to + folder, name, (size_t)(cut - name));
+    to[folder + (size_t)(cut - name)] = 0;
+    if (!ec_host_exists(d->doc.path)) { snprintf(err, cap, "The file is not on the disk any more."); return false; }
+    if (ec_host_exists(to)) { snprintf(err, cap, "There is a file with that name already."); return false; }
+    snprintf(was, sizeof was, "%s", d->doc.path);
+    if (!ec_host_rename(was, to)) { snprintf(err, cap, "The file could not be renamed. Another program may have it open."); return false; }
+    ec_doc_set_path(&d->doc, to);                   /* the text and its changes stay; the next save writes the new file */
+    ec_recent_rename(a, was, to);
+    ec_app_statusf(a, "Renamed as %s", d->doc.name ? d->doc.name : to);
+    return true;
+}
+
+static void ec_close_scope(ec_app *a, int scope);
+
+bool ec_app_delete_file(ec_app *a, int index) {
+    ec_document *d = ec_doc_at(a, index);
+    char path[EC_PATH_MAX], name[256];
+    if (!d || !d->doc.path) { ec_status(a, "The document has no file: there is nothing to delete."); return false; }
+    snprintf(path, sizeof path, "%s", d->doc.path);
+    snprintf(name, sizeof name, "%s", d->doc.name ? d->doc.name : d->doc.path);
+    if (!ec_host_remove(path)) { ec_status(a, "The file could not be deleted. Another program may have it open, or it is read-only."); return false; }
+    a->ask_target = index;
+    a->discard = index;                             /* closed without a question: its file is gone */
+    ec_close_scope(a, EC_ASK_CLOSE);
+    ec_recent_remove(a, path);
+    ec_app_statusf(a, "Deleted %s", name);
+    return true;
+}
+
+bool ec_reload_file(ec_app *a, int index, ec_enc enc) {
     ec_document *d = ec_doc_at(a, index);
     ec_doc doc;
     char err[200];
@@ -311,7 +426,7 @@ static bool ec_reload(ec_app *a, int index) {
     if (!d || !d->doc.path) return false;
     memset(&doc, 0, sizeof doc);
     ec_doc_init(&doc);
-    if (!ec_doc_load(&doc, d->doc.path, err, sizeof err)) { ec_doc_free(&doc); ec_status(a, err); return false; }
+    if (!ec_doc_load_as(&doc, d->doc.path, enc, err, sizeof err)) { ec_doc_free(&doc); ec_status(a, err); return false; }
     caret = d->view.caret;
     anchor = d->view.anchor;
     ec_view_clip_cancel(&d->view);
@@ -337,6 +452,7 @@ static void ec_adjust(int *value, int removed, int count) {
 static void ec_close_now(ec_app *a, int index) {
     ec_document *d = ec_doc_at(a, index);
     if (!d) return;
+    if (a->active == index) a->status[0] = 0;       /* what the status bar said was about that document */
     ec_remember_place(a, d);
     ec_view_clip_cancel(&d->view);
     ec_view_rows_free(&d->view);
@@ -412,15 +528,29 @@ static bool ec_save_all(ec_app *a) {
     return true;
 }
 
-static void ec_set_eol(ec_app *a, ec_document *d, ec_eol eol) {
+const char *ec_enc_name(ec_enc enc) {
+    switch (enc) {
+    case EC_ENC_UTF8_BOM: return "UTF-8 BOM";
+    case EC_ENC_UTF16LE: return "UTF-16 LE";
+    case EC_ENC_UTF16BE: return "UTF-16 BE";
+    case EC_ENC_SYSTEM: return "ANSI";
+    default: return "UTF-8";
+    }
+}
+
+/* Change File Format, and the PC / UNIX / Mac items of the menu */
+void ec_app_set_eol(ec_app *a, ec_document *d, ec_eol eol) {
     ec_view_set_eol(&d->view, eol);
     ec_app_statusf(a, "Line breaks set to %s", ec_eol_name(eol));
 }
 
-static void ec_set_enc(ec_app *a, ec_document *d, ec_enc enc, const char *name) {
+/* Convert Encoding, and the encoding items of the menu: the text is not
+ * changed, only what it is written as when the document is saved */
+void ec_app_set_encoding(ec_app *a, ec_document *d, ec_enc enc) {
+    if (d->doc.enc == enc) { ec_app_statusf(a, "The document is saved as %s already", ec_enc_name(enc)); return; }
     d->doc.enc = enc;
     d->doc.modified = true;                         /* the file changes when the document is saved */
-    ec_app_statusf(a, "The document will be saved as %s", name);
+    ec_app_statusf(a, "The document will be saved as %s", ec_enc_name(enc));
 }
 
 /* The line comment prefix of a document: the one its syntax names, else the
@@ -577,6 +707,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_FILE_CLOSE_OTHERS: a->keep = a->active; a->discard = -1; ec_close_scope(a, EC_ASK_CLOSE_OTHERS); break;
     case EC_FILE_SAVE: if (d) ec_app_save(a, a->active); break;
     case EC_FILE_SAVE_ALL: ec_save_all(a); break;
+    case EC_FILE_SAVE_COPY_AS: done = ec_app_save_copy(a, a->active); break;
     case EC_FILE_SAVE_AS: {
         char path[EC_PATH_MAX], err[200];
         path[0] = 0;
@@ -592,16 +723,27 @@ bool ec_app_run(ec_app *a, int cmd) {
         if (d && d->doc.path) { cui_set_clipboard_text(ec_ui, d->doc.path); ec_app_statusf(a, "Copied %s", d->doc.path); }
         else ec_status(a, "The document has no file name yet.");
         break;
+    case EC_FILE_RENAME: if (d && d->doc.path) ec_rename_open(a, d); else done = false; break;
+    case EC_FILE_DELETE_FILE:
+        if (d && d->doc.path) ec_delete_open(a, d);
+        else { ec_status(a, "The document has no file: there is nothing to delete."); done = false; }
+        break;
     case EC_FILE_RELOAD_ALL:
-        for (int i = 0; i < a->count; i++) if (a->docs[i].doc.path && !a->docs[i].doc.modified) ec_reload(a, i);
+        for (int i = 0; i < a->count; i++) if (a->docs[i].doc.path && !a->docs[i].doc.modified) ec_reload_file(a, i, (ec_enc)-1);
         ec_status(a, "Reloaded the documents without changes.");
         break;
     case EC_FILE_RECENT_CLEAR:
         for (int i = 0; i < a->recent_count; i++) free(a->recent[i]);
         a->recent_count = 0;
         break;
+    case EC_FILE_RECENT_MORE: ec_recent_open(a); break;
     case EC_FILE_SAVE_EXIT: if (ec_save_all(a)) ec_app_quit(a); break;
-    case EC_FILE_EXIT: a->discard = -1; ec_close_scope(a, EC_ASK_EXIT); break;
+    case EC_FILE_EXIT: a->skip_session = false; a->discard = -1; ec_close_scope(a, EC_ASK_EXIT); break;
+    case EC_FILE_EXIT_WITHOUT_WORKSPACE:             /* the documents are asked about as on any exit; the session is left as it was */
+        a->skip_session = true;
+        a->discard = -1;
+        ec_close_scope(a, EC_ASK_EXIT);
+        break;
 
     /* ---- Edit ---- */
     case EC_EDIT_UNDO: done = v && ec_view_undo(v); break;
@@ -631,6 +773,11 @@ bool ec_app_run(ec_app *a, int cmd) {
         if (!v) return false;
         if (ec_view_column_mode(v) == EC_COLUMN_MARK) ec_view_column_finish(v);
         else ec_view_column_begin(v, true);
+        break;
+    case EC_EDIT_BEGIN_END_SELECTION:
+        if (!v) return false;
+        ec_view_sticky_select(v, !v->sticky_select);
+        ec_status(a, v->sticky_select ? "Selection begun: moving the caret extends it, until Begin/End Selection again." : "Selection ended.");
         break;
     case EC_EDIT_TRIM_TRAILING: done = v && ec_view_map_lines(v, EC_LINES_TRIM_TRAILING); break;
     case EC_EDIT_TABS_TO_SPACES: done = v && ec_view_map_lines(v, EC_LINES_TABS_TO_SPACES); break;
@@ -791,6 +938,12 @@ bool ec_app_run(ec_app *a, int cmd) {
     }
     case EC_VIEW_FONT_LARGER: if (a->font_size < 72) a->font_size += 1; break;
     case EC_VIEW_FONT_SMALLER: if (a->font_size > 6) a->font_size -= 1; break;
+    case EC_VIEW_FULL_SCREEN:                          /* the window covers its monitor, or is back where it was */
+        if (!a->full_screen || !ec_host_can_full_screen()) { ec_status(a, "Full screen is not there on this system yet."); done = false; break; }
+        a->full_screen_on = !a->full_screen_on;
+        a->full_screen(a, a->full_screen_on);
+        ec_status(a, a->full_screen_on ? "Full screen. View > Full Screen (Alt+Shift+0) is back." : "Full screen off.");
+        break;
 
     /* ---- Document ---- */
     case EC_DOC_AUTO_INDENT: if (v) { v->auto_indent = !v->auto_indent; ec_app_statusf(a, "Auto indent %s", v->auto_indent ? "on" : "off"); } break;
@@ -802,23 +955,27 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
     case EC_DOC_WORD_WRAP_OPTIONS: if (d) ec_wrap_options_open(a, d); break;
     case EC_DOC_TAB_INDENT: if (d) ec_tab_options_open(a, d); break;
-    case EC_DOC_EOL_PC: if (v) ec_set_eol(a, d, EC_EOL_CRLF); break;
-    case EC_DOC_EOL_UNIX: if (v) ec_set_eol(a, d, EC_EOL_LF); break;
-    case EC_DOC_EOL_MAC: if (v) ec_set_eol(a, d, EC_EOL_CR); break;
-    case EC_DOC_ENC_UTF8: if (d) ec_set_enc(a, d, EC_ENC_UTF8, "UTF-8"); break;
-    case EC_DOC_ENC_UTF8_BOM: if (d) ec_set_enc(a, d, EC_ENC_UTF8_BOM, "UTF-8 with a byte order mark"); break;
-    case EC_DOC_ENC_UTF16LE: if (d) ec_set_enc(a, d, EC_ENC_UTF16LE, "UTF-16 little endian"); break;
-    case EC_DOC_ENC_UTF16BE: if (d) ec_set_enc(a, d, EC_ENC_UTF16BE, "UTF-16 big endian"); break;
-    case EC_DOC_ENC_SYSTEM: if (d) ec_set_enc(a, d, EC_ENC_SYSTEM, "the system code page"); break;
+    case EC_DOC_EOL_PC: if (v) ec_app_set_eol(a, d, EC_EOL_CRLF); break;
+    case EC_DOC_EOL_UNIX: if (v) ec_app_set_eol(a, d, EC_EOL_LF); break;
+    case EC_DOC_EOL_MAC: if (v) ec_app_set_eol(a, d, EC_EOL_CR); break;
+    case EC_DOC_FORMAT_CHANGE: if (d) ec_format_open(a, d); break;
+    case EC_DOC_ENC_UTF8: if (d) ec_app_set_encoding(a, d, EC_ENC_UTF8); break;
+    case EC_DOC_ENC_UTF8_BOM: if (d) ec_app_set_encoding(a, d, EC_ENC_UTF8_BOM); break;
+    case EC_DOC_ENC_UTF16LE: if (d) ec_app_set_encoding(a, d, EC_ENC_UTF16LE); break;
+    case EC_DOC_ENC_UTF16BE: if (d) ec_app_set_encoding(a, d, EC_ENC_UTF16BE); break;
+    case EC_DOC_ENC_SYSTEM: if (d) ec_app_set_encoding(a, d, EC_ENC_SYSTEM); break;
+    case EC_DOC_ENCODING_CONVERT: if (d) ec_encoding_open(a, d, false); break;
+    case EC_DOC_RELOAD_AS: if (d && d->doc.path) ec_encoding_open(a, d, true); else done = false; break;
     case EC_DOC_READ_ONLY:
         if (d) { d->doc.read_only = !d->doc.read_only; ec_app_statusf(a, "Read only %s", d->doc.read_only ? "on" : "off"); }
         break;
     case EC_DOC_RELOAD:
         if (d && d->doc.path) {
             if (d->doc.modified) { ec_status(a, "The document has changes. Save them, or use Undo after reloading."); done = false; }
-            else done = ec_reload(a, a->active);
+            else done = ec_reload_file(a, a->active, (ec_enc)-1);
         } else done = false;
         break;
+    case EC_TOOLS_SORT: ec_sort_open(a); break;
     case EC_DOC_TYPE_REFRESH:                       /* the syntax files are read again; every document is coloured afresh */
         ec_file_types_reload();
         for (int i = 0; i < a->count; i++) ec_lex_cache_free(&a->docs[i].lex);
@@ -980,7 +1137,11 @@ static void ec_run_queue(ec_app *a) {
  * them away, 3 closes nothing. The dialog gives it; so may anything else. */
 void ec_app_answer(ec_app *a, int answer) {
     if (a->ask == EC_ASK_NONE || !ec_doc_at(a, a->ask_doc)) { a->ask = EC_ASK_NONE; return; }
-    if (answer == 3 || (answer == 1 && !ec_app_save(a, a->ask_doc))) { a->ask = EC_ASK_NONE; return; }
+    if (answer == 3 || (answer == 1 && !ec_app_save(a, a->ask_doc))) {
+        a->ask = EC_ASK_NONE;
+        a->skip_session = false;                    /* an exit that does not take place leaves the session to be written, as always */
+        return;
+    }
     if (answer == 2) a->discard = a->ask_doc;
     ec_close_scope(a, a->ask);
 }
@@ -1060,6 +1221,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_side_pending(a);
     ec_cliptext_pending(a);
     ec_preferences_pending(a);
+    ec_doc_options_pending(a);
     if (a->fill_pending) {
         a->fill_pending = false;
         d = ec_current(a);

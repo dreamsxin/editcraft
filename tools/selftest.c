@@ -48,6 +48,13 @@ static const char *clip_get(void *user) { (void)user; return clipboard; }
 static void on_title(ec_app *a, const char *text) { (void)a; snprintf(title, sizeof title, "%s", text); }
 static void on_quit(ec_app *a) { (void)a; quit_called = true; }
 
+#ifdef _WIN32
+/* There is no window in the self-test: View > Full Screen is answered by a count of what it asked for */
+static int full_calls;
+static bool last_full;
+static void on_full_screen(ec_app *a, bool on) { (void)a; full_calls++; last_full = on; }
+#endif
+
 /* No file dialogs here: a document gets its name from the test. */
 static bool on_pick(ec_app *a, bool saving, char *path, size_t cap) {
     (void)a;
@@ -1849,6 +1856,18 @@ static void dialog_click(const char *dialog, const char *id) {
     if (found) click(x, y);
 }
 
+/* A button of a dialog whose controls are made the same way each time it
+ * shows (the question about saving): no count of openings in their ids. */
+static void plain_click(const char *dialog, const char *id) {
+    cui_id scope = cui_make_id(ui, dialog) ^ 0xD1A106u;
+    cui_rect r;
+    cui_push_id_int(ui, (int)scope);
+    r = cui_get_rect(ui, cui_make_id(ui, id));
+    cui_pop_id(ui);
+    CHECK(r.w > 0 && r.h > 0);
+    if (r.w > 0 && r.h > 0) click(r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+}
+
 static void dialog_tick(const char *dialog, const char *label) {
     float x = 0, y = 0;
     bool found = control(dialog, label, 0xC0EC0001u, &x, &y);
@@ -1862,6 +1881,73 @@ static void dialog_field(const char *dialog, const char *id, const char *value) 
     CHECK(found);
     if (found) test_field(x, y, value);
 }
+
+/* The hash cui__hash of the interface library (cui_core.c), with which a
+ * radio button's id is mixed with its option: the public headers do not give it. */
+static uint32_t ec_hash(const void *data, size_t len, uint32_t seed) {
+    const unsigned char *p = (const unsigned char *)data;
+    uint32_t h = 2166136261u ^ seed;
+    for (size_t i = 0; i < len; i++) { h ^= p[i]; h *= 16777619u; }
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    return h ? h : 1;
+}
+
+/* A radio button of a dialog, by its label and its option, as cui_radio_ex names them */
+static void dialog_radio(const char *dialog, const char *label, int option) {
+    cui_id scope = cui_make_id(ui, dialog) ^ 0xD1A106u;
+    cui_rect r;
+    cui_push_id_int(ui, (int)scope);
+    cui_push_id_int(ui, (int)app.doc_options.generation);
+    r = cui_get_rect(ui, ec_hash(&option, sizeof option, cui_make_id(ui, label) ^ 0x4AD10003u));
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    CHECK(r.w > 0 && r.h > 0);
+    if (r.w > 0 && r.h > 0) click(r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+}
+
+/* A row of a list, by its title (cui_list_item) */
+static void dialog_row(const char *dialog, const char *name) {
+    float x = 0, y = 0;
+    bool found = control(dialog, name, 0x115E0008u, &x, &y);
+    CHECK(found);
+    if (found) click(x, y);
+}
+
+/* A command that has no key of its own runs from a key bound to it for the
+ * time: through the queue, the way its menu item runs it. */
+static int bound_command;        /* the command the key was bound to last */
+
+static void run_keyed(int command) {
+    if (bound_command) CHECK(ec_shortcut_set(&app.prefs, bound_command, "", NULL, 0));
+    bound_command = 0;
+    CHECK(ec_shortcut_set(&app.prefs, command, "Ctrl+Alt+F10", NULL, 0));
+    bound_command = command;
+    run(2);
+    key(CUI_KEY_F10, CUI_MOD_CTRL | CUI_MOD_ALT);
+}
+
+static void unbind_key(void) {
+    if (bound_command) CHECK(ec_shortcut_set(&app.prefs, bound_command, "", NULL, 0));
+    bound_command = 0;
+    run(2);
+}
+
+static char picked[1200];         /* the file the test's Save As dialog "gives" */
+
+static bool on_pick_path(ec_app *a, bool saving, char *path, size_t cap) {
+    (void)a;
+    (void)saving;
+    snprintf(path, cap, "%s", picked);
+    return true;
+}
+
+static void test_bytes(const char *path, const void *bytes, size_t n) {
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) { CHECK(fwrite(bytes, 1, n, f) == n); fclose(f); }
+}
+
+static bool status_has(const char *part) { return strstr(app.status, part) != NULL; }
 
 #define EC_WRAP_DIALOG "Word Wrap Options"
 
@@ -2131,6 +2217,338 @@ static void test_word_wrap(void) {
     CHECK(!app.show_ws_break);
 }
 
+/* Tools > Sort; Edit > Begin/End Selection; Document > Change File Format,
+ * Convert Encoding and Reload As; File > Rename, Save Copy As, Delete File and
+ * More Recent Files. The files are in a folder of this run. A command that has
+ * no key of its own runs from a key bound to it for the time (run_keyed). */
+static void test_file_tools(void) {
+    static const char fruit[] = "pear\ncherry\napple\nbanana\n";
+    static const char fruit_descending[] = "pear\ncherry\nbanana\napple\n";
+    static const char fruit_sorted[] = "apple\nbanana\ncherry\npear\n";
+    static const char numbers[] = "10\n9\nb2\nb10\n2\n";
+    static const char numbers_natural[] = "2\n9\n10\nb2\nb10\n";
+    static const char twins[] = "b\na\nb\nc\na\n";
+    static const unsigned char wide_be[] = { 0, 'A', 0, 0xE9, 0x65, 0xE5, 0, '\n' };   /* UTF-16, big endian, without a mark: A é 日 */
+    static const char wide_text[] = "A\xc3\xa9\xe6\x97\xa5\n";
+    char dir[1200], first[1250], second[1250], copy[1250], victim[1250], ghost[1250], recent_a[1250], recent_b[1250], wide[1250];
+    char *got;
+    size_t len;
+    int count, start;
+
+    /* The question about saving, answered with its own button, on a changed
+     * document whose caret is away from the start: the frame that took the
+     * click had made the editor for that document already. It closes, and the
+     * program goes on. */
+    CHECK(ec_app_open_text(&app, "question.txt", "abc", 3));
+    run(2);
+    type("x");
+    CHECK(shown()->doc.modified && shown()->view.caret > 0);
+    ec_app_statusf(&app, "Sorted.");                /* what was said about a document goes with it when it closes */
+    count = app.count;
+    ec_app_close_tab(&app, app.active);
+    run(3);
+    CHECK(app.ask == EC_ASK_CLOSE && app.count == count && app.status[0] != 0);
+    plain_click("EditCraft", "Don't save");
+    run(2);
+    CHECK(app.ask == EC_ASK_NONE && app.count == count - 1 && app.status[0] == 0);
+
+    /* Begin/End Selection (Alt+Shift+B): while it is on, moving the caret extends the selection */
+    CHECK(ec_app_open_text(&app, "sticky.txt", "hello world", strlen("hello world")));
+    run(2);
+    key(CUI_KEY_B, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    CHECK(shown()->view.sticky_select);
+    key(CUI_KEY_RIGHT, 0);
+    key(CUI_KEY_RIGHT, 0);
+    key(CUI_KEY_RIGHT, 0);
+    CHECK(shown()->view.anchor == 0 && shown()->view.caret == 3);
+    key(CUI_KEY_END, 0);
+    CHECK(shown()->view.anchor == 0 && shown()->view.caret == strlen("hello world"));
+    key(CUI_KEY_B, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    CHECK(!shown()->view.sticky_select);
+    key(CUI_KEY_HOME, 0);
+    CHECK(shown()->view.anchor == shown()->view.caret);
+
+    /* View > Full Screen (Alt+Shift+0): on and off through the host. There is no window here, so the host is a
+     * stand-in. Only Windows has the full screen so far: elsewhere the command says it cannot. */
+#ifdef _WIN32
+    app.full_screen = on_full_screen;
+    full_calls = 0;
+    key(CUI_KEY_0, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    CHECK(app.full_screen_on && full_calls == 1 && last_full);
+    key(CUI_KEY_0, CUI_MOD_ALT | CUI_MOD_SHIFT);
+    CHECK(!app.full_screen_on && full_calls == 2 && !last_full);
+    app.full_screen = NULL;
+#endif
+
+    /* Tools > Sort: the dialog, and what its options do */
+    CHECK(ec_app_open_text(&app, "sort.txt", fruit, sizeof fruit - 1));
+    run(2);
+    run_keyed(EC_TOOLS_SORT);
+    CHECK(app.doc_options.sort_open && app.dialog_open);
+    shot("49-sort");
+    type("2");                                                  /* the "1" of the starting column was selected: typing replaces it */
+    CHECK(strcmp(app.doc_options.sort_column, "2") == 0);
+    snprintf(app.doc_options.sort_column, sizeof app.doc_options.sort_column, "1");   /* what the cases below expect */
+    dialog_radio("Sort", "Descending", 1);
+    dialog_click("Sort", "OK");
+    CHECK(!app.doc_options.sort_open && text_is(fruit_descending));
+    run(2);                                                     /* the keyboard is the editor's again */
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(fruit) && !ec_doc_can_undo(&shown()->doc));   /* one step */
+    run_keyed(EC_TOOLS_SORT);
+    CHECK(app.doc_options.sort_order == 1);                     /* the options stay as they were left */
+    dialog_radio("Sort", "Ascending", 0);
+    dialog_click("Sort", "OK");
+    CHECK(!app.doc_options.sort_open && text_is(fruit_sorted));
+    run(2);
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(fruit));
+
+    CHECK(ec_app_open_text(&app, "numbers.txt", numbers, sizeof numbers - 1));
+    run(2);
+    run_keyed(EC_TOOLS_SORT);
+    dialog_tick("Sort", "Numeric sort");
+    dialog_field("Sort", "starting column", "0");               /* out of range: the dialog stays, and says why */
+    dialog_click("Sort", "OK");
+    CHECK(app.doc_options.sort_open && app.doc_options.error[0] && text_is(numbers));
+    run(4);                                                     /* the dialog has grown for the message: let its layout settle */
+    dialog_field("Sort", "starting column", "");                /* nothing: the whole line */
+    dialog_click("Sort", "OK");
+    CHECK(!app.doc_options.sort_open && text_is(numbers_natural));
+
+    CHECK(ec_app_open_text(&app, "twins.txt", twins, sizeof twins - 1));
+    run(2);
+    run_keyed(EC_TOOLS_SORT);
+    dialog_tick("Sort", "Numeric sort");                        /* off again */
+    dialog_tick("Sort", "Remove duplicates");
+    dialog_click("Sort", "OK");
+    CHECK(!app.doc_options.sort_open && text_is("a\nb\nc\n") && status_has("duplicates removed"));
+
+    /* Sort all open files: every document that can be written to, the ones the other tests left open included */
+    CHECK(ec_app_open_text(&app, "all-1.txt", "b\na\n", 4));
+    CHECK(ec_app_open_text(&app, "all-2.txt", "d\nc\n", 4));
+    run(2);
+    run_keyed(EC_TOOLS_SORT);
+    dialog_tick("Sort", "Remove duplicates");                   /* off again */
+    dialog_tick("Sort", "Sort all open files");
+    dialog_click("Sort", "OK");
+    CHECK(!app.doc_options.sort_open && text_is("c\nd\n") && status_has("Sorted ") && status_has(" documents."));
+    {
+        int found = 0;
+        for (int i = 0; i < app.count; i++) {                   /* documents that were not the one shown */
+            if (!app.docs[i].doc.path) continue;
+            if (strcmp(app.docs[i].doc.path, "all-1.txt") == 0) {
+                found++;
+                got = ec_doc_slice(&app.docs[i].doc, 0, app.docs[i].doc.len);
+                CHECK(got && strcmp(got, "a\nb\n") == 0);
+                free(got);
+            } else if (strcmp(app.docs[i].doc.path, "sort.txt") == 0) {
+                found++;
+                got = ec_doc_slice(&app.docs[i].doc, 0, app.docs[i].doc.len);
+                CHECK(got && strcmp(got, fruit_sorted) == 0);
+                free(got);
+            }
+        }
+        CHECK(found == 2);
+    }
+    run_keyed(EC_TOOLS_SORT);
+    CHECK(!app.doc_options.sort_all);                           /* not carried over to the next opening */
+    dialog_click("Sort", "Cancel");
+    CHECK(!app.doc_options.sort_open);
+
+    /* Document > Change File Format: the line breaks of the text change with it */
+    CHECK(ec_app_open_text(&app, "eol.txt", "a\nb\n", 4));
+    run(2);
+    run_keyed(EC_DOC_FORMAT_CHANGE);
+    CHECK(app.doc_options.format_open && app.doc_options.format_eol == 1);   /* what the document has now */
+    shot("50-change-file-format");
+    dialog_radio("Change File Format", "PC (Windows)", 0);
+    dialog_click("Change File Format", "OK");
+    CHECK(!app.doc_options.format_open && text_is("a\r\nb\r\n") && shown()->doc.eol == EC_EOL_CRLF);
+    run_keyed(EC_DOC_FORMAT_CHANGE);
+    CHECK(app.doc_options.format_open && app.doc_options.format_eol == 0);
+    dialog_click("Change File Format", "Cancel");
+    CHECK(!app.doc_options.format_open && text_is("a\r\nb\r\n"));
+
+    /* Document > Convert Encoding: the Encoding dialog; the text does not change, what it is saved as does */
+    CHECK(ec_app_open_text(&app, "encoding.txt", "caf\xc3\xa9\n", 6));
+    run(2);
+    CHECK(!shown()->doc.modified);
+    run_keyed(EC_DOC_ENCODING_CONVERT);
+    CHECK(app.doc_options.encoding_open && app.doc_options.encoding_index == 0 && app.dialog_open);
+    shot("51-encoding");
+    dialog_click("Convert Encoding", "encoding");               /* the list opens under the keyboard */
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_ENTER, 0);                                      /* the next one: UTF-8 BOM */
+    CHECK(app.doc_options.encoding_index == 1);
+    dialog_click("Convert Encoding", "OK");
+    CHECK(!app.doc_options.encoding_open && shown()->doc.enc == EC_ENC_UTF8_BOM && shown()->doc.modified && text_is("caf\xc3\xa9\n"));
+
+    snprintf(dir, sizeof dir, "%s%cfile-tools", config, EC_SEP);
+    EC_MKDIR(dir);
+
+    /* Document > Reload As: a UTF-16 file without a mark, read as big endian; the changes are gone */
+    snprintf(wide, sizeof wide, "%s%cwide-be.txt", dir, EC_SEP);
+    test_bytes(wide, wide_be, sizeof wide_be);
+    CHECK(ec_app_open(&app, wide));
+    run(2);
+    got = text();
+    CHECK(!(got && strcmp(got, wide_text) == 0));                /* nothing told which endian it is */
+    free(got);
+    type("junk");
+    CHECK(shown()->doc.modified);
+    run_keyed(EC_DOC_RELOAD_AS);
+    CHECK(app.doc_options.encoding_open && app.dialog_open);
+    shot("52-reload-as");
+    start = app.doc_options.encoding_index;                     /* what it was read as */
+    dialog_click("Reload As", "encoding");
+    if (start > 3) key(CUI_KEY_UP, 0);                          /* to the fourth: UTF-16 BE */
+    for (int i = start; i < 3; i++) key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_ENTER, 0);
+    CHECK(app.doc_options.encoding_index == 3);
+    dialog_click("Reload As", "OK");
+    CHECK(!app.doc_options.encoding_open && text_is(wide_text) && shown()->doc.enc == EC_ENC_UTF16BE && !shown()->doc.modified);
+    CHECK(!ec_doc_can_undo(&shown()->doc));
+
+    /* File > Rename: the file gets the new name in its folder; the document and its changes follow */
+    snprintf(first, sizeof first, "%s%crename-me.txt", dir, EC_SEP);
+    snprintf(second, sizeof second, "%s%crenamed.txt", dir, EC_SEP);
+    remove(second);
+    test_fixture(first, "one\r\ntwo\r\n");
+    CHECK(ec_app_open(&app, first));
+    run(2);
+    type("!");
+    CHECK(shown()->doc.modified);
+    run_keyed(EC_FILE_RENAME);
+    CHECK(app.doc_options.rename_open && strcmp(app.doc_options.rename_name, "rename-me.txt") == 0);
+    shot("53-rename");
+    type("x");                                                  /* the name was selected: typing replaces it */
+    CHECK(strcmp(app.doc_options.rename_name, "x") == 0);
+    dialog_field("Rename", "new name", "in/another/place.txt");
+    dialog_click("Rename", "OK");
+    CHECK(app.doc_options.rename_open && strstr(app.doc_options.error, "name alone"));
+    run(4);                                                     /* the dialog has grown for the message */
+    test_fixture(second, "taken");                              /* a file of the wanted name is there already */
+    dialog_field("Rename", "new name", "renamed.txt");
+    dialog_click("Rename", "OK");
+    CHECK(app.doc_options.rename_open && strstr(app.doc_options.error, "already"));
+    run(4);
+    remove(second);
+    dialog_click("Rename", "OK");                               /* asked again, now that the name is free */
+    CHECK(!app.doc_options.rename_open);
+    CHECK(shown()->doc.name && strcmp(shown()->doc.name, "renamed.txt") == 0);
+    CHECK(shown()->doc.path && strcmp(shown()->doc.path, second) == 0 && text_is("!one\r\ntwo\r\n") && shown()->doc.modified);
+    CHECK(!ec_host_exists(first) && ec_host_exists(second));
+    CHECK(app.recent_count > 0 && app.recent[0] && strcmp(app.recent[0], second) == 0);   /* the list of recent files knows it by its new name */
+
+    /* File > Save Copy As: the copy is written; the document keeps its file and its changes */
+    snprintf(copy, sizeof copy, "%s%ccopy.txt", dir, EC_SEP);
+    remove(copy);
+    snprintf(picked, sizeof picked, "%s", copy);
+    app.pick_file = on_pick_path;
+    run_keyed(EC_FILE_SAVE_COPY_AS);
+    app.pick_file = on_pick;
+    got = slurp(copy, &len);
+    CHECK(got && strcmp(got, "!one\r\ntwo\r\n") == 0);
+    free(got);
+    CHECK(shown()->doc.modified && shown()->doc.path && strcmp(shown()->doc.path, second) == 0);
+
+    /* File > Delete File: asked first; then the file goes and the document closes, changes or not */
+    snprintf(victim, sizeof victim, "%s%cvictim.txt", dir, EC_SEP);
+    test_fixture(victim, "bye\n");
+    CHECK(ec_app_open(&app, victim));
+    run(2);
+    type("x");
+    count = app.count;
+    run_keyed(EC_FILE_DELETE_FILE);
+    CHECK(app.doc_options.delete_open && app.dialog_open);
+    shot("54-delete-file");
+    dialog_click("Delete File", "Cancel");
+    CHECK(!app.doc_options.delete_open && ec_host_exists(victim) && app.count == count);
+    run_keyed(EC_FILE_DELETE_FILE);
+    CHECK(app.doc_options.delete_open);
+    dialog_click("Delete File", "Delete");
+    run(2);
+    CHECK(!app.doc_options.delete_open && !ec_host_exists(victim) && app.count == count - 1);
+    CHECK(status_has("Deleted"));                   /* said after the close, so that it is still there */
+    for (int i = 0; i < app.recent_count; i++) CHECK(strcmp(app.recent[i], victim) != 0);
+    snprintf(ghost, sizeof ghost, "%s%cghost.txt", dir, EC_SEP);
+    test_fixture(ghost, "g\n");
+    CHECK(ec_app_open(&app, ghost));
+    run(2);
+    remove(ghost);                                              /* gone behind the program's back */
+    count = app.count;
+    run_keyed(EC_FILE_DELETE_FILE);
+    dialog_click("Delete File", "Delete");
+    run(2);
+    CHECK(!app.doc_options.delete_open && app.count == count);
+    CHECK(shown()->doc.path && strcmp(shown()->doc.path, ghost) == 0 && status_has("could not be deleted"));
+
+    /* File > More Recent Files: the list, the latest first; a row opens its file when the next frame begins */
+    snprintf(recent_a, sizeof recent_a, "%s%crecent-a.txt", dir, EC_SEP);
+    snprintf(recent_b, sizeof recent_b, "%s%crecent-b.txt", dir, EC_SEP);
+    test_fixture(recent_a, "aaa\n");
+    test_fixture(recent_b, "bbb\n");
+    ec_app_set_recent(&app, recent_a);
+    ec_app_set_recent(&app, recent_b);
+    CHECK(app.recent_count >= 2 && app.recent[0] && strcmp(app.recent[0], recent_b) == 0);
+    count = app.count;
+    run_keyed(EC_FILE_RECENT_MORE);
+    CHECK(app.doc_options.recent_open && app.dialog_open);
+    shot("55-more-recent-files");
+    dialog_row("More Recent Files", recent_a);
+    CHECK(!app.doc_options.recent_open && app.count == count);  /* not while the frame is drawn */
+    run(2);
+    CHECK(app.count == count + 1 && shown()->doc.path && strcmp(shown()->doc.path, recent_a) == 0 && text_is("aaa\n"));
+
+    /* what is left open is thrown away, but one changed document for the exit that comes last */
+    for (int guard = 0; app.count > 0 && guard < 400; guard++) {
+        ec_app_close_tab(&app, app.count - 1);
+        if (app.ask != EC_ASK_NONE) ec_app_answer(&app, 2);
+        run(1);
+    }
+    CHECK(app.count == 0);
+    CHECK(ec_app_open_text(&app, "for-exit.txt", "bye\n", 4));
+    run(2);
+    type("!");
+    unbind_key();
+}
+
+/* File > Exit without Workspace: the documents are asked about as on any exit;
+ * the session is left as it was. Last of all: it ends the program. */
+static void test_exit_without_workspace(void) {
+    char session[1200];
+    char *before, *after;
+    size_t len;
+    snprintf(session, sizeof session, "%s%csession.ini", app.config_dir, EC_SEP);
+    quit_called = false;
+    CHECK(ec_app_new(&app) >= 0);
+    type("not saved");
+    CHECK(ec_session_save(&app));                               /* the session as an earlier start left it */
+    before = slurp(session, &len);
+    CHECK(before != NULL);
+    run_keyed(EC_FILE_EXIT_WITHOUT_WORKSPACE);
+    CHECK(!quit_called && app.ask == EC_ASK_EXIT && app.skip_session);
+    ec_app_answer(&app, 3);                                     /* the exit does not take place */
+    run(1);
+    CHECK(app.ask == EC_ASK_NONE && !app.skip_session && app.count == 1 && !quit_called);
+    run_keyed(EC_FILE_EXIT_WITHOUT_WORKSPACE);
+    CHECK(app.ask == EC_ASK_EXIT && app.skip_session);
+    {
+        int guard;
+        for (guard = 0; app.ask != EC_ASK_NONE && guard < 8; guard++) { ec_app_answer(&app, 2); run(1); }
+        CHECK(guard < 8);
+    }
+    CHECK(app.count == 0 && quit_called && app.skip_session);
+    CHECK(ec_session_save(&app));                               /* what the program does as it ends: nothing is written */
+    after = slurp(session, &len);
+    CHECK(after && strcmp(after, before) == 0);
+    free(after);
+    free(before);
+    unbind_key();
+    app.skip_session = false;
+}
+
 static void test_exit(void) {
     /* File > Exit with documents that have changes: the question comes first,
      * once for each of them, and only then does the window close */
@@ -2196,7 +2614,9 @@ int main(int argc, char **argv) {
     test_cliptext();
     test_inspect();
     test_word_wrap();
+    test_file_tools();
     test_exit();
+    test_exit_without_workspace();
     ec_app_free(&app);
 
     printf("%d checks, %d failed\n", checks, failed);

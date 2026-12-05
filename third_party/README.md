@@ -21,8 +21,9 @@ CUI 是本项目的界面库（MIT 许可，见 `cui/LICENSE`；第三方声明�
 | C-2 | 完成 | 新增 `cui_submenu()`：菜单/右键菜单内的多级子菜单（悬停停留展开、点击立即展开、键盘 右/Enter 展开、Left/Esc 收起）；弹出层关闭时连带关闭其子层 | 上游菜单是平铺的，EditPlus 的菜单几乎都是两级 |
 | C-3 | 完成 | 新增 `cui_text_input()` / `cui_caret_moved()` / `cui_caret_visible()`：自绘文本控件声明光标位置（输入法候选窗随之定位、按闪烁节奏唤醒）并查询光标是否可见 | 上游只在内部文本控件里做这两件事，公开 API 下的自绘控件拿不到 |
 | C-4 | 完成 | 菜单内容超过窗口高度时可滚动（面板高度上限改为窗口可用高度，内容装入滚动区；滚轮滚动，键盘高亮自动滚入视野） | 上游菜单面板高度上限固定 420 点，EditPlus 的 File、Edit > Format 等菜单会画出面板之外 |
+| C-5 | 完成 | `cui_input_opts` 末尾新增 `select_all`：与 `autofocus` 一起用时，输入框拿到键盘的那一帧全选其文本，输入即替换 | 上游的全选只在表格、树表的内联编辑里内部触发，没有公开入口；对话框里预填的字段（Starting column #、Tab size、New file name）光标落在文本前面，直接输入会得到拼接的结果 |
 
-新增测试：`tests/test_submenu.c`（42 项检查）、`tests/test_text_input.c`（12 项检查）。
+新增测试：`tests/test_submenu.c`（42 项检查）、`tests/test_text_input.c`（12 项检查）、`tests/test_text_select_all.c`（4 项检查）。
 
 ### 与上游同步
 
