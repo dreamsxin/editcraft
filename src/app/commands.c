@@ -148,7 +148,7 @@
     X(EC_EDIT_DATE_LONG, "Date Long", E, "Ctrl+Shift+D", 1) \
     X(EC_EDIT_TIME, "Time", E, "Ctrl+M", 1) \
     X(EC_EDIT_TIME_LONG, "Time Long", E, "Ctrl+Shift+M", 1) \
-    X(EC_EDIT_CUSTOMIZE_DATE_TIME, "Customize Date/Time", E, NULL, 0) \
+    X(EC_EDIT_CUSTOMIZE_DATE_TIME, "Customize Date/Time", E, NULL, 1) \
     X(EC_EDIT_STRIP_HTML, "Strip HTML Tags", E, "Ctrl+Shift+P", 0) \
     X(EC_EDIT_ANSI_TO_ENTITY, "Ansi to HTML Entity", E, NULL, 0) \
     X(EC_EDIT_ENTITY_TO_ANSI, "HTML Entity to Ansi", E, NULL, 0) \
@@ -191,7 +191,7 @@
     X(EC_VIEW_FONT_LARGER, "Larger Font Size", V, "Alt+Shift+Num +", 1) \
     X(EC_VIEW_FONT_SMALLER, "Smaller Font Size", V, "Alt+Shift+Num -", 1) \
     X(EC_VIEW_ZOOM_CTRL_WHEEL, "Zoom with Ctrl+Wheel", V, NULL, 1) \
-    X(EC_VIEW_SET_FONT, "Set Font", V, NULL, 0) \
+    X(EC_VIEW_SET_FONT, "Set Font", V, NULL, 1) \
     X(EC_VIEW_PRINTER_MIRROR, "Mirror Screen Font", V, NULL, 0) \
     X(EC_VIEW_PRINTER_FONT, "Set Printer Font", V, NULL, 0) \
     X(EC_VIEW_URL_HIGHLIGHTING, "URL Highlighting", V, "Alt+Shift+U", 0) \
@@ -334,7 +334,7 @@
     X(EC_WINDOW_NEXT_ROW, "Next Document Row", G, NULL, 0) \
     X(EC_WINDOW_PREV_ROW, "Prev Document Row", G, NULL, 0) \
     X(EC_WINDOW_CLOSE_ALL, "Close All", G, NULL, 1) \
-    X(EC_WINDOW_LIST, "Window List", G, "F11", 0) \
+    X(EC_WINDOW_LIST, "Window List", G, "F11", 1) \
     X(EC_WINDOW_1, "Window 1, 2, ...", G, NULL, 1) \
     X(EC_WINDOW_2, "Window 2", G, NULL, 1) \
     X(EC_WINDOW_3, "Window 3", G, NULL, 1) \

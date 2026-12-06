@@ -595,6 +595,36 @@ static void test_compound_steps(void) {
     ec_doc_free(&d);
 }
 
+/* A step that follows an undo begins with the selection the undo put back. The selection as last reported is where
+ * the caret stood before the undo: once that step is gone the place may be past the end of the text, and undoing
+ * the new step used to send the caret there. The selection is reported here as the view reports it: after an edit,
+ * where the caret is then; after an undo or a redo, what it put back. */
+static void test_undo_then_edit(void) {
+    ec_doc d;
+    ec_sel caret = {99, 99};
+    ec_doc_init(&d);
+    CHECK(ec_doc_insert(&d, 0, "abc", 3));
+    ec_doc_set_selection(&d, 3, 3);
+    CHECK(ec_doc_undo(&d, &caret) && d.len == 0 && caret.anchor == 0 && caret.caret == 0);
+    ec_doc_set_selection(&d, 0, 0);
+    CHECK(ec_doc_insert(&d, 0, "de", 2));
+    ec_doc_set_selection(&d, 2, 2);
+    CHECK(ec_doc_undo(&d, &caret) && d.len == 0 && caret.anchor == 0 && caret.caret == 0);   /* it used to be 3, 3: where "abc" had ended */
+    ec_doc_set_selection(&d, 0, 0);
+    CHECK(ec_doc_redo(&d, &caret) && same_as(&d, "de", 2) && caret.anchor == 2 && caret.caret == 2);
+    /* the same after a redo */
+    ec_doc_set_selection(&d, 2, 2);
+    CHECK(ec_doc_insert(&d, 2, "f", 1));
+    ec_doc_set_selection(&d, 3, 3);
+    CHECK(ec_doc_undo(&d, &caret) && same_as(&d, "de", 2) && caret.anchor == 2 && caret.caret == 2);
+    /* a selection the view moved to is the start of the next step, as anywhere else */
+    ec_doc_set_selection(&d, 1, 2);
+    ec_doc_break_undo(&d);
+    CHECK(ec_doc_replace(&d, 1, 1, "E", 1) && same_as(&d, "dE", 2));
+    CHECK(ec_doc_undo(&d, &caret) && same_as(&d, "de", 2) && caret.anchor == 1 && caret.caret == 2);
+    ec_doc_free(&d);
+}
+
 int main(void) {
     ec_test_start();
     test_lines_and_eol();
@@ -608,6 +638,7 @@ int main(void) {
     test_files();
     test_load_as();
     test_file_opener();
+    test_undo_then_edit();
     test_random();
     return TEST_RESULT("ec_doc");
 }

@@ -1,7 +1,7 @@
 # EditCraft 产品文档集
 
 > 使用 [CUI](https://github.com/yappologistic/CUI)（MIT，C99 原生界面库）完整复刻 EditPlus（ES-Computing）功能面的桌面文本/代码编辑器。
-> **当前状态（2026-12-05）**：M0 已验收，M1 的 WP-11..19 已交付，02 矩阵 P0·M1 尚余 1 条命令未就绪（Set Font；07 §3 WP-20），P0·M2 进行中（WP-21）；173 条命令就绪，Debug/Release 各五套测试全绿。微软拼音候选窗通过 Win32 实测；提供显式启用的本地只读 CLI 状态快照。10 MB Win32 Debug/Release 性能基线已记录，但启动 <200 ms 尚未稳定达标。M2 已支持自定义文件类型、基本列选区、Fill Selection 三种模式、Virtual Space、Fixed Column Paste、可按文件类型配置的 Function List、Document Template、Cliptext 多库管理、插入、多热点跳转和转义，以及自动换行、按文件类型的 Tab/Indent、Go to Line/Offset 与 Go to Column、空白符标记、行排序、Begin/End Selection、Rename/Delete File/Save Copy As、Reload As 与 Convert Encoding、Full Screen（Windows）、Cut/Copy Append、Cut/Copy Marked Lines、Insert File；关闭窗口前会询问未保存的文档；完整范围见 07 §3。见 [07 实施路线](07-实施路线.md) §6。
+> **当前状态（2026-12-06）**：M0、M1 已验收（02 矩阵 P0·M1 的 66 条命令全部就绪，07 §3 WP-20），P0·M2 进行中（WP-21）；176 条命令就绪，Debug/Release 各七套测试全绿。微软拼音候选窗通过 Win32 实测；提供显式启用的本地只读 CLI 状态快照。10 MB Win32 Debug/Release 性能基线已记录，但启动 <200 ms 尚未稳定达标。M2 已支持自定义文件类型、基本列选区、Fill Selection 三种模式、Virtual Space、Fixed Column Paste、可按文件类型配置的 Function List、Document Template、Cliptext 多库管理、插入、多热点跳转和转义，以及自动换行、按文件类型的 Tab/Indent、Go to Line/Offset 与 Go to Column、空白符标记、行排序、Begin/End Selection、Rename/Delete File/Save Copy As、Reload As 与 Convert Encoding、Full Screen（Windows）、Cut/Copy Append、Cut/Copy Marked Lines、Insert File、Set Font、Window List、Customize Date/Time；关闭窗口前会询问未保存的文档；完整范围见 07 §3。见 [07 实施路线](07-实施路线.md) §6。
 
 ## 文档导航
 

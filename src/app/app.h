@@ -20,6 +20,9 @@
 #include "app/functions_list.h"
 #include "app/preferences.h"
 #include "app/inspect.h"
+#include "app/fonts.h"
+#include "app/winlist.h"
+#include "app/datetime.h"
 #include "core/ec_doc.h"
 #include "core/ec_view.h"
 #include "core/ec_search.h"
@@ -50,7 +53,7 @@ typedef struct ec_document {
 
 /* A question the interface is asking: may the changes of a document be
  * thrown away? The scope says what is being closed. */
-typedef enum ec_ask { EC_ASK_NONE = 0, EC_ASK_CLOSE, EC_ASK_CLOSE_ALL, EC_ASK_CLOSE_OTHERS, EC_ASK_EXIT } ec_ask;
+typedef enum ec_ask { EC_ASK_NONE = 0, EC_ASK_CLOSE, EC_ASK_CLOSE_ALL, EC_ASK_CLOSE_OTHERS, EC_ASK_EXIT, EC_ASK_CLOSE_PICKED } ec_ask;
 
 /* What Find looks for, and the panel it is asked in (find.c). */
 typedef struct ec_find {
@@ -117,7 +120,14 @@ typedef struct ec_app {
     bool show_syntax, show_brace;   /* syntax colours; the bracket that goes with the one at the caret */
     bool show_ws_tabs, show_ws_spaces, show_ws_break;   /* View > White Spaces: the marks for tabs, spaces and line breaks */
     float font_size;           /* of the editor, in points */
+    char font_file[EC_PATH_MAX];   /* the file the editor's font was loaded from (View > Screen Font > Set Font); empty for the built-in one */
+    int editor_font;           /* the interface library's font the editor's text is drawn with: CUI_FONT_MONO, or one loaded from font_file */
+    int font_fallback;         /* what was added to the built-in fonts for CJK, and is added to a font of the editor's own; -1 when there is none */
     int format_col;            /* the Format column: split, reformat and align to it (EditPlus: 80) */
+    /* Edit > Insert: what Date, Date Long, Time and Time Long insert. While a command's flag in date_default is set it uses the system's own format;
+       else its format here, in the macros of ec_dt_expand (datetime.c) */
+    char date_format[EC_DT_COMMANDS][EC_DT_FORMAT_MAX];
+    bool date_default[EC_DT_COMMANDS];
 
     /* the state of the interface as of the frame being built (or the last one) */
     bool menu_open;            /* a menu is showing: the keys are its own */
@@ -141,6 +151,9 @@ typedef struct ec_app {
     ec_preferences prefs;
     ec_preferences_dialog preferences;
     ec_inspector inspect;
+    ec_fonts fonts;            /* the font list and the Set Font dialog (fonts.c) */
+    ec_winlist winlist;        /* Window > Window List (winlist.c) */
+    ec_datetime datetime;      /* Edit > Insert > Customize Date/Time (datetime.c) */
     int output_jump;
     bool editor_focus_request;
     cui_id editor_id;
@@ -181,6 +194,8 @@ bool ec_app_open_text(ec_app *a, const char *path, const char *text, size_t len)
 void ec_app_activate(ec_app *a, int index);
 void ec_app_move_tab(ec_app *a, int from, int to);   /* a tab changes place in the row */
 void ec_app_close_tab(ec_app *a, int index);      /* closes a tab, asking about its changes when it has any */
+/* Window > Window List > Close Window(s): the documents picked there, each asked about when it has changes */
+void ec_app_close_picked(ec_app *a);
 void ec_app_answer(ec_app *a, int answer);        /* the answer to that question: 1 save the changes, 2 throw them away, 3 close nothing */
 bool ec_app_save(ec_app *a, int index);           /* saves; asks for a name when the document has none */
 /* Save Copy As: asks for a file and writes the document to it; the document keeps its name and its changes. */
@@ -200,7 +215,6 @@ void ec_app_set_recent(ec_app *a, const char *path);
 
 /* Runs a command on the active document. false when it cannot (yet) run. */
 bool ec_app_run(ec_app *a, int cmd);
-const char *ec_app_date(const char *format);
 bool ec_app_column_blocks(const ec_view *v, int cmd);
 void ec_app_post_command(int cmd);
 void ec_app_post_template(int index);

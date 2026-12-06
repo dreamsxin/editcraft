@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -115,7 +116,7 @@ char **ec_host_args(int argc, char **argv) {
     return argv;
 }
 
-void ec_host_font(cui_ctx *ui) {
+int ec_host_font(cui_ctx *ui) {
     static const char *const fonts[] = {
         "/System/Library/Fonts/PingFang.ttc",
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
@@ -137,6 +138,99 @@ void ec_host_font(cui_ctx *ui) {
         cui_font_add_fallback(ui, CUI_FONT_MONO, font);
         cui_font_add_fallback(ui, CUI_FONT_BODY, font);
         cui_font_add_fallback(ui, CUI_FONT_MEDIUM, font);
-        return;
+        return font;
     }
+    return -1;
+}
+
+/* --------------------------------------------- the font files ---- */
+/* The usual places, those of the user first, and what they hold below the
+ * first level (macOS sorts its fonts into folders). Nothing registers fonts
+ * system-wide here as Windows does, so a file that is somewhere else is not
+ * seen; nor are links, like everywhere the folders are read. */
+
+typedef struct {
+    ec_host_font_fn entry;
+    void *user;
+    const char *folder;
+    int depth;
+} ec_font_sink;
+
+static char *ec_font_path(const char *folder, const char *name) {
+    size_t f = strlen(folder), n = strlen(name);
+    char *path = (char *)malloc(f + n + 2);
+    if (!path) return NULL;
+    memcpy(path, folder, f);
+    path[f] = '/';
+    memcpy(path + f + 1, name, n + 1);
+    return path;
+}
+
+static bool ec_font_visit(const char *name, bool directory, void *user) {
+    ec_font_sink *sink = (ec_font_sink *)user;
+    size_t n = strlen(name);
+    char *path = ec_font_path(sink->folder, name);
+    bool more = true;
+    if (!path) return false;
+    if (directory) {
+        if (sink->depth < 8) {
+            const char *outer = sink->folder;
+            sink->folder = path;
+            sink->depth++;
+            ec_host_list(path, ec_font_visit, sink);
+            sink->depth--;
+            sink->folder = outer;
+        }
+    } else if (n > 4 && (strcasecmp(name + n - 4, ".ttf") == 0 || strcasecmp(name + n - 4, ".otf") == 0 ||
+                         strcasecmp(name + n - 4, ".ttc") == 0 || strcasecmp(name + n - 4, ".otc") == 0)) {
+        more = sink->entry(path, sink->user);
+    }
+    free(path);
+    return more;
+}
+
+static void ec_font_under(const char *folder, const char *leaf, ec_font_sink *sink) {
+    char *path = ec_font_path(folder, leaf);
+    if (!path) return;
+    sink->folder = path;
+    sink->depth = 0;
+    ec_host_list(path, ec_font_visit, sink);
+    free(path);
+}
+
+void ec_host_font_files(ec_host_font_fn entry, void *user) {
+    static const char *const folders[] = {
+        "/System/Library/Fonts", "/Library/Fonts",          /* macOS */
+        "/usr/share/fonts", "/usr/local/share/fonts",        /* Linux and the BSDs */
+        "/usr/X11R6/lib/X11/fonts",
+    };
+    ec_font_sink sink = { entry, user, NULL, 0 };
+    const char *home = getenv("HOME"), *data = getenv("XDG_DATA_HOME");
+    if (data && *data) ec_font_under(data, "fonts", &sink);
+    if (home && *home) {
+        ec_font_under(home, ".local/share/fonts", &sink);
+        ec_font_under(home, ".fonts", &sink);
+        ec_font_under(home, "Library/Fonts", &sink);        /* macOS */
+    }
+    for (size_t i = 0; i < sizeof folders / sizeof folders[0]; i++) {
+        sink.folder = folders[i];
+        sink.depth = 0;
+        ec_host_list(folders[i], ec_font_visit, &sink);
+    }
+}
+
+/* ------------------------------------------------ dates and times ---- */
+/* The system is not asked for the words of its language or for its own date
+ * and time formats: the English names and the program's four formats stand
+ * in. Not compiled or run: there is no POSIX build where this was written. */
+
+bool ec_host_dt_names(ec_dt_names *names) {
+    memset(names, 0, sizeof *names);
+    return false;
+}
+
+bool ec_host_dt_format(int which, char *out, size_t cap) {
+    (void)which;
+    if (cap) out[0] = 0;
+    return false;
 }

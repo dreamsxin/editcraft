@@ -29,6 +29,7 @@ typedef struct {
     /* the geometry of the frame being built, in window points */
     int gutter, ruler_h, line_h;
     float char_w, size;
+    int font;                   /* the interface library's font the text, the ruler and the line numbers are drawn in */
     cui_rect text;              /* where the text starts: after the gutter, under the ruler */
     int max_scroll;
     float wheel_lines;          /* fractions of a line a trackpad sends */
@@ -170,7 +171,7 @@ static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, size_t fro
                 i++;
             }
             if (x + (float)n * st.char_w > st.text.x && x < st.text.x + st.text.w) {
-                cui_draw_text(ui, CUI_FONT_MONO, st.size, (cui_vec2){ ec_snap(ui, x), y }, ec_kind_color(kind), run, (int)n);
+                cui_draw_text(ui, st.font, st.size, (cui_vec2){ ec_snap(ui, x), y }, ec_kind_color(kind), run, (int)n);
                 if (st.ws_space) for (size_t k = 0; k < n; k++) if (run[k] == ' ') ec_ws_space(ui, x + (float)k * st.char_w, y);
             }
             col += (int)n;
@@ -181,7 +182,7 @@ static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, size_t fro
             char one[4];
             for (size_t k = 0; k < len && k < 4; k++) one[k] = ec_doc_char(d, i + k);
             if (x + (float)w * st.char_w > st.text.x && x < st.text.x + st.text.w)
-                cui_draw_text(ui, CUI_FONT_MONO, st.size, (cui_vec2){ ec_snap(ui, x), y }, ec_kind_color(ec_kind_at(tok, ntok, &ti, i - start)), one, (int)(len < 4 ? len : 4));
+                cui_draw_text(ui, st.font, st.size, (cui_vec2){ ec_snap(ui, x), y }, ec_kind_color(ec_kind_at(tok, ntok, &ti, i - start)), one, (int)(len < 4 ? len : 4));
         }
         col += w;
         x += (float)w * st.char_w;
@@ -290,8 +291,8 @@ static void ec_paint_editor(cui_ctx *ui, cui_rect r, void *user) {
                 cui_draw_rect(ui, (cui_rect){ r.x + 5, y + ((float)st.line_h - 10.0f) * 0.5f, 9, 10 },
                               CUI_CORNERS(3), CUI_COLOR_ACCENT);
             int len = snprintf(buf, sizeof buf, "%lu", (unsigned long)(line + 1));
-            float w = cui_measure_text(ui, CUI_FONT_MONO, size, buf, len).width;
-            cui_draw_text(ui, CUI_FONT_MONO, size, (cui_vec2){ ec_snap(ui, r.x + (float)st.gutter - 12 - w), y + ty },
+            float w = cui_measure_text(ui, st.font, size, buf, len).width;
+            cui_draw_text(ui, st.font, size, (cui_vec2){ ec_snap(ui, r.x + (float)st.gutter - 12 - w), y + ty },
                           line == caret_line ? text : muted, buf, len);
         }
         int left, right;
@@ -426,7 +427,7 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
     ec_paint data;
     cui_id id = cui_make_id(ui, "editor");
     cui_rect r = cui_get_rect(ui, id);
-    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MONO, a->font_size, "M", 1);
+    cui_text_metrics m = cui_measure_text(ui, a->editor_font, a->font_size, "M", 1);
     cui_canvas_result res;
     cui_vec2 wheel;
     bool focused, shift;
@@ -438,6 +439,7 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
 
     /* the grid */
     st.size = a->font_size;
+    st.font = a->editor_font;
     st.char_w = m.width;
     st.line_h = (int)(m.height * (float)(a->prefs.line_spacing / 100.0) + 0.5f);
     st.gutter = a->show_line_numbers ? (int)((float)(ec_digits(n) + 2) * st.char_w + 12) : 0;

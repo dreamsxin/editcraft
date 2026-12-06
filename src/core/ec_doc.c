@@ -496,7 +496,10 @@ bool ec_doc_undo(ec_doc *d, ec_sel *sel) {
     if (!u || u->pos == 0) return false;
     if (!ec__undo_step(d, u, sel)) return false;
     u->group++;                      /* whatever comes next is a step of its own */
-    d->step_sel = d->sel;
+    /* ... one that begins with the selection just put back. The selection as last reported is where the caret stood
+     * before the undo, past the end of the text once the step is gone: a step beginning there would send the caret
+     * there when it is undone in its turn. */
+    d->step_sel = sel ? *sel : d->sel;
     return true;
 }
 
@@ -505,7 +508,7 @@ bool ec_doc_redo(ec_doc *d, ec_sel *sel) {
     if (!u || u->pos >= u->count) return false;
     if (!ec__redo_step(d, u, sel)) return false;
     u->group++;
-    d->step_sel = d->sel;
+    d->step_sel = sel ? *sel : d->sel;
     return true;
 }
 

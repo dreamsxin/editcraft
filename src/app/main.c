@@ -110,7 +110,8 @@ int main(int argc, char **argv) {
     }
     the_window = app;
     cui_app_set_close_callback(app, close_requested, &a);   /* unsaved documents are asked about before the window goes */
-    ec_host_font(cui_app_ui(app));               /* a font for the scripts the built-in ones lack */
+    a.font_fallback = ec_host_font(cui_app_ui(app));   /* a font for the scripts the built-in ones lack */
+    ec_app_font_restore(&a, cui_app_ui(app));           /* the font the last start was left with, if it was not the built-in one */
 
     while (cui_app_frame(app)) {
         /* CUI presents the previous frame before returning. */

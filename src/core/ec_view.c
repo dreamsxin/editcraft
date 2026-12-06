@@ -141,7 +141,7 @@ int ec_view_col(const ec_view *v, size_t pos) {
     const ec_doc *d = v->doc;
     int ts = ec__tab(v), col = 0;
     size_t i = ec_doc_line_start(d, ec_doc_line_of(d, pos));
-    while (i < pos) {
+    while (i < pos && i < d->len) {                 /* a position past the end is the end: to walk on from there would never end */
         int width = ec_doc_char(d, i) == '\t' ? ts - col % ts : ec__width(d, i);
         if (width > INT_MAX - 1 - col) return INT_MAX - 1;
         col += width;

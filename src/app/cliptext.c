@@ -158,7 +158,7 @@ void ec_cliptext_pending(ec_app *a) {
         int row = clips->list.selected;
         if (row < 0 || (size_t)row >= clips->library.count) break;
         int tab = action == CLIP_INSERT_NEW ? ec_app_new(a) : a->active;
-        if (tab < 0 || !ec_view_insert_clip(&a->docs[tab].view, clips->library.entries[row].body, ec_app_date("%m/%d/%Y"))) {
+        if (tab < 0 || !ec_view_insert_clip(&a->docs[tab].view, clips->library.entries[row].body, ec_app_datetime(a, EC_DT_DATE))) {   /* ^@: the Date command's format */
             ec_app_statusf(a, "Cannot insert this clip. Use a writable document and a regular selection.");
             break;
         }

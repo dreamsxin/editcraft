@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #define EC_SEP '\\'
@@ -950,7 +951,7 @@ static void test_cliptext(void) {
     click(82, 368);
     click(82, 368); run(2);
     char expected_macros[96];
-    snprintf(expected_macros, sizeof expected_macros, "%s A 🙂", ec_app_date("%m/%d/%Y"));
+    snprintf(expected_macros, sizeof expected_macros, "%s A 🙂", ec_app_datetime(&app, EC_DT_DATE));
     CHECK(text_is(expected_macros));
     shot("42-cliptext-escapes");
     key(CUI_KEY_A, CUI_MOD_CTRL);
@@ -1834,12 +1835,14 @@ static void test_inspect(void) {
 /* The middle of a control of a dialog, by the dialog's title and the name the
  * control was made with. A dialog keeps its controls in a scope of its own,
  * made again here as cui_dialog_begin makes it; a checkbox's id carries a
- * mark of its own (cui_checkbox_ex). */
-static bool control(const char *dialog, const char *id, cui_id mark, float *x, float *y) {
+ * mark of its own (cui_checkbox_ex). The scope holds the count of the dialog's
+ * openings too: most of them count with doc_options.generation, Set Font with
+ * its own. */
+static bool control_in(const char *dialog, unsigned generation, const char *id, cui_id mark, float *x, float *y) {
     cui_id scope = cui_make_id(ui, dialog) ^ 0xD1A106u;
     cui_rect r;
     cui_push_id_int(ui, (int)scope);
-    cui_push_id_int(ui, (int)app.doc_options.generation);   /* the controls are new each time a dialog opens */
+    cui_push_id_int(ui, (int)generation);                    /* the controls are new each time a dialog opens */
     r = cui_get_rect(ui, cui_make_id(ui, id) ^ mark);
     cui_pop_id(ui);
     cui_pop_id(ui);
@@ -1847,6 +1850,10 @@ static bool control(const char *dialog, const char *id, cui_id mark, float *x, f
     *x = r.x + r.w * 0.5f;
     *y = r.y + r.h * 0.5f;
     return true;
+}
+
+static bool control(const char *dialog, const char *id, cui_id mark, float *x, float *y) {
+    return control_in(dialog, app.doc_options.generation, id, mark, x, y);
 }
 
 static void dialog_click(const char *dialog, const char *id) {
@@ -2637,6 +2644,613 @@ static void test_file_tools(void) {
 
 /* File > Exit without Workspace: the documents are asked about as on any exit;
  * the session is left as it was. Last of all: it ends the program. */
+/* ---- View > Screen Font > Set Font ---- */
+
+static int cjk_font = -1;        /* the font the program adds for CJK: main gets it from the host, as the program does */
+
+static bool font_control(const char *id, cui_id mark, float *x, float *y) {
+    return control_in("Set Font", app.fonts.generation, id, mark, x, y);
+}
+
+static void font_click(const char *id) {
+    float x = 0, y = 0;
+    bool found = font_control(id, 0, &x, &y);
+    CHECK(found);
+    if (found) click(x, y);
+}
+
+static void font_row(const char *family) {
+    float x = 0, y = 0;
+    bool found = font_control(family, 0x115E0008u, &x, &y);
+    CHECK(found);
+    if (found) click(x, y);
+}
+
+static void font_field(const char *id, const char *value) {
+    float x = 0, y = 0;
+    bool found = font_control(id, 0, &x, &y);
+    CHECK(found);
+    if (found) test_field(x, y, value);
+}
+
+/* View > Screen Font > Set Font. The fonts are those of EC_FONT_DIR, the font
+ * folder of the source tree, so that what is listed is the same on every
+ * machine: the ones whose characters take one width, and no other. */
+static void test_set_font(void) {
+    static const char typed[] = "The editor's font can be chosen.";
+    static const char more[] = "The editor's font can be chosen. And typed in it.";
+    ec_app second;
+    char session[1200], *saved;
+    size_t len;
+    int row = -1, loaded, line_h = 0, mine;
+    float char_w = 0;
+
+    mine = ec_app_new(&app);
+    CHECK(mine >= 0);
+    type(typed);
+    app.font_fallback = cjk_font;                 /* as the program has it once its window is there */
+    CHECK(app.editor_font == CUI_FONT_MONO && app.font_file[0] == 0);
+    line_h = shown()->view.m.line_h;
+    char_w = shown()->view.m.char_w;
+
+    /* the list */
+    run_keyed(EC_VIEW_SET_FONT);
+    CHECK(app.fonts.open && app.dialog_open && app.fonts.listed);
+    CHECK(app.fonts.count >= 1 && app.fonts.count <= 8);
+    for (int i = 0; i < app.fonts.count; i++) {
+        printf("font: %s %s (%s)\n", app.fonts.items[i].family, app.fonts.items[i].style, app.fonts.items[i].path);
+        CHECK(strcmp(app.fonts.items[i].family, "Inter") != 0 && strcmp(app.fonts.items[i].family, "Geist") != 0);   /* proportional: not listed */
+        if (strcmp(app.fonts.items[i].family, "Geist Mono") == 0) row = i;
+    }
+    CHECK(row >= 0);
+    CHECK(app.fonts.sel == 0 && app.fonts.shown_count == app.fonts.count + 1 && app.fonts.shown[0] == 0);   /* the built-in font is chosen, and is the first row */
+    shot("58-set-font");
+
+    /* the keys, once no field has them: Up and Down move the choice through the rows */
+    font_row("lucide");
+    CHECK(app.fonts.sel >= 1 && app.fonts.sel <= app.fonts.count);
+    key(CUI_KEY_UP, 0);
+    CHECK(app.fonts.sel == 1);                                   /* Geist Mono, the first font of the list */
+    run(1);
+
+    /* a row: its font is loaded for the sample once the choice has rested on it */
+    font_row("Geist Mono");
+    CHECK(app.fonts.sel == row + 1);
+    run(2);
+    CHECK(app.fonts.items[row].loaded == -1);
+    run(14);
+    loaded = app.fonts.items[row].loaded;
+    CHECK(loaded != CUI_FONT_MONO && loaded >= 0);
+    shot("59-set-font-chosen");
+
+    /* OK: the editor draws with it, at the size asked for; the text is as it was */
+    font_field("size", "16");
+    font_click("OK");
+    CHECK(!app.fonts.open && app.editor_font == loaded && app.font_size == 16);
+    CHECK(strstr(app.font_file, "GeistMono-Regular.ttf") != NULL && status_has("Font Geist Mono Regular, 16 pt"));
+    run(2);
+    CHECK(shown()->view.m.line_h > line_h && shown()->view.m.char_w > char_w);   /* the grid was made again for the font and the size */
+    type(" And typed in it.");
+    CHECK(text_is(more));
+
+    /* the session has the file and the size, and a start comes up with them; a file that is gone gives way to the built-in font */
+    snprintf(session, sizeof session, "%s%csession.ini", app.config_dir, EC_SEP);
+    CHECK(ec_session_save(&app));
+    saved = slurp(session, &len);
+    CHECK(saved && strstr(saved, "\nfont_file=") && strstr(saved, "font_size=16\n"));
+    free(saved);
+    ec_app_init(&second, config);
+    second.font_fallback = cjk_font;
+    CHECK(ec_session_load(&second));
+    CHECK(second.font_size == 16 && strcmp(second.font_file, app.font_file) == 0 && second.editor_font == CUI_FONT_MONO);   /* not loaded until the library has its context */
+    ec_app_font_restore(&second, ui);
+    CHECK(second.editor_font != CUI_FONT_MONO && second.editor_font != app.editor_font);
+    ec_set_font_open(&second);                                   /* the list is made here, as at the first Set Font of a start */
+    CHECK(second.fonts.open && second.fonts.count == app.fonts.count && second.fonts.sel == row + 1);   /* the font the start came up with is the one chosen */
+    second.fonts.open = false;
+    snprintf(second.font_file, sizeof second.font_file, "%s%cgone.ttf", config, EC_SEP);
+    ec_app_font_restore(&second, ui);
+    CHECK(second.font_file[0] == 0 && second.editor_font == CUI_FONT_MONO);
+    ec_app_free(&second);
+
+    /* The dialog opens on the font in use, also when the menu item is chosen with the pointer: the dialog comes
+     * up under it, and the button is let go over the filter field. The size is checked; Enter under Font takes
+     * the first of what is left. */
+    cui_input_mouse_move(ui, 394, 195);
+    run(1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(1);
+    run_keyed(EC_VIEW_SET_FONT);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);            /* the release lands on the field */
+    run(3);
+    CHECK(app.fonts.open && app.fonts.sel == row + 1);           /* the font in use is the one chosen */
+    run(2);
+    font_field("size", "99");
+    font_click("OK");
+    CHECK(app.fonts.open && app.font_size == 16);
+    run(4);                                                       /* the error text makes the dialog taller: the controls are where they will stay */
+    font_field("size", "14");
+    font_field("filter", " regular GEIST ");                         /* each word, whatever its case, in the family or the style; the spaces around do not count */
+    CHECK(app.fonts.shown_count == 1 && app.fonts.shown[0] == row + 1 && app.fonts.sel == row + 1);
+    font_field("filter", "mono geist regular");
+    CHECK(app.fonts.shown_count == 1 && app.fonts.shown[0] == row + 1);
+    font_field("filter", "regular");
+    CHECK(app.fonts.shown_count == 2 && app.fonts.shown[0] == row + 1 && app.fonts.shown[1] == 2);   /* Geist Mono and lucide are both Regular */
+    font_field("filter", " GEIST m ");
+    CHECK(app.fonts.shown_count == 1 && app.fonts.shown[0] == row + 1 && app.fonts.sel == row + 1);
+    key(CUI_KEY_ENTER, 0);
+    CHECK(!app.fonts.open && app.editor_font == loaded && app.font_size == 14);
+
+    /* what is typed under Font leaves the fonts whose name has it */
+    run_keyed(EC_VIEW_SET_FONT);
+    font_field("filter", "inter");
+    CHECK(app.fonts.shown_count == 0);
+    shot("60-set-font-nothing");
+    font_click("OK");
+    CHECK(app.fonts.open);                                        /* nothing listed: said so under the filter, and still open */
+    run(4);
+    font_click("Cancel");
+    CHECK(!app.fonts.open && app.editor_font == loaded);
+
+    /* a file that cannot be read is said under the list: the dialog stays; the built-in font is a row of its own */
+    run_keyed(EC_VIEW_SET_FONT);
+    snprintf(app.fonts.items[row].path, sizeof app.fonts.items[row].path, "%s%cgone.ttf", config, EC_SEP);
+    app.fonts.items[row].loaded = -1;
+    font_row("Geist Mono");
+    run(14);
+    font_click("OK");
+    CHECK(app.fonts.open && app.font_size == 14 && app.editor_font == loaded && app.fonts.note[0] != 0);
+    run(4);
+    shot("61-set-font-unreadable");
+
+    /* the keys, once a row has them: Home is the built-in font, and Enter takes the choice */
+    font_row("lucide");
+    key(CUI_KEY_HOME, 0);
+    CHECK(app.fonts.open && app.fonts.sel == 0);
+    key(CUI_KEY_ENTER, 0);
+    CHECK(!app.fonts.open && app.editor_font == CUI_FONT_MONO && app.font_file[0] == 0 && app.font_size == 14);
+    CHECK(status_has("Default font, 14 pt"));
+    run(2);
+    CHECK(text_is(more));
+
+    /* what was opened here is closed, its changes thrown away */
+    if (app.active == mine) {
+        ec_app_close_tab(&app, mine);
+        if (app.ask != EC_ASK_NONE) ec_app_answer(&app, 2);
+        run(1);
+    }
+    app.font_fallback = -1;
+    unbind_key();
+}
+
+/* ---- Window > Window List ---- */
+
+/* The modifier keys, held and let go: an event for no key of the library says only which of them are down */
+static void mods_hold(int mods) { cui_input_key(ui, CUI_KEY_NONE, true, mods); }
+static void mods_release(void) { cui_input_key(ui, CUI_KEY_NONE, false, 0); }
+
+static bool window_control(const char *id, cui_id mark, float *x, float *y) {
+    return control_in("Window List", app.winlist.generation, id, mark, x, y);
+}
+
+static void window_click(const char *id) {
+    float x = 0, y = 0;
+    bool found = window_control(id, 0, &x, &y);
+    CHECK(found);
+    if (found) click(x, y);
+}
+
+static void window_row_with(int mods, const char *name) {
+    float x = 0, y = 0;
+    bool found = window_control(name, 0x115E0008u, &x, &y);
+    CHECK(found);
+    if (!found) return;
+    if (mods) mods_hold(mods);
+    click(x, y);
+    if (mods) mods_release();
+    run(1);
+}
+
+static void window_row(const char *name) { window_row_with(0, name); }
+
+/* the document whose file has this name: its index, or -1 */
+static int doc_at(const char *name) {
+    for (int i = 0; i < app.count; i++)
+        if (app.docs[i].doc.name && strcmp(app.docs[i].doc.name, name) == 0) return i;
+    return -1;
+}
+
+/* Window > Window List (F11): the documents that are open, one or many of them picked with the pointer and its
+ * modifier keys or with the keys; Activate, Save, Close Window(s) with its question about changes, Up, Down and
+ * Sort. Three files of this run are opened for it, out of the order of their names. */
+static void test_window_list(void) {
+    static const char *const names[] = { "wl-b.txt", "wl-c.txt", "wl-a.txt" };
+    char path[1200], *saved;
+    size_t len;
+    int a, b, c, n, other;
+
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof path, "%s%c%s", config, EC_SEP, names[i]);
+        test_fixture(path, "text");
+        CHECK(ec_app_open(&app, path));
+        run(2);
+    }
+    n = app.count;
+    a = doc_at("wl-a.txt");
+    b = doc_at("wl-b.txt");
+    c = doc_at("wl-c.txt");
+    CHECK(a >= 0 && b >= 0 && c >= 0 && b < c && c < a && app.active == a);
+
+    /* the list: the document shown is the one under the keyboard, and the one picked */
+    key(CUI_KEY_F11, 0);
+    CHECK(app.winlist.open && app.dialog_open && app.winlist.picked_count == 1 && ec_winlist_picked(&app, a));
+    shot("62-window-list");
+
+    /* the keys: Up moves to the document before it and picks that one; Shift+Up takes the range from the anchor */
+    key(CUI_KEY_UP, 0);
+    CHECK(app.winlist.picked_count == 1 && ec_winlist_picked(&app, c));
+    key(CUI_KEY_UP, CUI_MOD_SHIFT);
+    mods_release();
+    CHECK(app.winlist.picked_count == 2 && ec_winlist_picked(&app, b) && ec_winlist_picked(&app, c) && !ec_winlist_picked(&app, a));
+    shot("63-window-list-range");
+
+    /* the pointer: a click picks one document, Ctrl+click adds one, Shift+click takes the range from the anchor */
+    window_row("wl-a.txt");
+    CHECK(app.winlist.picked_count == 1 && ec_winlist_picked(&app, a));
+    window_row_with(CUI_MOD_CTRL, "wl-b.txt");
+    CHECK(app.winlist.picked_count == 2 && ec_winlist_picked(&app, a) && ec_winlist_picked(&app, b));
+    window_row_with(CUI_MOD_SHIFT, "wl-c.txt");
+    CHECK(app.winlist.picked_count == 2 && ec_winlist_picked(&app, c) && ec_winlist_picked(&app, a) && !ec_winlist_picked(&app, b));   /* from a to c: those two, b lying before c */
+    window_row_with(CUI_MOD_CTRL, "wl-c.txt");
+    CHECK(app.winlist.picked_count == 1 && ec_winlist_picked(&app, a) && !ec_winlist_picked(&app, c));
+
+    /* Sort: the tabs take the order of the names, and the pick stays with the documents */
+    window_click("Sort");
+    run(3);
+    a = doc_at("wl-a.txt");
+    b = doc_at("wl-b.txt");
+    c = doc_at("wl-c.txt");
+    CHECK(a >= 0 && a < b && b < c && app.winlist.open);
+    CHECK(app.winlist.picked_count == 1 && ec_winlist_picked(&app, a));
+
+    /* Up and Down move the first of the pick one tab along */
+    window_row("wl-b.txt");
+    window_click("Up");
+    run(3);
+    CHECK(doc_at("wl-b.txt") == doc_at("wl-a.txt") - 1);
+    window_click("Down");
+    run(3);
+    CHECK(doc_at("wl-a.txt") >= 0 && doc_at("wl-a.txt") < doc_at("wl-b.txt") && app.winlist.open);
+
+    /* Activate: the dialog goes, and the first document picked is the one shown */
+    window_row("wl-c.txt");
+    window_click("Activate");
+    CHECK(!app.winlist.open);
+    run(2);
+    CHECK(app.active == doc_at("wl-c.txt") && app.active >= 0);
+
+    /* Save: the documents picked are written to their files */
+    ec_app_activate(&app, doc_at("wl-a.txt"));
+    run(1);
+    ec_view_move(&shown()->view, shown()->doc.len, false);   /* the end of the text: the caret is at its start when a file opens */
+    run(1);
+    type(" more");
+    CHECK(app.docs[doc_at("wl-a.txt")].doc.modified);
+    key(CUI_KEY_F11, 0);
+    CHECK(app.winlist.open && app.winlist.picked_count == 1 && ec_winlist_picked(&app, doc_at("wl-a.txt")));
+    window_click("Save");
+    run(3);
+    CHECK(!app.docs[doc_at("wl-a.txt")].doc.modified);
+    snprintf(path, sizeof path, "%s%cwl-a.txt", config, EC_SEP);
+    saved = slurp(path, &len);
+    if (!saved || strcmp(saved, "text more") != 0) fprintf(stderr, "     the file holds \"%s\" (%lu bytes)\n", saved ? saved : "(none)", (unsigned long)len);
+    CHECK(saved && strcmp(saved, "text more") == 0);
+    free(saved);
+
+    /* Close Window(s): those picked are closed, each with changes asked about first. Cancel leaves them open */
+    ec_app_activate(&app, doc_at("wl-b.txt"));
+    run(1);
+    type(" changed");
+    key(CUI_KEY_F11, 0);
+    CHECK(app.winlist.open && ec_winlist_picked(&app, doc_at("wl-b.txt")));
+    window_row_with(CUI_MOD_CTRL, "wl-c.txt");
+    CHECK(app.winlist.picked_count == 2 && ec_winlist_picked(&app, doc_at("wl-c.txt")));
+    window_click("Close Window(s)");
+    CHECK(!app.winlist.open);
+    run(2);
+    CHECK(app.ask == EC_ASK_CLOSE_PICKED && app.ask_doc == doc_at("wl-b.txt"));     /* the one with changes */
+    ec_app_answer(&app, 3);
+    run(2);
+    CHECK(app.ask == EC_ASK_NONE && app.count == n && doc_at("wl-b.txt") >= 0 && doc_at("wl-c.txt") >= 0);
+
+    /* again, the changes thrown away: both close, and nothing else does */
+    key(CUI_KEY_F11, 0);
+    CHECK(app.winlist.open && app.winlist.picked_count == 1 && ec_winlist_picked(&app, doc_at("wl-b.txt")));
+    window_row_with(CUI_MOD_CTRL, "wl-c.txt");
+    window_click("Close Window(s)");
+    run(2);
+    CHECK(app.ask == EC_ASK_CLOSE_PICKED && app.ask_doc == doc_at("wl-b.txt"));
+    ec_app_answer(&app, 2);
+    run(3);
+    CHECK(app.ask == EC_ASK_NONE && app.count == n - 2 && doc_at("wl-b.txt") < 0 && doc_at("wl-c.txt") < 0 && doc_at("wl-a.txt") >= 0);
+
+    /* Cancel changes nothing; the keys: Down moves, Enter shows the document under the keyboard */
+    key(CUI_KEY_F11, 0);
+    CHECK(app.winlist.open);
+    window_click("Cancel");
+    CHECK(!app.winlist.open && app.winlist.action == EC_WINLIST_NONE);
+    run(2);
+    CHECK(app.count == n - 2);
+    other = app.active;
+    key(CUI_KEY_F11, 0);
+    key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_ENTER, 0);
+    CHECK(!app.winlist.open);
+    run(2);
+    {
+        int next = other + 1 < app.count ? other + 1 : other;   /* on the last document, Down stays on it */
+        CHECK(app.active == next);
+    }
+
+    /* what was opened here is closed, it having been saved */
+    a = doc_at("wl-a.txt");
+    if (a >= 0) { ec_app_close_tab(&app, a); run(1); }
+}
+
+/* Edit > Insert > Customize Date/Time: the formats of Date, Date Long, Time and Time Long. Until the user gives a
+ * format a command uses the system's own, so what the fields hold on a machine depends on its locale: the checks are
+ * against what the program works out for itself, and against formats typed here. */
+#define EC_DT_DIALOG "Customize Date/Time"
+
+/* a control of the dialog by its name. `command` is the command whose format is shown, -1 for the controls that are
+ * the dialog's own. The controls are new each time the dialog opens, as with the other dialogs. */
+static bool dt_rect(const char *id, int command, cui_id mark, cui_rect *r) {
+    cui_id scope = cui_make_id(ui, EC_DT_DIALOG) ^ 0xD1A106u;
+    cui_push_id_int(ui, (int)scope);
+    cui_push_id_int(ui, (int)app.datetime.generation);
+    if (command >= 0) cui_push_id_int(ui, command);
+    *r = cui_get_rect(ui, cui_make_id(ui, id) ^ mark);
+    if (command >= 0) cui_pop_id(ui);
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    return r->w > 0 && r->h > 0;
+}
+
+static void dt_click_rect(cui_rect r) { click(r.x + r.w * 0.5f, r.y + r.h * 0.5f); }
+
+static void dt_click(const char *id) {
+    cui_rect r;
+    bool found = dt_rect(id, -1, 0, &r);
+    CHECK(found);
+    if (found) dt_click_rect(r);
+}
+
+static void dt_tick(void) {                           /* Use default system format */
+    cui_rect r;
+    bool found = dt_rect("Use default system format", -1, 0xC0EC0001u, &r);
+    CHECK(found);
+    if (found) dt_click_rect(r);
+}
+
+static void dt_field(const char *id, const char *value) {
+    cui_rect r;
+    bool found = dt_rect(id, app.datetime.which, 0, &r);
+    CHECK(found);
+    if (found) test_field(r.x + r.w * 0.5f, r.y + r.h * 0.5f, value);
+}
+
+/* an item of the macro drop-down by its text. The menu is taller than the window, so where the interface library
+ * puts it is its own business: the item is found by its identifier, as the menu makes it inside its trigger's scope */
+static bool dt_menu_item(const char *label, cui_rect *r) {
+    cui_id scope = cui_make_id(ui, EC_DT_DIALOG) ^ 0xD1A106u, popup;
+    cui_push_id_int(ui, (int)scope);
+    cui_push_id_int(ui, (int)app.datetime.generation);
+    cui_push_id_int(ui, app.datetime.which);
+    popup = cui_make_id(ui, "Insert macro") ^ 0x3E40u;
+    cui_push_id_int(ui, (int)popup);
+    *r = cui_get_rect(ui, cui_make_id(ui, label));
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    return r->w > 0 && r->h > 0;
+}
+
+/* the Commands list: the pointer opens it on the command shown, the keys go down to the one asked for and take it */
+static void dt_command(int which) {
+    cui_rect r;
+    int from = app.datetime.which;
+    bool found = dt_rect("command", -1, 0, &r);
+    CHECK(found && which > from);
+    if (!found) return;
+    dt_click_rect(r);
+    run(3);
+    for (int i = from; i < which; i++) key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_ENTER, 0);
+    run(2);
+    CHECK(app.datetime.which == which);
+}
+
+static void test_customize_date_time(void) {
+    static const char typed[] = "$(yyyy).$(MM).$(dd)$(d)$(dddd)";   /* typed, then two macros from the drop-down */
+    ec_app second;
+    char session[1200], format[EC_DT_FORMAT_MAX * 4], want[256], preview[EC_DT_TEXT_MAX], *saved;
+    size_t len;
+    cui_rect trigger;
+    int n;
+
+    /* a command uses the system's own format until the user gives it one */
+    n = ec_app_new(&app);
+    CHECK(n >= 0);
+    run(2);
+    CHECK(app.date_default[0] && app.date_default[1] && app.date_default[2] && app.date_default[3]);
+    key(CUI_KEY_D, CUI_MOD_CTRL);
+    snprintf(want, sizeof want, "%s", ec_app_datetime(&app, EC_DT_DATE));
+    CHECK(want[0] && text_is(want));
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(""));
+
+    /* the dialog: all four use the system's format; the field and the Preview hold what Date gives */
+    run_keyed(EC_EDIT_CUSTOMIZE_DATE_TIME);
+    CHECK(app.datetime.open && app.dialog_open && app.datetime.which == EC_DT_DATE);
+    for (int i = 0; i < EC_DT_COMMANDS; i++) CHECK(app.datetime.use_default[i] && app.datetime.format[i][0]);
+    ec_app_datetime_format(&app, EC_DT_DATE, format, sizeof format);
+    CHECK(strcmp(app.datetime.format[EC_DT_DATE], format) == 0);
+    snprintf(preview, sizeof preview, "%s", ec_datetime_preview(&app));
+    CHECK(preview[0] && strcmp(preview, want) == 0);
+    shot("64-customize-date-time");
+
+    /* Use default system format off: the format is typed, and the Preview follows it */
+    dt_tick();
+    CHECK(!app.datetime.use_default[EC_DT_DATE]);
+    run(2);
+    dt_field("format", "$(yyyy).$(MM).$(dd)");
+    CHECK(strcmp(app.datetime.format[EC_DT_DATE], "$(yyyy).$(MM).$(dd)") == 0);
+    {
+        time_t now = time(NULL);
+        CHECK(ec_dt_expand(want, sizeof want, "$(yyyy).$(MM).$(dd)", localtime(&now), ec_dt_names_english()) >= 0);
+        snprintf(preview, sizeof preview, "%s", ec_datetime_preview(&app));
+        CHECK(strcmp(preview, want) == 0);
+    }
+
+    /* the drop-down: a macro taken with the pointer goes at the end of the format */
+    CHECK(dt_rect("Insert macro", EC_DT_DATE, 0, &trigger) && trigger.h > 0);
+    dt_click_rect(trigger);
+    run(3);
+    shot("65-customize-date-time-macros");
+    {
+        cui_rect item;
+        char label[96];
+        ec_datetime_macro_label(0, label, sizeof label);                /* $(d) */
+        CHECK(dt_menu_item(label, &item));
+        if (item.w > 0 && item.h > 0) dt_click_rect(item);
+    }
+    run(2);
+    CHECK(strcmp(app.datetime.format[EC_DT_DATE], "$(yyyy).$(MM).$(dd)$(d)") == 0);
+
+    /* with the keys. The menu is taller than the window, so the interface library puts it from the window's top
+     * down, over its own button: opened with the pointer, the item that comes to be under the pointer is the one
+     * highlighted. With the pointer off it, Esc closes the menu, the button keeps the keyboard, and Down opens it
+     * again with nothing highlighted; that Down is the first item, three more are the fourth, $(dddd) */
+    dt_click_rect(trigger);
+    run(3);
+    mouse(60, 400, 2);
+    key(CUI_KEY_ESCAPE, 0);
+    run(2);
+    CHECK(app.datetime.open);
+    key(CUI_KEY_DOWN, 0);
+    run(2);
+    for (int i = 0; i < 3; i++) key(CUI_KEY_DOWN, 0);
+    key(CUI_KEY_ENTER, 0);
+    run(2);
+    if (strcmp(app.datetime.format[EC_DT_DATE], typed) != 0) fprintf(stderr, "     the format is \"%s\"\n", app.datetime.format[EC_DT_DATE]);
+    CHECK(strcmp(app.datetime.format[EC_DT_DATE], typed) == 0);
+    dt_click_rect(trigger);
+    run(3);
+    key(CUI_KEY_ESCAPE, 0);
+    run(2);
+    CHECK(app.datetime.open && strcmp(app.datetime.format[EC_DT_DATE], typed) == 0);   /* Esc closed the menu, and nothing else */
+
+    /* the day of the week comes by its name, as the system says it */
+    {
+        ec_dt_names names;
+        time_t now = time(NULL);
+        struct tm *tm = localtime(&now);
+        snprintf(preview, sizeof preview, "%s", ec_datetime_preview(&app));
+        if (ec_host_dt_names(&names)) CHECK(strstr(preview, names.weekday[tm->tm_wday]) != NULL);
+    }
+
+    /* OK: the command inserts what was previewed */
+    dt_click("OK");
+    CHECK(!app.datetime.open && !app.date_default[0]);
+    CHECK(strcmp(app.date_format[0], typed) == 0);
+    run(2);
+    key(CUI_KEY_D, CUI_MOD_CTRL);
+    snprintf(want, sizeof want, "%s", ec_app_datetime(&app, EC_DT_DATE));
+    CHECK(strstr(want, ".") != NULL && text_is(want));
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+
+    /* the dialog opens on Date again, with its format; the others still use the system's. Commands goes to Time
+     * Long, whose field holds the system's format for it */
+    run_keyed(EC_EDIT_CUSTOMIZE_DATE_TIME);
+    CHECK(app.datetime.open && app.datetime.which == EC_DT_DATE && !app.datetime.use_default[0]);
+    CHECK(app.datetime.use_default[1] && app.datetime.use_default[2] && app.datetime.use_default[3]);
+    CHECK(strcmp(app.datetime.format[0], typed) == 0);
+    dt_command(EC_DT_TIME_LONG);
+    ec_app_datetime_format(&app, EC_DT_TIME_LONG, format, sizeof format);
+    CHECK(strstr(format, "$(") != NULL && strcmp(app.datetime.format[EC_DT_TIME_LONG], format) == 0);
+    snprintf(preview, sizeof preview, "%s", ec_datetime_preview(&app));
+    CHECK(preview[0] && strchr(preview, '$') == NULL);
+    shot("66-customize-date-time-commands");
+    dt_tick();
+    run(2);
+    dt_field("format", "$(HH)$(mm)");
+    CHECK(app.datetime.which == EC_DT_TIME_LONG && strcmp(app.datetime.format[EC_DT_TIME_LONG], "$(HH)$(mm)") == 0);
+    dt_click("OK");
+    CHECK(!app.datetime.open && !app.date_default[3] && strcmp(app.date_format[3], "$(HH)$(mm)") == 0);
+    CHECK(app.date_default[1] && app.date_default[2] && strcmp(app.date_format[0], typed) == 0);
+    run(2);
+
+    /* Use default system format on again: the field goes back to the system's format, the one typed is kept for
+     * when it is turned off, and the command gives the system's */
+    run_keyed(EC_EDIT_CUSTOMIZE_DATE_TIME);
+    dt_tick();
+    run(2);
+    CHECK(app.datetime.use_default[0]);
+    CHECK(ec_host_dt_format(EC_DT_DATE, format, sizeof format) && strcmp(app.datetime.format[0], format) == 0);
+    dt_click("OK");
+    CHECK(!app.datetime.open && app.date_default[0] && strcmp(app.date_format[0], typed) == 0);
+    run(2);
+    key(CUI_KEY_D, CUI_MOD_CTRL);
+    {
+        char system_date[256];
+        snprintf(system_date, sizeof system_date, "%s", ec_app_datetime(&app, EC_DT_DATE));
+        CHECK(system_date[0] && text_is(system_date));
+    }
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+
+    /* a format left empty is refused: the dialog stays, turns to that command and says why. Cancel keeps what was */
+    run_keyed(EC_EDIT_CUSTOMIZE_DATE_TIME);
+    dt_command(EC_DT_TIME_LONG);
+    dt_field("format", "");
+    dt_click("OK");
+    CHECK(app.datetime.open && app.datetime.error[0] && app.datetime.which == EC_DT_TIME_LONG);
+    shot("67-customize-date-time-empty");
+    run(4);                                           /* the dialog is taller with the error: its buttons take frames to move */
+    dt_click("Cancel");
+    CHECK(!app.datetime.open && !app.date_default[3] && strcmp(app.date_format[3], "$(HH)$(mm)") == 0);
+    run(2);
+
+    /* the session has the flags and the formats; a start comes up with them */
+    snprintf(session, sizeof session, "%s%csession.ini", app.config_dir, EC_SEP);
+    CHECK(ec_session_save(&app));
+    saved = slurp(session, &len);
+    CHECK(saved && strstr(saved, "\ndate3_default=0\n") && strstr(saved, "\ndate3_format=$(HH)$(mm)\n") && strstr(saved, "\ndate1_default=1\n"));
+    free(saved);
+    ec_app_init(&second, config);
+    CHECK(ec_session_load(&second));
+    CHECK(second.date_default[0] && second.date_default[1] && second.date_default[2] && !second.date_default[3]);
+    CHECK(strcmp(second.date_format[3], "$(HH)$(mm)") == 0 && strcmp(second.date_format[0], typed) == 0);
+    CHECK(second.date_format[1][0] == 0 && second.date_format[2][0] == 0);
+    ec_app_free(&second);
+
+    /* back to the system's formats; the document of this test is closed, its text as it was */
+    run_keyed(EC_EDIT_CUSTOMIZE_DATE_TIME);
+    dt_command(EC_DT_TIME_LONG);
+    dt_tick();
+    dt_click("OK");
+    CHECK(!app.datetime.open && app.date_default[0] && app.date_default[1] && app.date_default[2] && app.date_default[3]);
+    run(2);
+    {
+        int before = app.count;
+        ec_app_close_tab(&app, n);                  /* what was typed was undone, but the document still counts as changed: it is let go without saving */
+        run(1);
+        if (app.ask != EC_ASK_NONE) ec_app_answer(&app, 2);
+        run(2);
+        CHECK(app.count == before - 1 && app.ask == EC_ASK_NONE);
+    }
+}
+
 static void test_exit_without_workspace(void) {
     char session[1200];
     char *before, *after;
@@ -2727,7 +3341,12 @@ int main(int argc, char **argv) {
     cui_set_viewport(ui, EC_WIDTH, EC_HEIGHT, 1);
     cui_set_reduced_motion(ui, true);                 /* dialogs and menus are fully there at once: the pictures are stable */
     ec_host_init();
-    ec_host_font(ui);                                 /* as the program does: a font for the scripts the built-in ones lack */
+    cjk_font = ec_host_font(ui);                       /* as the program does: a font for the scripts the built-in ones lack */
+#ifdef _WIN32
+    _putenv_s("EC_FONT_DIR", EC_SOURCE_DIR "/third_party/cui/assets/fonts");   /* the fonts Set Font lists: the same on every machine */
+#else
+    setenv("EC_FONT_DIR", EC_SOURCE_DIR "/third_party/cui/assets/fonts", 1);
+#endif
     cui_set_platform(ui, &(cui_platform_iface){ .set_clipboard = clip_set, .get_clipboard = clip_get });
     cui_input_focus(ui, true);
     cui_input_mouse_move(ui, 1000, 700);
@@ -2763,6 +3382,9 @@ int main(int argc, char **argv) {
     test_word_wrap();
     test_clipboard_commands();
     test_file_tools();
+    test_set_font();
+    test_window_list();
+    test_customize_date_time();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

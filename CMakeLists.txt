@@ -51,6 +51,8 @@ add_library(editcraft_core STATIC
     src/core/ec_doc.c
     src/core/ec_doc_io.c
     src/core/ec_cliptext.c
+    src/core/ec_font.c
+    src/core/ec_datetime.c
     src/core/ec_view.c
     src/core/ec_view_column.c
     src/core/ec_view_lines.c
@@ -90,7 +92,10 @@ add_library(editcraft_app STATIC
     src/app/templates.c
     src/app/session.c
     src/app/inspect.c
-    src/app/docopts.c)
+    src/app/docopts.c
+    src/app/fonts.c
+    src/app/winlist.c
+    src/app/datetime.c)
 target_include_directories(editcraft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_app PUBLIC editcraft_core cui::cui PRIVATE ec_warnings)
 
@@ -116,10 +121,15 @@ endif()
 # ---------------------------------------------------------------------------
 if(EC_BUILD_TESTS)
     enable_testing()
-    foreach(t ec_doc ec_view ec_syntax ec_search)
+    foreach(t ec_doc ec_view ec_syntax ec_search ec_font ec_datetime)
         add_executable(test_${t} tests/test_${t}.c)
         target_link_libraries(test_${t} PRIVATE editcraft_core ec_warnings)
-        add_test(NAME ${t} COMMAND test_${t})
+        if(t STREQUAL "ec_font")
+            # with the font files that come with the interface library, read as the program reads the system's
+            add_test(NAME ${t} COMMAND test_${t} "${CMAKE_CURRENT_SOURCE_DIR}/third_party/cui/assets/fonts")
+        else()
+            add_test(NAME ${t} COMMAND test_${t})
+        endif()
     endforeach()
 endif()
 
@@ -129,6 +139,8 @@ endif()
 if(EC_BUILD_SELFTEST AND EC_BUILD_APP)
     add_executable(ec_selftest tools/selftest.c)
     target_link_libraries(ec_selftest PRIVATE editcraft_app ec_warnings)
+    # the self-test lists the fonts of the source tree's font folder, not the system's: what it finds must be the same everywhere
+    target_compile_definitions(ec_selftest PRIVATE EC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     ec_copy_assets(ec_selftest)
     if(EC_BUILD_TESTS)
         add_test(NAME selftest COMMAND ec_selftest)

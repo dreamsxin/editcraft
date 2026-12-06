@@ -102,7 +102,8 @@ static void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
     return a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->go_line_open || o->go_column_open
-        || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open;
+        || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open
+        || a->winlist.open || a->datetime.open;
 }
 
 void ec_app_activate(ec_app *a, int index) {
@@ -477,7 +478,8 @@ static void ec_close_scope(ec_app *a, int scope) {
     for (;;) {
         int target = -1;
         for (int i = 0; i < a->count && target < 0; i++) {
-            bool in = scope == EC_ASK_CLOSE ? i == a->ask_target : scope == EC_ASK_CLOSE_OTHERS ? i != a->keep : true;
+            bool in = scope == EC_ASK_CLOSE ? i == a->ask_target : scope == EC_ASK_CLOSE_OTHERS ? i != a->keep
+                  : scope == EC_ASK_CLOSE_PICKED ? ec_winlist_picked(a, i) : true;
             if (in) target = i;
         }
         if (target < 0) {                           /* nothing left to close */
@@ -505,13 +507,12 @@ void ec_app_close_tab(ec_app *a, int index) {
     ec_close_scope(a, EC_ASK_CLOSE);
 }
 
-/* ------------------------------------------------------------ the commands ---- */
-const char *ec_app_date(const char *format) {
-    static char buf[128];
-    time_t now = time(NULL);
-    strftime(buf, sizeof buf, format, localtime(&now));
-    return buf;
+void ec_app_close_picked(ec_app *a) {
+    a->discard = -1;
+    ec_close_scope(a, EC_ASK_CLOSE_PICKED);
 }
+
+/* ------------------------------------------------------------ the commands ---- */
 
 void ec_app_quit(ec_app *a) {
     if (a->quit) a->quit(a);
@@ -825,11 +826,12 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_LOWER: done = v && ec_view_change_case(v, EC_CASE_LOWER); break;
     case EC_EDIT_INVERT_CASE: done = v && ec_view_change_case(v, EC_CASE_INVERT); break;
     case EC_EDIT_CAPITALIZE: done = v && ec_view_change_case(v, EC_CASE_CAPITALIZE); break;
+    case EC_EDIT_CUSTOMIZE_DATE_TIME: ec_datetime_open(a); break;
     case EC_EDIT_DATE: case EC_EDIT_DATE_LONG: case EC_EDIT_TIME: case EC_EDIT_TIME_LONG: {
-        /* Edit > Insert: the date and the time as the short and the long form give them */
-        const char *text = ec_app_date(cmd == EC_EDIT_DATE ? "%m/%d/%Y" : cmd == EC_EDIT_DATE_LONG ? "%A, %B %d, %Y" :
-                                 cmd == EC_EDIT_TIME ? "%H:%M" : "%H:%M:%S");
-        done = v && ec_view_type(v, text, strlen(text));
+        /* Edit > Insert: what Customize Date/Time makes of each (datetime.c) */
+        int which = cmd == EC_EDIT_DATE ? EC_DT_DATE : cmd == EC_EDIT_DATE_LONG ? EC_DT_DATE_LONG : cmd == EC_EDIT_TIME ? EC_DT_TIME : EC_DT_TIME_LONG;
+        const char *text = ec_app_datetime(a, which);
+        done = v && *text && ec_view_type(v, text, strlen(text));
         break;
     }
     case EC_EDIT_TRANSPOSE: done = v && ec_view_transpose(v); break;
@@ -972,6 +974,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     }
     case EC_VIEW_FONT_LARGER: if (a->font_size < 72) a->font_size += 1; break;
     case EC_VIEW_FONT_SMALLER: if (a->font_size > 6) a->font_size -= 1; break;
+    case EC_VIEW_SET_FONT: ec_set_font_open(a); break;
     case EC_VIEW_FULL_SCREEN:                          /* the window covers its monitor, or is back where it was */
         if (!a->full_screen || !ec_host_can_full_screen()) { ec_status(a, "Full screen is not there on this system yet."); done = false; break; }
         a->full_screen_on = !a->full_screen_on;
@@ -1019,6 +1022,7 @@ bool ec_app_run(ec_app *a, int cmd) {
 
     /* ---- Window ---- */
     case EC_WINDOW_NEXT: if (a->count > 1) ec_app_activate(a, (a->active + 1) % a->count); break;
+    case EC_WINDOW_LIST: ec_winlist_open(a); break;
     case EC_WINDOW_PREV: if (a->count > 1) ec_app_activate(a, (a->active + a->count - 1) % a->count); break;
     case EC_WINDOW_LAST_VISITED:
         if (a->last_active >= 0 && a->last_active != a->active) ec_app_activate(a, a->last_active);
@@ -1257,6 +1261,8 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_cliptext_pending(a);
     ec_preferences_pending(a);
     ec_doc_options_pending(a);
+    ec_fonts_pending(a, ui);
+    ec_winlist_pending(a);
     if (a->fill_pending) {
         a->fill_pending = false;
         d = ec_current(a);
@@ -1306,6 +1312,9 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_fill_dialog(ui, a);
     ec_functions_dialog(ui, a);
     ec_doc_options_dialogs(ui, a);
+    if (a->fonts.open) ec_font_dialog(ui, a);
+    if (a->winlist.open) ec_winlist_dialog(ui, a);
+    if (a->datetime.open) ec_datetime_dialog(ui, a);
 
     d = ec_current(a);
     a->editor_focused = d && a->editor_id && cui_component_has_input(ui, a->editor_id);
@@ -1329,6 +1338,8 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     a->show_toolbar = a->show_status_bar = a->show_tabs = a->show_line_numbers = a->zoom_ctrl_wheel = true;
     a->show_syntax = a->show_brace = true;
     a->font_size = 13;
+    a->editor_font = CUI_FONT_MONO;
+    a->font_fallback = -1;
     a->prefs.reload_files = a->prefs.reload_buffers = a->prefs.create_document = true;
     a->prefs.line_spacing = 100;
 #ifdef _WIN32
@@ -1338,6 +1349,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
 #endif
     a->prefs.encoding = EC_ENC_UTF8;
     a->format_col = 80;
+    a->date_default[0] = a->date_default[1] = a->date_default[2] = a->date_default[3] = true;   /* Insert: the system's own date and time formats, until Customize Date/Time says otherwise */
     a->find.wrap = true;                            /* EditPlus asks; going round the document is the friendlier default */
     if (config_dir) a->config_dir = ec_strdup(config_dir);
     ec_find_init();                                 /* the regular expression engine of the interface library */
@@ -1362,6 +1374,8 @@ void ec_app_free(ec_app *a) {
     ec_side_free(&a->side);
     ec_clip_library_free(&a->cliptext.library);
     ec_functions_free(&a->functions);
+    ec_fonts_free(&a->fonts);
+    ec_winlist_free(&a->winlist);
     ec_inspect_free(&a->inspect);
     memset(a, 0, sizeof *a);
 }

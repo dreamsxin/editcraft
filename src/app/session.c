@@ -245,9 +245,21 @@ bool ec_session_load(ec_app *a) {
                 size = ec_long(ini.value, 13);
                 if (size >= 6 && size <= 72) a->font_size = (float)size;
             }
+            else if (strcmp(ini.key, "font_file") == 0 && strlen(ini.value) < sizeof a->font_file) {
+                snprintf(a->font_file, sizeof a->font_file, "%s", ini.value);   /* loaded once the interface library has its context */
+            }
         } else if (strcmp(ini.section, "preferences") == 0) {
             if (strcmp(ini.key, "fixed_column_paste") == 0) a->fixed_column_paste = ec_flag(ini.value, a->fixed_column_paste);
             else if (strcmp(ini.key, "retain_function_filter") == 0) a->functions.retain_filter = ec_flag(ini.value, false);
+            else if (strncmp(ini.key, "date", 4) == 0) {   /* Edit > Insert: each command's Use default system format, and its own format when it has one */
+                char key[24];
+                for (int i = 0; i < EC_DT_COMMANDS; i++) {
+                    snprintf(key, sizeof key, "date%d_format", i);
+                    if (strcmp(ini.key, key) == 0 && strlen(ini.value) < sizeof a->date_format[0]) snprintf(a->date_format[i], sizeof a->date_format[i], "%s", ini.value);
+                    snprintf(key, sizeof key, "date%d_default", i);
+                    if (strcmp(ini.key, key) == 0) a->date_default[i] = ec_flag(ini.value, true);
+                }
+            }
             else if (strcmp(ini.key, "reload_files") == 0) a->prefs.reload_files = ec_flag(ini.value, true);
             else if (strcmp(ini.key, "reload_buffers") == 0) a->prefs.reload_buffers = ec_flag(ini.value, true);
             else if (strcmp(ini.key, "create_document") == 0) a->prefs.create_document = ec_flag(ini.value, true);
@@ -378,12 +390,17 @@ bool ec_session_save(ec_app *a) {
             a->show_toolbar ? 1 : 0, a->show_status_bar ? 1 : 0, a->show_tabs ? 1 : 0, a->show_line_numbers ? 1 : 0,
             a->show_ruler ? 1 : 0, a->zoom_ctrl_wheel ? 1 : 0, (int)(a->font_size + 0.5f), a->active);
     fprintf(f, "virtual_space=%d\n", a->allow_virtual_space ? 1 : 0);
+    if (a->font_file[0]) fprintf(f, "font_file=%s\n", a->font_file);
     fprintf(f, "white_space=%d\n", (a->show_ws_tabs ? 1 : 0) | (a->show_ws_spaces ? 2 : 0) | (a->show_ws_break ? 4 : 0));
     fprintf(f, "\n[preferences]\nreload_files=%d\nreload_buffers=%d\ncreate_document=%d\nline_spacing=%.0f\ndefault_eol=%d\ndefault_encoding=%d\n",
             a->prefs.reload_files, a->prefs.reload_buffers, a->prefs.create_document,
             a->prefs.line_spacing, a->prefs.eol, a->prefs.encoding);
     fprintf(f, "fixed_column_paste=%d\n", a->fixed_column_paste ? 1 : 0);
     fprintf(f, "retain_function_filter=%d\n", a->functions.retain_filter ? 1 : 0);
+    for (int i = 0; i < EC_DT_COMMANDS; i++) {
+        fprintf(f, "date%d_default=%d\n", i, a->date_default[i] ? 1 : 0);
+        if (a->date_format[i][0]) fprintf(f, "date%d_format=%s\n", i, a->date_format[i]);   /* kept even while the system's format is used: it is what the field holds when that is turned off */
+    }
     if (a->prefs.function_profile_count) {
         fprintf(f, "\n[function_patterns]\n");
         for (size_t i = 0; i < a->prefs.function_profile_count; i++) {

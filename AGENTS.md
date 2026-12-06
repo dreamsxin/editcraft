@@ -1,13 +1,13 @@
 # AGENTS.md — EditCraft 工作区说明
 
-EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-05）：M0 已验收；M1 的 WP-11..19 已交付，02 矩阵 P0·M1 尚余 1 条未就绪（`docs/07` §3 WP-20：Set Font），P0·M2 零散命令在 WP-21 进行中，173 条命令就绪，Debug/Release 各五套测试通过。启动 <200 ms 尚未稳定达标。M2 已启动：Preferences 的 Settings & Syntax 页首个切片支持新增、编辑、删除自定义文件类型，持久化名称、扩展名、STX/Host STX 与行注释。Func Pattern 可按文件类型保存函数识别规则。ACP、配色等仍待实现。已支持基本列选区、Fill Selection 的 Insert、Replace 和 Repeat 模式、Virtual Space、Fixed Column Paste、Function List、Document Template 和 Cliptext 多库管理、插入和多热点跳转。已支持自动换行（窗口边缘或格式列，可按 CR/LF 保存折行）、按文件类型的 Tab/Indent、Go to Line/Offset 与 Go to Column、空白符标记、行排序、Begin/End Selection、Rename/Delete File/Save Copy As、Reload As 与 Convert Encoding、Full Screen（Windows）。多输入点和换行布局下的列选区仍待实施。权威进度见 `docs/07-实施路线.md` §3 与 §6。
+EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-06）：M0、M1 已验收（02 矩阵 P0·M1 的 66 条命令全部就绪，`docs/07` §3 WP-20），P0·M2 零散命令在 WP-21 进行中，176 条命令就绪，Debug/Release 各七套测试通过。启动 <200 ms 尚未稳定达标。M2 已启动：Preferences 的 Settings & Syntax 页首个切片支持新增、编辑、删除自定义文件类型，持久化名称、扩展名、STX/Host STX 与行注释。Func Pattern 可按文件类型保存函数识别规则。ACP、配色等仍待实现。已支持基本列选区、Fill Selection 的 Insert、Replace 和 Repeat 模式、Virtual Space、Fixed Column Paste、Function List、Document Template 和 Cliptext 多库管理、插入和多热点跳转。已支持自动换行（窗口边缘或格式列，可按 CR/LF 保存折行）、按文件类型的 Tab/Indent、Go to Line/Offset 与 Go to Column、空白符标记、行排序、Begin/End Selection、Rename/Delete File/Save Copy As、Reload As 与 Convert Encoding、Full Screen（Windows）、Set Font（自绘的字体列表对话框，只列每个字占一格或两格的字体）、Window List（可多选的文档列表：激活、保存、关闭、页签重排与排序）、Customize Date/Time（四条日期时间命令默认用系统区域设置的格式，可改成宏格式）。多输入点和换行布局下的列选区仍待实施。权威进度见 `docs/07-实施路线.md` §3 与 §6。
 
 ## 构建与测试（Git Bash / Win32）
 
 ```bash
 cmake -S . -B build && cmake --build build --config Debug   # MSVC /W4 零警告是门禁；assets/ 会复制到 build/Debug/
-ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、ec_syntax、ec_search、selftest 五套
-build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 57 张界面 PNG
+ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、ec_syntax、ec_search、ec_font、ec_datetime、selftest 七套
+build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 67 张界面 PNG（带截图约三分钟；不带截图目录时整套两秒）
 build/Debug/editcraft.exe [文件...]                           # 真实窗口；程序旁有 config/ 即便携模式
 build/Debug/test_ec_syntax.exe <某个.stx>                     # 打印一个语法文件的解析结果
 powershell -File tools/perf_win32.ps1                         # Debug/Release Win32 性能复测
@@ -44,6 +44,18 @@ cmake --build build-cui --config Debug && ctest --test-dir build-cui -C Debug   
 - 用脚本改文件要保持行尾：工作区里是 CRLF 的有 `src/app/filetype.c`、`src/app/host.h`、`src/platform/host_*.c`、`tests/test_ec_doc.c` 等（`git ls-files --eol` 可查），Edit 工具会保持行尾。Git Bash 的 `sed -i` 会把 CRLF 写成 LF：`src/`、`tests/` 下有 autocrlf 兜底，但 **`third_party/cui/` 在索引里就是 CRLF（`-text`）**，变成 LF 就是整文件差异，改完必须转回。
 - **期望值不要手数**（见下）；改 `ec_doc_line_end` 相关代码先确认它**含**终止符（`ec_doc_line_term` 是 0/1/2 字节）。`ec_utf8_next` 返回下一个字符的**位置**而不是长度（取长度要减去起点）；以换行结尾的文档其后还有一个空的末行，按行处理整篇文档时要把它排除，**也不能拿"末行有没有终止符"判断文档是否以换行结尾**（两种情况末行都没有终止符；要看末行是不是空行），否则重建文档时会丢掉末尾的换行。
 - **实参表里不要放会填输出参数的调用**（`f(g(&out), out)`：求值顺序未定，MSVC 报 C4700），先赋值再传参。
+- **编辑器字体是 `a->editor_font`**，不要在编辑控件里写死 `CUI_FONT_MONO`：View > Screen Font > Set Font（`src/app/fonts.c`）会把它换成从文件加载的字体。字体文件的名字与等宽判定在核心层 `ec_font`；列表只收"每个字占一格或两格"的字体（文件声明的，或 `hmtx` 实测只有一种宽度、或一半与一整），因为编辑控件按固定网格绘制。CUI 只能加载集合文件的第 0 个字面，也没有释放字体的 API（加载过的留到程序结束，不要随手加载）。
+- **真实窗口没有输入时没有新帧**（`cui_app_frame` 一直等输入）：按帧计数的"过一会儿再做"（样例加载等）必须 `cui_request_wakeup`，否则自检里能过（自检每帧都跑）、实机里永远不发生。
+- **自绘的选择状态与 CUI 的键盘焦点是两回事**：列表行各自能获焦，焦点停在先前点击的那一行。自绘列表的键盘操作（Up/Down/Home/End/Enter）以自己的状态为准，按 Enter 的那一帧要忽略 CUI 对行的激活，否则它替你选了另一行。`cui_list_item` 返回 true 也不等于"被点击"（键盘激活它获得焦点的那一行时同样返回 true）：要区分时，只在鼠标松开的那一帧（上一帧按着、这一帧松开）认点击，修饰键取 `cui_key_mods`。自检里按住修饰键用 `cui_input_key(ui, CUI_KEY_NONE, true, mods)`（只设修饰键、不带键，照常经过应用的输入钩子），松开传 `false, 0`；实机投递的消息带不上修饰键，Ctrl/Shift+单击只有自检能测。
+- **对话框里挪动页签也要推迟到下一帧开始**（Window List 的 Up/Down/Sort，`src/app/winlist.c`）：这一帧的编辑控件是按原来的页签位置建的，而 `ec_paint_editor` 的 `serial` 核对只管"当前显示的文档换了没有"，被挪动的当前文档 serial 没变，核对不住它。
+- **撤销之后下一步的起始选区是刚恢复出来的那个**（`ec_doc_undo` / `ec_doc_redo` 的 `sel`）：它曾记成撤销前光标所在的位置，撤销后那里已在文本之外，再输入再撤销就把光标放到空文档之外，编辑器一画光标就在 `ec_view_col` 里死循环。视图的不变量是光标不超过文档长度；`ec_view_col` 对越界位置按末尾算。给撤销相关的地方写测试时要有"撤销后不移动光标，直接再输入、再撤销"的序列，这种序列以前没有覆盖。
+- **日期时间一律经 `ec_app_datetime(a, which)`**（`src/app/datetime.c`）：Edit > Insert 的四条命令和剪辑文本的 `^@` 都用它，不要再用 `strftime` 写死格式。宏的展开在核心层 `ec_datetime`；名字由平台层 `ec_host_dt_names` 给（系统的星期从周一起编号，结构里从周日起），系统格式由 `ec_host_dt_format` 给（已翻译成宏）。
+- **对话框里比窗口高的下拉菜单**（`cui_menu`）会被 CUI 翻到窗口顶部、盖住它自己的按钮：用鼠标打开时高亮的是指针下面那一项，按键从那里数。自检里按标识取菜单项的矩形（触发按钮的标识作用域 + 弹出层标识 `cui_make_id(ui, 标签) ^ 0x3E40` + 菜单项文字），不要按"按钮下方"的几何推；对话框里的 `cui_select` 用"点一下打开、方向键、Enter"操作。
+- **自检卡住时先取栈再猜**：不带截图目录跑只要两秒；怀疑死循环就用 `cdb -pv -p <pid> -cf <命令文件>`（`.lines -e`、`~*knL`、`?? 变量`）附上去看停在哪一行、变量是多少。工具调用有十分钟上限，可能卡住的运行要加 `timeout` 并放后台。
+- **实机冒烟的窗口会弹到前台抢键盘**：用户在机器旁时按键可能落进去（文档里出现过不是我投递的字符）。步骤尽量少，做完立刻关窗；截图全白时先重启实例再看（主线程在 `NtUserMsgWaitForMultipleObjectsEx` 里就是空闲，不是卡死）。
+- 对话框里出现错误文字后**高度要过几帧才稳定**：自检紧接着按坐标点按钮前先 `run(4)`，否则会点空。
+- 实机截图不要凭眼睛判断字形间距（放大后容易看错），用脚本按像素量。
+- 平台层 POSIX 一侧的改动在本机（Windows）编译不到：改了 `host_posix.c` 要在文档的已知限制里写明"没有编译和运行过"。
 
 ## 文档集（docs/，中文）
 
@@ -53,7 +65,7 @@ cmake --build build-cui --config Debug && ctest --test-dir build-cui -C Debug   
 
 - 本机 `git clone` 连 GitHub 超时；用 `curl -L https://codeload.github.com/<owner>/<repo>/zip/refs/heads/<branch>`。
 - Shell 是 Git Bash；临时目录用 `/c/Users/admin/AppData/Local/Temp/...` 形式。
-- 编辑工具偶发"缺 file_path 参数"或把草稿残句写进文件——**写完大文件后自查**（`grep` 残句、跑编译），不要信任一次写入。用 Edit/perl 改过文件后要重新 Read 才能 Edit。
+- 编辑工具偶发"缺 file_path 参数"或把草稿残句写进文件——**写完大文件后自查**（`grep` 残句、跑编译），不要信任一次写入；大段替换同样会中招（替换内容里混进过草稿文字，`tools/selftest.c` 被写坏十几行）。用 Edit/perl 改过文件后要重新 Read 才能 Edit。
 - 写测试期望值时**不要手数字符数**（反复出错）：位置一律用 `strstr(文本, 片段)` 取，多字符重复的期望串用 `printf | grep -bo` 之类的工具核对；断言失败时把"原文/期望/实际"上下对齐打印。
 - 临时插桩用 Edit 工具写；perl 单行里的 `\\n` 会被写成真换行，弄坏 C 字符串。Bash 工具的 heredoc 同样会把 `\\n` 变成真换行：带转义序列的 Python/Perl 脚本用 Write 工具写成文件再跑，别用 heredoc。
 - 用户偏好前台轻量的调研；EditPlus/CUI 的调研材料已固化为 docs/附录，不要重新调研。

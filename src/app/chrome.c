@@ -72,7 +72,7 @@ static bool ec_can_run(ec_app *a, int cmd) {
         return doc;
     case EC_DOC_RELOAD: return doc && d->doc.path && !d->doc.modified;
     case EC_FILE_SAVE_ALL: case EC_FILE_CLOSE_ALL: case EC_FILE_CLOSE_OTHERS: case EC_FILE_SAVE_EXIT:
-    case EC_FILE_RELOAD_ALL: case EC_WINDOW_CLOSE_ALL:
+    case EC_FILE_RELOAD_ALL: case EC_WINDOW_CLOSE_ALL: case EC_WINDOW_LIST:
         return a->count > 0;
     case EC_FILE_RECENT_CLEAR: return a->recent_count > 0;
     case EC_FILE_RECENT_MORE: return a->recent_count > 0;

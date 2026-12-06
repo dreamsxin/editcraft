@@ -316,7 +316,7 @@ char *ec_host_exe_dir(void) {
     return u;
 }
 
-void ec_host_font(cui_ctx *ui) {
+int ec_host_font(cui_ctx *ui) {
     static const char *const fonts[] = {
         "C:\\Windows\\Fonts\\msyh.ttc",       /* Microsoft YaHei */
         "C:\\Windows\\Fonts\\msyh.ttf",
@@ -337,6 +337,157 @@ void ec_host_font(cui_ctx *ui) {
         cui_font_add_fallback(ui, CUI_FONT_MONO, font);      /* the editor */
         cui_font_add_fallback(ui, CUI_FONT_BODY, font);      /* the interface */
         cui_font_add_fallback(ui, CUI_FONT_MEDIUM, font);
-        return;
+        return font;
     }
+    return -1;
+}
+
+/* --------------------------------------------- the font files ---- */
+/* Where the system keeps them: the Fonts folder of Windows, and the one the
+ * user's own fonts are put in. A font registered from somewhere else is not
+ * seen here. */
+
+typedef struct {
+    ec_host_font_fn entry;
+    void *user;
+    const char *folder;
+} ec_font_sink;
+
+static bool ec_font_file(const char *name, bool directory, void *user) {
+    ec_font_sink *sink = (ec_font_sink *)user;
+    size_t n = strlen(name), f = strlen(sink->folder);
+    char *path;
+    bool more;
+    if (directory || n < 5) return true;
+    if (_stricmp(name + n - 4, ".ttf") != 0 && _stricmp(name + n - 4, ".otf") != 0 &&
+        _stricmp(name + n - 4, ".ttc") != 0 && _stricmp(name + n - 4, ".otc") != 0) return true;
+    path = (char *)malloc(f + n + 2);
+    if (!path) return false;
+    memcpy(path, sink->folder, f);
+    path[f] = '\\';
+    memcpy(path + f + 1, name, n + 1);
+    more = sink->entry(path, sink->user);
+    free(path);
+    return more;
+}
+
+/* The files of `%parent%\%leaf%`, each by its full path */
+static void ec_font_folder(const wchar_t *parent, const wchar_t *leaf, ec_font_sink *sink) {
+    size_t n = wcslen(parent) + wcslen(leaf) + 2;
+    wchar_t *wide = (wchar_t *)malloc(n * sizeof *wide);
+    char *folder;
+    if (!wide) return;
+    _snwprintf(wide, n, L"%ls\\%ls", parent, leaf);
+    wide[n - 1] = 0;
+    folder = ec_utf8_path(wide);
+    free(wide);
+    if (!folder) return;
+    sink->folder = folder;
+    ec_host_list(folder, ec_font_file, sink);
+    free(folder);
+}
+
+void ec_host_font_files(ec_host_font_fn entry, void *user) {
+    ec_font_sink sink = { entry, user, NULL };
+    wchar_t windows[MAX_PATH], local[MAX_PATH];
+    DWORD n = GetWindowsDirectoryW(windows, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) ec_font_folder(windows, L"Fonts", &sink);
+    n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) ec_font_folder(local, L"Microsoft\\Windows\\Fonts", &sink);
+}
+
+/* ------------------------------------------------ dates and times ---- */
+/* What the user's locale says: the words a date is written with, and the
+ * formats the system shows dates and times in. */
+
+C_ASSERT(LOCALE_SMONTHNAME12 - LOCALE_SMONTHNAME1 == 11);
+C_ASSERT(LOCALE_SABBREVMONTHNAME12 - LOCALE_SABBREVMONTHNAME1 == 11);
+C_ASSERT(LOCALE_SDAYNAME7 - LOCALE_SDAYNAME1 == 6);
+C_ASSERT(LOCALE_SABBREVDAYNAME7 - LOCALE_SABBREVDAYNAME1 == 6);
+
+enum { EC_LOCALE_MAX = 256, EC_PICTURE_MAX = 160 };
+
+/* `wide` in UTF-8 in `out`. A string too long for the room is cut at the end
+ * of a character, not between the two halves of a pair. */
+static void ec_utf8_clip(const wchar_t *wide, char *out, size_t cap) {
+    size_t n = wcslen(wide);
+    if (!cap) return;
+    out[0] = 0;
+    while (n) {
+        if (WideCharToMultiByte(CP_UTF8, 0, wide, (int)n + 1, out, (int)cap, NULL, NULL) > 0) return;   /* the terminator included */
+        n--;                                        /* the last character off */
+        if (n && wide[n - 1] >= 0xD800 && wide[n - 1] <= 0xDBFF) n--;   /* which leaves the first half of a pair on its own */
+    }
+}
+
+/* a string of the user's locale by its number */
+static void ec_locale(LCTYPE type, char *out, size_t cap) {
+    wchar_t wide[EC_LOCALE_MAX];
+    int n = GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, type, wide, EC_LOCALE_MAX);
+    out[0] = 0;
+    if (n > 1 && n <= EC_LOCALE_MAX) ec_utf8_clip(wide, out, cap);
+}
+
+bool ec_host_dt_names(ec_dt_names *names) {
+    static const int months = 12, days = 7;
+    wchar_t wide[EC_LOCALE_MAX];
+    int n, i;
+    memset(names, 0, sizeof *names);
+    for (i = 0; i < months; i++) ec_locale((LCTYPE)(LOCALE_SMONTHNAME1 + i), names->month[i], sizeof names->month[i]);
+    for (i = 0; i < months; i++) ec_locale((LCTYPE)(LOCALE_SABBREVMONTHNAME1 + i), names->month_short[i], sizeof names->month_short[i]);
+    for (i = 0; i < days; i++) {                     /* the system numbers the days from Monday; the structure starts with Sunday */
+        ec_locale((LCTYPE)(LOCALE_SDAYNAME1 + (i + 6) % 7), names->weekday[i], sizeof names->weekday[i]);
+        ec_locale((LCTYPE)(LOCALE_SABBREVDAYNAME1 + (i + 6) % 7), names->weekday_short[i], sizeof names->weekday_short[i]);
+    }
+    ec_locale(LOCALE_SAM, names->am, sizeof names->am);
+    ec_locale(LOCALE_SPM, names->pm, sizeof names->pm);
+    n = GetCalendarInfoEx(LOCALE_NAME_USER_DEFAULT, CAL_GREGORIAN, NULL, CAL_SERASTRING, wide, EC_LOCALE_MAX, NULL);
+    if (n > 1 && n <= EC_LOCALE_MAX) ec_utf8_clip(wide, names->era, sizeof names->era);
+    return names->month[0][0] && names->weekday[0][0];
+}
+
+/* The picture of a date or a time as Windows writes it ("yyyy/M/d",
+ * "yyyy'年'M'月'd'日'", "H:mm:ss"), in the macros of ec_dt_expand: the
+ * letters of a field go inside ( ) after a $, any number of g is the era,
+ * the text between quotes is the text (a doubled quote is one quote), and the
+ * other characters stand as they are, the separators among them. */
+static void ec_picture(const wchar_t *wide, char *out, size_t cap) {
+    static const wchar_t letters[] = L"dMyhHmst";
+    wchar_t macros[EC_PICTURE_MAX];
+    size_t n = 0, i = 0, run, k;
+    wchar_t quote = 0;
+    while (wide[i] && n + 12 < EC_PICTURE_MAX) {     /* room for the longest piece: a field's letters between $( and ) */
+        wchar_t c = wide[i];
+        if (quote) {
+            if (c == quote) {
+                i++;
+                if (wide[i] == quote) { macros[n++] = quote; i++; }
+                else quote = 0;
+            } else macros[n++] = wide[i++];          /* text between the quotes */
+        } else if (c == L'\'' || c == L'"') { quote = c; i++; }
+        else if (c == L'g') {
+            macros[n++] = L'$'; macros[n++] = L'('; macros[n++] = L'g'; macros[n++] = L'g'; macros[n++] = L')';
+            while (wide[i] == L'g') i++;
+        } else if (wcschr(letters, c)) {
+            for (run = 0; wide[i + run] == c; run++) ;
+            macros[n++] = L'$'; macros[n++] = L'(';
+            for (k = 0; k < run && n + 3 < EC_PICTURE_MAX; k++) macros[n++] = wide[i + k];
+            macros[n++] = L')';
+            i += run;
+        } else macros[n++] = wide[i++];
+    }
+    macros[n] = 0;
+    ec_utf8_clip(macros, out, cap);
+}
+
+bool ec_host_dt_format(int which, char *out, size_t cap) {
+    static const LCTYPE types[] = { LOCALE_SSHORTDATE, LOCALE_SLONGDATE, LOCALE_SSHORTTIME, LOCALE_STIMEFORMAT };
+    wchar_t wide[EC_PICTURE_MAX];
+    int n;
+    if (cap) out[0] = 0;
+    if (!cap || which < 0 || which > 3) return false;
+    n = GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, types[which], wide, EC_PICTURE_MAX);
+    if (n <= 1 || n > EC_PICTURE_MAX) return false;  /* nothing there, or longer than any format needs to be */
+    ec_picture(wide, out, cap);
+    return out[0] != 0;
 }

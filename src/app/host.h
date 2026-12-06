@@ -5,6 +5,8 @@
 
 #include <cui/cui.h>
 
+#include "core/ec_datetime.h"
+
 #include <stdbool.h>
 #include <stdio.h>
 
@@ -51,8 +53,26 @@ bool ec_host_remove(const char *path);
 FILE *ec_host_open_read(const char *path);
 
 /* A font for the scripts the built-in fonts do not cover, when the system has
- * one: the editor needs one to show Chinese, Japanese and Korean. */
-void ec_host_font(cui_ctx *ui);
+ * one: the editor needs one to show Chinese, Japanese and Korean. It becomes
+ * a fallback of the three built-in fonts, and comes back as the handle to add
+ * to a font of the editor's own (View > Screen Font > Set Font); -1 when
+ * there is none. */
+int ec_host_font(cui_ctx *ui);
+
+/* The font files of the system, each by its full UTF-8 path: TrueType,
+ * OpenType and collection files. False from the callback stops. */
+typedef bool (*ec_host_font_fn)(const char *path, void *user);
+void ec_host_font_files(ec_host_font_fn entry, void *user);
+
+/* The words a date and a time are written with, in the language of the
+ * user's locale; `names` is cleared first. False when the system does not
+ * say: the English names (ec_dt_names_english) stand in then. */
+bool ec_host_dt_names(ec_dt_names *names);
+
+/* The system's own format for `which` (0 the short date, 1 the long date, 2
+ * the short time, 3 the long time), in the macros of ec_dt_expand. False when
+ * the system does not say: `out` is empty then. */
+bool ec_host_dt_format(int which, char *out, size_t cap);
 
 /* View > Full Screen: the window fills the monitor it is on, without border or
  * title bar; switched off, it is back where and how it was. `window` is what

@@ -421,6 +421,27 @@ static void test_undo(void) {
     at(2);
     CHECK(ec_view_delete_line(&g_v) && is_text("a\nc"));
     CHECK(ec_view_undo(&g_v) && is_text("a\nb\nc") && g_v.caret == 2);
+
+    /* type, undo, type again, undo again: the second undo puts the caret back where the second text was typed. It
+     * used to put it where the first text had ended, which is past the end of the document once that is gone */
+    open_doc("");
+    CHECK(ec_view_type(&g_v, "abc", 3) && ec_view_undo(&g_v) && g_v.caret == 0);
+    CHECK(ec_view_type(&g_v, "de", 2) && ec_view_undo(&g_v) && is_text("") && g_v.caret == 0 && g_v.anchor == 0);
+    CHECK(ec_view_redo(&g_v) && is_text("de") && g_v.caret == 2);
+    open_doc("");
+    CHECK(ec_view_type(&g_v, "1", 1) && ec_view_type(&g_v, "2", 1) && ec_view_undo(&g_v) && g_v.caret == 0);
+    CHECK(ec_view_type(&g_v, "3", 1) && ec_view_undo(&g_v) && is_text("") && g_v.caret == 0);
+    CHECK(ec_view_redo(&g_v) && is_text("3") && g_v.caret == 1);
+    CHECK(ec_view_undo(&g_v) && is_text("") && g_v.caret == 0);   /* undo right after a redo */
+    /* a selection replaced after an undo: undoing that brings the selection back, not the place of the older text */
+    open_doc("");
+    CHECK(ec_view_type(&g_v, "abcd", 4) && ec_view_undo(&g_v) && g_v.caret == 0);
+    CHECK(ec_view_type(&g_v, "xy", 2));
+    ec_view_select(&g_v, 1, 2);
+    CHECK(ec_view_type(&g_v, "Z", 1) && is_text("xZ"));
+    CHECK(ec_view_undo(&g_v) && is_text("xy") && g_v.caret == 2 && g_v.anchor == 1);
+    /* a position past the end of the document is that of its end, not a walk that never ends */
+    CHECK(ec_view_col(&g_v, 9) == 2 && ec_view_col(&g_v, 2) == 2);
 }
 
 static void test_virtual_space(void) {
