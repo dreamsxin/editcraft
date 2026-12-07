@@ -81,6 +81,7 @@ static void ec_wrap_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
     }
     o->wrap_open = false;
     if (!d) return;
+    d->wrap_override = true;
     d->view.wrap_save = o->wrap_save;
     d->view.wrap_col = (int)col;
     ec_view_set_wrap(&d->view, o->wrap_on ? (o->wrap_method ? EC_WRAP_COLUMN : EC_WRAP_WINDOW) : EC_WRAP_OFF);

@@ -18,12 +18,45 @@
 /* The window and its dialogs, which the interface library does not draw. */
 static bool pick_file(ec_app *a, bool saving, char *path, size_t cap) {
     (void)a;
+    char common[EC_FILE_TYPE_MAX * EC_FILE_TYPE_EXTS_MAX];
+    size_t length = saving ? 0 : ec_file_types_common_filter(common, sizeof common);
+    size_t pattern = 0;
+    char *end = common;
+    if (length && length < sizeof common) {
+        for (char *ext = common; *ext;) {
+            char *separator = strchr(ext, ';');
+            size_t n = separator ? (size_t)(separator - ext) : strlen(ext);
+            if (pattern + n + 3 >= 390) break;       /* CUI's native wildcard list is bounded */
+            pattern += n + 3;
+            end = ext + n;
+            ext = separator ? separator + 1 : end;
+        }
+        *end = 0;
+    }
     return cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
         .kind = saving ? CUI_FILE_SAVE : CUI_FILE_OPEN,
         .title = saving ? "Save As" : "Open",
-        .filter_name = "Text files",
-        .filter = "txt;log;md;c;h;cpp;hpp;py;js;html;css;json;ini;xml;ctl",
+        .filter_name = saving ? "Text files" : pattern ? "Common Files" : NULL,
+        .filter = saving ? "txt;log;md;c;h;cpp;hpp;py;js;html;css;json;ini;xml;ctl" : pattern ? common : NULL,
         .default_name = saving ? "Untitled.txt" : NULL,
+    }, path, cap);
+}
+
+static bool pick_workspace(ec_app *a, bool saving, char *path, size_t cap) {
+    (void)a;
+    return cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+        .kind = saving ? CUI_FILE_SAVE : CUI_FILE_OPEN,
+        .title = saving ? "Export Workspace" : "Import Workspace",
+        .filter_name = "Workspace files",
+        .filter = "ini",
+        .default_name = saving ? "Workspace.ini" : NULL,
+    }, path, cap);
+}
+
+static bool pick_folder(ec_app *a, char *path, size_t cap) {
+    (void)a;
+    return cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+        .kind = CUI_FILE_FOLDER, .title = "Select Directory",
     }, path, cap);
 }
 
@@ -53,7 +86,7 @@ int main(int argc, char **argv) {
     char **args;
     cui_app *app;
     cui_window_placement *placement;
-    char *config;
+    char *exe, *program, *config;
     const char *inspect_path = NULL;
     bool inspect_text = false;
     int first_file = 1;
@@ -74,20 +107,28 @@ int main(int argc, char **argv) {
         }
     }
     if (inspect_text && !inspect_path) { fputs("--inspect-text requires --inspect-file.\n", stderr); return 2; }
-    config = ec_host_config_dir(args && args[0] ? args[0] : NULL);
+    exe = ec_host_exe_dir();
+    /* The host locates portable config by stripping the program's name. Use
+     * the executable directory when known, including when launched from PATH. */
+    program = exe && *exe && strcmp(exe, ".") != 0 ? ec_path_join(exe, "editcraft") : NULL;
+    config = ec_host_config_dir(program ? program : (args && args[0] ? args[0] : NULL));
+    free(program);
     ec_app_init(&a, config);
+#ifdef _WIN32
+    a.preferences.associate_in_explorer = ec_file_types_apply_explorer;
+#endif
     free(config);
     if (inspect_path && !ec_inspect_start(&a.inspect, inspect_path, inspect_text)) {
         fputs("Cannot create inspection snapshot. Choose a new file in an existing directory.\n", stderr);
         ec_app_free(&a);
+        free(exe);
         return 2;
     }
-    {                                           /* the syntax files: the user's, then the ones that come with the program */
-        char *exe = ec_host_exe_dir();
-        ec_file_types_init(a.config_dir, exe);
-        free(exe);
-    }
+    ec_file_types_init_paths(a.config_dir, ec_directories_syntax(&a.directories), exe);
+    free(exe);
     a.pick_file = pick_file;
+    a.pick_workspace = pick_workspace;
+    a.pick_folder = pick_folder;
     a.set_title = set_title;
     a.quit = quit;
     a.full_screen = full_screen;
@@ -98,9 +139,13 @@ int main(int argc, char **argv) {
         for (int i = first_file; args[i]; i++) if (args[i][0]) ec_app_open(&a, args[i]);
     }
     if (a.count == 0 && a.prefs.create_document) ec_app_new(&a);
+    const char *directory_error = ec_directories_startup_error(&a.directories);
+    if (directory_error) ec_app_statusf(&a, "%s", directory_error);
 
     placement = a.placement.width > 0 && a.placement.height > 0 ? &a.placement : NULL;   /* where the window was */
     app = cui_app_create(&(cui_app_desc){
+        .theme = a.prefs.colors.dark ? CUI_THEME_DARK : CUI_THEME_LIGHT,
+        .follow_system_theme = a.prefs.colors.follow_system,
         .title = "EditCraft", .width = 1100, .height = 720, .min_width = 520, .min_height = 320, .placement = placement,
     });
     if (!app) {

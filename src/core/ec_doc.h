@@ -141,6 +141,9 @@ typedef bool (*ec_codec_fn)(const char *src, size_t len, char **out, size_t *out
 void ec_io_set_file_opener(FILE *(*open_file)(const char *path, const char *mode));
 void ec_io_set_system_codec(ec_codec_fn to_utf8, ec_codec_fn from_utf8);
 bool ec_io_has_system_codec(void);
+/* The file encoding's bytes for one Unicode scalar, without a byte-order
+ * mark. Zero means the character cannot be represented or fit in out. */
+size_t ec_io_encode_character(ec_enc enc, uint32_t cp, unsigned char *out, size_t cap);
 
 /* UTF-8 helpers for plain buffers. */
 int ec_utf8_len(unsigned char lead);

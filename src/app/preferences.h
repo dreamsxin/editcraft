@@ -4,6 +4,9 @@
 #include "app/commands.h"
 #include "app/filetype.h"
 #include "app/templates.h"
+#include "app/layout.h"
+#include "app/colors.h"
+#include "app/filechanges.h"
 #include <cui/cui.h>
 
 #define EC_SHORTCUT_MAX 48
@@ -22,10 +25,15 @@ typedef struct ec_preferences {
     ec_function_profile function_profiles[EC_FILE_TYPE_MAX];
     size_t function_profile_count;
     ec_templates templates;
+    ec_layout_prefs layout;
+    ec_colors colors;
+    ec_filechange_options file_changes;
 } ec_preferences;
 
 typedef struct ec_preferences_dialog {
     ec_preferences draft;
+    ec_layout_draft layout;
+    ec_colors_page colors_page;
     double font_size;
     bool open, pending;
     int page, command;
@@ -34,6 +42,16 @@ typedef struct ec_preferences_dialog {
     char template_error[120];
     bool template_source_open;
     char filter[96], shortcut[EC_SHORTCUT_MAX], error[128];
+    ec_type_profiles type_profiles;
+    int type_origins[EC_FILE_TYPE_MAX];     /* live indexes when Preferences opened */
+    ec_function_profile type_functions[EC_FILE_TYPE_MAX];
+    bool type_function_set[EC_FILE_TYPE_MAX];
+    int type_index, type_section, type_color;
+    bool all_types, profile_dirty;
+    /* Installed by the real Windows window. Headless tests may inject a fake. */
+    bool (*associate_in_explorer)(const char *extensions, char *error, size_t cap);
+    bool explorer_update_pending;
+    char explorer_error[128];
     ec_custom_file_type custom_types[EC_FILE_TYPE_CUSTOM_MAX];
     size_t custom_count;
     int custom_selected;
@@ -50,6 +68,7 @@ typedef struct ec_preferences_dialog {
 struct ec_app;
 void ec_preferences_open(struct ec_app *a);
 void ec_preferences_open_templates(struct ec_app *a);
+void ec_preferences_open_layout(struct ec_app *a);
 void ec_preferences_panel(cui_ctx *ui, struct ec_app *a);
 void ec_preferences_pending(struct ec_app *a);
 const char *ec_shortcut_display(const struct ec_app *a, int command);

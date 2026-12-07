@@ -70,6 +70,9 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_SEARCH_FIND: case EC_SEARCH_REPLACE: case EC_SEARCH_FIND_NEXT: case EC_SEARCH_FIND_PREVIOUS:
     case EC_SEARCH_FIND_NEXT_WORD: case EC_SEARCH_FIND_PREVIOUS_WORD:
         return doc;
+    case EC_FILE_FTP_UPLOAD: return doc;
+    case EC_FILE_FTP_UPLOAD_ALL: return a->count > 0;
+    case EC_DOC_LOG_FILE_WATCH: return doc && d->doc.path;
     case EC_DOC_RELOAD: return doc && d->doc.path && !d->doc.modified;
     case EC_FILE_SAVE_ALL: case EC_FILE_CLOSE_ALL: case EC_FILE_CLOSE_OTHERS: case EC_FILE_SAVE_EXIT:
     case EC_FILE_RELOAD_ALL: case EC_WINDOW_CLOSE_ALL: case EC_WINDOW_LIST:
@@ -90,10 +93,13 @@ static bool ec_can_run(ec_app *a, int cmd) {
 static bool ec_is_on(ec_app *a, int cmd) {
     ec_document *d = ec_shown(a);
     switch (cmd) {
+    case EC_DOC_MONITOR_CLIPBOARD: return a->watch.monitor_clipboard;
+    case EC_DOC_LOG_FILE_WATCH: return d && d->log_watch;
     case EC_EDIT_COLUMN_SELECT: return d && ec_view_column_mode(&d->view) == EC_COLUMN_TRACK;
     case EC_EDIT_BEGIN_END_COLUMN: return d && ec_view_column_mode(&d->view) == EC_COLUMN_MARK;
     case EC_EDIT_BEGIN_END_SELECTION: return d && d->view.sticky_select;
     case EC_VIEW_TOOLBAR: return a->show_toolbar;
+    case EC_VIEW_USER_TOOLBAR: return a->show_user_toolbar;
     case EC_VIEW_STATUS_BAR: return a->show_status_bar;
     case EC_VIEW_CLIPTEXT_WINDOW: return a->side.show && a->side.page == EC_SIDE_CLIPTEXT;
     case EC_VIEW_DIRECTORY_WINDOW: return a->side.show && a->side.page == EC_SIDE_DIRECTORY;
@@ -176,6 +182,29 @@ static void ec_dynamic_menu(cui_ctx *ui, ec_app *a, int cmd, const char *label) 
         }
         break;
     }
+    case EC_TOOLS_USER_TOOL_GROUPS:
+        cui_submenu(ui, label) {
+            for (int i = 0; i < EC_TOOL_GROUPS; i++) {
+                cui_push_id_int(ui, i);
+                if (cui_menu_item(ui, ec_user_tools_group_name(a, i), .checked = i == ec_user_tools_active_group(a)))
+                    ec_app_post_command(EC_TOOLS_USER_TOOL_GROUPS + i);
+                cui_pop_id(ui);
+            }
+            cui_menu_separator(ui);
+            ec_command_item(ui, a, EC_TOOLS_AUTO_RUN_GROUPS, NULL);
+        }
+        break;
+    case EC_TOOLS_USER_TOOLS:
+        cui_submenu(ui, label) {
+            int count = ec_user_tools_count(a);
+            if (!count) cui_menu_label(ui, "No tools in this group");
+            for (int i = 0; i < count; i++) {
+                cui_push_id_int(ui, i);
+                ec_command_item(ui, a, EC_TOOLS_USER_TOOLS + i, ec_user_tools_label(a, i));
+                cui_pop_id(ui);
+            }
+        }
+        break;
     case EC_WINDOW_1:
         cui_submenu(ui, label) {
             for (int i = 0; i < a->count && i < 9; i++) {
@@ -222,6 +251,24 @@ void ec_menu_bar(cui_ctx *ui, ec_app *a) {
 }
 
 /* --------------------------------------------------------- the toolbar ---- */
+void ec_user_toolbar(cui_ctx *ui, ec_app *a) {
+    int count = ec_user_tools_count(a);
+    cui_toolbar(ui, "user tools", .style = CUI_TOOLBAR_PLAIN) {
+        if (!count && cui_toolbar_button(ui, CUI_ICON_SETTINGS, .label = "Configure User Tools"))
+            ec_app_post_command(EC_TOOLS_CONFIGURE_USER_TOOLS);
+        for (int i = 0; i < count; i++) {
+            char number[8];
+            snprintf(number, sizeof number, "%d", i + 1);
+            cui_push_id_int(ui, i);
+            const char *icon = ec_user_tools_icon(a, i);
+            if (cui_toolbar_button(ui, icon, .label = icon ? NULL : number, .tooltip = ec_user_tools_label(a, i),
+                                   .shortcut = ec_shortcut_display(a, EC_TOOLS_USER_TOOLS + i)))
+                ec_app_post_command(EC_TOOLS_USER_TOOLS + i);
+            cui_pop_id(ui);
+        }
+    }
+}
+
 void ec_toolbar(cui_ctx *ui, ec_app *a) {
     ec_document *d = ec_shown(a);
     bool sel = d && ec_view_has_sel(&d->view), ro = d && d->doc.read_only;
@@ -247,6 +294,7 @@ void ec_toolbar(cui_ctx *ui, ec_app *a) {
 
 /* ------------------------------------------------------------ the tabs ---- */
 void ec_doc_tabs(cui_ctx *ui, ec_app *a) {
+    if (!ec_layout_tabs_native(&a->prefs.layout)) { ec_layout_tabs(ui, a); return; }
     static cui_doc_tab tabs[EC_TABS_MAX];
     static char titles[EC_TABS_MAX][EC_PATH_MAX + 32];
     int count = a->count < EC_TABS_MAX ? a->count : EC_TABS_MAX, selected = a->active < 0 ? 0 : a->active;
@@ -294,7 +342,7 @@ void ec_status_bar(cui_ctx *ui, ec_app *a) {
             if (bytes < 1024) snprintf(buf, sizeof buf, "%lu bytes", (unsigned long)bytes);
             else if (bytes < 1024 * 1024) snprintf(buf, sizeof buf, "%lu KB", (unsigned long)(bytes / 1024));
             else snprintf(buf, sizeof buf, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
-            cui_status_bar_item(ui, buf, .tooltip = "The size of the text");
+            if (a->prefs.layout.status_file_size) cui_status_bar_item(ui, buf, .tooltip = "The size of the text");
             {                                   /* the file type: the syntax the document is coloured with */
                 size_t n;
                 const ec_file_type *types = ec_file_types(&n);

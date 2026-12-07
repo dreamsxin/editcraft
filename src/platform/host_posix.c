@@ -15,6 +15,29 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+char *ec_host_private_temp_dir(void) {
+    const char *parent = getenv("TMPDIR");
+    if (!parent || *parent != '/') parent = "/tmp";
+    size_t n = strlen(parent) + sizeof "/editcraft-XXXXXX";
+    char *path = malloc(n);
+    if (!path) return NULL;
+    snprintf(path, n, "%s/editcraft-XXXXXX", parent);
+    if (mkdtemp(path)) return path;
+    free(path);
+    return NULL;
+}
+
+bool ec_host_remove_dir(const char *path) { return rmdir(path) == 0; }
+
+char *ec_host_system_curl(void) {
+    static const char *const paths[] = { "/usr/bin/curl", "/bin/curl", "/usr/local/bin/curl" };
+    for (size_t i = 0; i < sizeof paths / sizeof *paths; i++) {
+        struct stat st;
+        if (stat(paths[i], &st) == 0 && S_ISREG(st.st_mode) && access(paths[i], X_OK) == 0) return strdup(paths[i]);
+    }
+    return NULL;
+}
+
 bool ec_host_make_dir(const char *path) {
     struct stat st;
     if (mkdir(path, 0700) == 0 || errno == EEXIST) return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
@@ -36,6 +59,8 @@ bool ec_host_publish(const char *path, const char *temp, const char *data, size_
 }
 
 FILE *ec_host_open_read(const char *path) { return fopen(path, "rb"); }
+FILE *ec_host_open_write(const char *path) { return fopen(path, "wb"); }
+bool ec_host_replace(const char *from, const char *to) { return rename(from, to) == 0; }
 
 /* Full screen is not there on this system yet: the window belongs to the
  * interface library's X11 or Wayland backend. */
@@ -233,4 +258,18 @@ bool ec_host_dt_format(int which, char *out, size_t cap) {
     (void)which;
     if (cap) out[0] = 0;
     return false;
+}
+
+bool ec_host_file_stamp(const char *path, ec_host_stamp *stamp) {
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+#if defined(__APPLE__)
+    stamp->written = (unsigned long long)st.st_mtimespec.tv_sec * 1000000000ull + (unsigned long long)st.st_mtimespec.tv_nsec;
+#elif defined(st_mtime)                 /* glibc and the BSDs: the nanoseconds are in st_mtim */
+    stamp->written = (unsigned long long)st.st_mtim.tv_sec * 1000000000ull + (unsigned long long)st.st_mtim.tv_nsec;
+#else
+    stamp->written = (unsigned long long)st.st_mtime;
+#endif
+    stamp->size = (unsigned long long)st.st_size;
+    return true;
 }

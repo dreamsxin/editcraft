@@ -4,6 +4,8 @@
 #include "core/ec_doc.h"
 
 #include <windows.h>
+#include <objbase.h>
+#include <sddl.h>
 #include <shellapi.h>
 
 #include <fcntl.h>
@@ -31,6 +33,42 @@ static FILE *ec_open_utf8(const char *path, const char *mode) {
     FILE *file = wide ? _wfopen(wide, mode[0] == 'r' ? L"rb" : L"wb") : NULL;
     free(wide);
     return file;
+}
+
+char *ec_host_private_temp_dir(void) {
+    wchar_t parent[MAX_PATH + 1], name[40], path[MAX_PATH + 64];
+    DWORD n = GetTempPathW((DWORD)(sizeof parent / sizeof *parent), parent);
+    GUID id;
+    PSECURITY_DESCRIPTOR security = NULL;
+    if (!n || n >= sizeof parent / sizeof *parent || FAILED(CoCreateGuid(&id)) ||
+        !StringFromGUID2(&id, name, (int)(sizeof name / sizeof *name))) return NULL;
+    if (swprintf(path, sizeof path / sizeof *path, L"%lsEditCraft-%ls", parent, name) < 0) return NULL;
+    /* Inherit these permissions into snapshots. OW means the object's owner. */
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)",
+                                                               SDDL_REVISION_1, &security, NULL)) return NULL;
+    SECURITY_ATTRIBUTES attributes = { sizeof attributes, security, FALSE };
+    bool created = CreateDirectoryW(path, &attributes) != 0;
+    LocalFree(security);
+    if (!created) return NULL;
+    char *result = ec_utf8_path(path);
+    if (!result) RemoveDirectoryW(path);
+    return result;
+}
+
+bool ec_host_remove_dir(const char *path) {
+    wchar_t *wide = ec_wide_path(path);
+    bool removed = wide && RemoveDirectoryW(wide) != 0;
+    free(wide);
+    return removed;
+}
+
+char *ec_host_system_curl(void) {
+    wchar_t path[MAX_PATH + 16];
+    unsigned n = GetSystemDirectoryW(path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return NULL;
+    wcscpy(path + n, L"\\curl.exe");
+    DWORD attributes = GetFileAttributesW(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY) ? ec_utf8_path(path) : NULL;
 }
 
 bool ec_host_make_dir(const char *path) {
@@ -66,6 +104,26 @@ bool ec_host_exists(const char *path) {
 bool ec_host_rename(const char *from, const char *to) {
     wchar_t *a = ec_wide_path(from), *b = ec_wide_path(to);
     bool ok = a && b && MoveFileExW(a, b, 0) != 0;   /* without MOVEFILE_REPLACE_EXISTING: a file that is there stays */
+    free(a);
+    free(b);
+    return ok;
+}
+
+FILE *ec_host_open_write(const char *path) { return ec_open_utf8(path, "wb"); }
+
+bool ec_host_replace(const char *from, const char *to) {
+    wchar_t *a = ec_wide_path(from), *b = ec_wide_path(to);
+    bool ok = false;
+    if (a && b) {
+        /* A scanner may briefly hold a published file without sharing delete.
+         * Preserve atomic replacement and leave real path errors to the caller. */
+        for (int attempt = 0; attempt < 8; attempt++) {
+            if (MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING)) { ok = true; break; }
+            DWORD error = GetLastError();
+            if (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION && error != ERROR_ACCESS_DENIED) break;
+            if (attempt < 7) Sleep(15);
+        }
+    }
     free(a);
     free(b);
     return ok;
@@ -490,4 +548,20 @@ bool ec_host_dt_format(int which, char *out, size_t cap) {
     if (n <= 1 || n > EC_PICTURE_MAX) return false;  /* nothing there, or longer than any format needs to be */
     ec_picture(wide, out, cap);
     return out[0] != 0;
+}
+
+/* ---------------------------------------------------------- file stamps ---- */
+
+bool ec_host_file_stamp(const char *path, ec_host_stamp *stamp) {
+    wchar_t *wide = ec_wide_path(path);
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    bool ok = false;
+    if (!wide) return false;
+    if (GetFileAttributesExW(wide, GetFileExInfoStandard, &info) && !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        stamp->written = ((unsigned long long)info.ftLastWriteTime.dwHighDateTime << 32) | info.ftLastWriteTime.dwLowDateTime;
+        stamp->size = ((unsigned long long)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+        ok = true;
+    }
+    free(wide);
+    return ok;
 }

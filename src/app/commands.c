@@ -33,11 +33,11 @@
     X(EC_FILE_PRINT_SETUP, "Print Setup", G, NULL, 0) \
     X(EC_FILE_PRINT_DIRECT, "Print Direct", G, NULL, 0) \
     X(EC_FILE_PRINT_ALL, "Print All", G, NULL, 0) \
-    X(EC_FILE_FTP_UPLOAD, "FTP Upload", G, "Ctrl+Shift+S", 0) \
-    X(EC_FILE_FTP_UPLOAD_ALL, "Upload All", G, NULL, 0) \
+    X(EC_FILE_FTP_UPLOAD, "FTP Upload", G, "Ctrl+Shift+S", 1) \
+    X(EC_FILE_FTP_UPLOAD_ALL, "Upload All", G, NULL, 1) \
     X(EC_FILE_FTP_OPEN_REMOTE, "Open Remote", G, NULL, 0) \
     X(EC_FILE_FTP_SAVE_AS_REMOTE, "Save As Remote", G, NULL, 0) \
-    X(EC_FILE_FTP_SETTINGS, "FTP Settings", G, NULL, 0) \
+    X(EC_FILE_FTP_SETTINGS, "FTP Settings", G, NULL, 1) \
     X(EC_FILE_FTP_DISCONNECT, "Disconnect", G, NULL, 0) \
     X(EC_FILE_SVN_UPDATE, "Update", G, NULL, 0) \
     X(EC_FILE_SVN_COMMIT, "Commit", G, NULL, 0) \
@@ -59,9 +59,9 @@
     X(EC_FILE_SEND_MAIL, "Send Mail", G, NULL, 0) \
     X(EC_FILE_LOCK_FILES, "Lock Files", G, NULL, 0) \
     X(EC_FILE_RELOAD_ALL, "Reload All", G, NULL, 1) \
-    X(EC_FILE_EXPORT_WORKSPACE, "Export Workspace", G, NULL, 0) \
-    X(EC_FILE_IMPORT_WORKSPACE, "Import Workspace", G, NULL, 0) \
-    X(EC_FILE_RELOAD_WORKSPACE, "Reload Workspace", G, NULL, 0) \
+    X(EC_FILE_EXPORT_WORKSPACE, "Export Workspace", G, NULL, 1) \
+    X(EC_FILE_IMPORT_WORKSPACE, "Import Workspace", G, NULL, 1) \
+    X(EC_FILE_RELOAD_WORKSPACE, "Reload Workspace", G, NULL, 1) \
     X(EC_FILE_EXIT_WITHOUT_WORKSPACE, "Exit without Workspace", G, NULL, 1) \
     X(EC_FILE_DELETE_FILE, "Delete File", G, NULL, 1) \
     X(EC_FILE_PROPERTIES, "Properties", G, NULL, 0) \
@@ -174,7 +174,7 @@
     X(EC_EDIT_HEX_VIEWER, "Hex Viewer", E, NULL, 0) \
     /* View */ \
     X(EC_VIEW_TOOLBAR, "Toolbar", V, NULL, 1) \
-    X(EC_VIEW_USER_TOOLBAR, "User Toolbar", V, NULL, 0) \
+    X(EC_VIEW_USER_TOOLBAR, "User Toolbar", V, NULL, 1) \
     X(EC_VIEW_HTML_TOOLBAR, "HTML Toolbar", V, NULL, 0) \
     X(EC_VIEW_BROWSER_TOOLBAR, "Browser Toolbar", V, NULL, 0) \
     X(EC_VIEW_STATUS_BAR, "Status Bar", V, NULL, 1) \
@@ -266,8 +266,8 @@
     X(EC_DOC_TYPE_MULTIPLE, "File Type Multiple", V, NULL, 0) \
     X(EC_DOC_ENCODING_CONVERT, "Convert Encoding", V, NULL, 1) \
     X(EC_DOC_ENCODING_CONVERT_MULTIPLE, "Convert Encoding Multiple", V, NULL, 1) \
-    X(EC_DOC_MONITOR_CLIPBOARD, "Monitor Clipboard", V, NULL, 0) \
-    X(EC_DOC_LOG_FILE_WATCH, "Log File Watch", V, NULL, 0) \
+    X(EC_DOC_MONITOR_CLIPBOARD, "Monitor Clipboard", V, NULL, 1) \
+    X(EC_DOC_LOG_FILE_WATCH, "Log File Watch", V, NULL, 1) \
     X(EC_DOC_READ_ONLY, "Set Read-Only", V, NULL, 1) \
     X(EC_DOC_RELOAD, "Reload", V, NULL, 1) \
     X(EC_DOC_RELOAD_AS, "Reload As", V, NULL, 1) \
@@ -282,7 +282,7 @@
     X(EC_DOC_ENC_SYSTEM, "System code page", V, NULL, 1) \
     /* Tools */ \
     X(EC_TOOLS_PREFERENCES, "Preferences", G, NULL, 1) \
-    X(EC_TOOLS_SET_DIRECTORIES, "Set Directories", G, NULL, 0) \
+    X(EC_TOOLS_SET_DIRECTORIES, "Set Directories", G, NULL, 1) \
     X(EC_TOOLS_SPELL_CHECK, "Spell Check", G, NULL, 0) \
     X(EC_TOOLS_SORT, "Sort", G, NULL, 1) \
     X(EC_TOOLS_SUM, "Sum", G, NULL, 0) \
@@ -295,10 +295,38 @@
     X(EC_TOOLS_RECORD_PLAYBACK, "Playback Recording", G, "Alt+1", 0) \
     X(EC_TOOLS_RECORD_PLAYBACK_MULTIPLE, "Playback Multiple", G, NULL, 0) \
     X(EC_TOOLS_RECORD_VIEW, "View Recording", G, NULL, 0) \
-    X(EC_TOOLS_CONFIGURE_USER_TOOLS, "Configure User Tools", G, NULL, 0) \
-    X(EC_TOOLS_USER_TOOL_GROUPS, "User Tool Groups", G, NULL, 0) \
+    X(EC_TOOLS_CONFIGURE_USER_TOOLS, "Configure User Tools", G, NULL, 1) \
+    X(EC_TOOLS_USER_TOOL_GROUPS, "User Tool Groups", G, NULL, 1) \
+    X(EC_TOOLS_USER_GROUP_2, "User Tool Group 2", G, NULL, 1) \
+    X(EC_TOOLS_USER_GROUP_3, "User Tool Group 3", G, NULL, 1) \
+    X(EC_TOOLS_USER_GROUP_4, "User Tool Group 4", G, NULL, 1) \
+    X(EC_TOOLS_USER_GROUP_5, "User Tool Group 5", G, NULL, 1) \
+    X(EC_TOOLS_USER_GROUP_6, "User Tool Group 6", G, NULL, 1) \
+    X(EC_TOOLS_USER_GROUP_7, "User Tool Group 7", G, NULL, 1) \
+    X(EC_TOOLS_USER_GROUP_8, "User Tool Group 8", G, NULL, 1) \
+    X(EC_TOOLS_USER_GROUP_9, "User Tool Group 9", G, NULL, 1) \
+    X(EC_TOOLS_USER_GROUP_10, "User Tool Group 10", G, NULL, 1) \
     X(EC_TOOLS_AUTO_RUN_GROUPS, "Enable Auto Run Groups", G, NULL, 0) \
-    X(EC_TOOLS_USER_TOOLS, "User Tools", G, "Ctrl+1", 0) \
+    X(EC_TOOLS_USER_TOOLS, "User Tools", G, "Ctrl+1", 1) \
+    X(EC_TOOLS_USER_TOOL_2, "User Tool 2", G, "Ctrl+2", 1) \
+    X(EC_TOOLS_USER_TOOL_3, "User Tool 3", G, "Ctrl+3", 1) \
+    X(EC_TOOLS_USER_TOOL_4, "User Tool 4", G, "Ctrl+4", 1) \
+    X(EC_TOOLS_USER_TOOL_5, "User Tool 5", G, "Ctrl+5", 1) \
+    X(EC_TOOLS_USER_TOOL_6, "User Tool 6", G, "Ctrl+6", 1) \
+    X(EC_TOOLS_USER_TOOL_7, "User Tool 7", G, "Ctrl+7", 1) \
+    X(EC_TOOLS_USER_TOOL_8, "User Tool 8", G, "Ctrl+8", 1) \
+    X(EC_TOOLS_USER_TOOL_9, "User Tool 9", G, "Ctrl+9", 1) \
+    X(EC_TOOLS_USER_TOOL_10, "User Tool 10", G, "Ctrl+0", 1) \
+    X(EC_TOOLS_USER_TOOL_11, "User Tool 11", G, NULL, 1) \
+    X(EC_TOOLS_USER_TOOL_12, "User Tool 12", G, NULL, 1) \
+    X(EC_TOOLS_USER_TOOL_13, "User Tool 13", G, NULL, 1) \
+    X(EC_TOOLS_USER_TOOL_14, "User Tool 14", G, NULL, 1) \
+    X(EC_TOOLS_USER_TOOL_15, "User Tool 15", G, NULL, 1) \
+    X(EC_TOOLS_USER_TOOL_16, "User Tool 16", G, NULL, 1) \
+    X(EC_TOOLS_USER_TOOL_17, "User Tool 17", G, NULL, 1) \
+    X(EC_TOOLS_USER_TOOL_18, "User Tool 18", G, NULL, 1) \
+    X(EC_TOOLS_USER_TOOL_19, "User Tool 19", G, NULL, 1) \
+    X(EC_TOOLS_USER_TOOL_20, "User Tool 20", G, NULL, 1) \
     /* Project */ \
     X(EC_PROJECT_SELECT, "Select Project", G, NULL, 0) \
     X(EC_PROJECT_ADD, "Add to Project", G, NULL, 0) \
@@ -345,10 +373,10 @@
     X(EC_WINDOW_8, "Window 8", G, NULL, 1) \
     X(EC_WINDOW_9, "Window 9", G, NULL, 1) \
     /* Help */ \
-    X(EC_HELP_TOPICS, "Help Topics", G, "F1", 0) \
+    X(EC_HELP_TOPICS, "Help Topics", G, "F1", 1) \
     X(EC_HELP_CONTEXT, "Context Help", G, "Shift+F1", 0) \
-    X(EC_HELP_KEYBOARD_MAP, "Keyboard Map", G, NULL, 0) \
-    X(EC_HELP_FEEDBACK, "Feedback and Support", G, NULL, 0) \
+    X(EC_HELP_KEYBOARD_MAP, "Keyboard Map", G, NULL, 1) \
+    X(EC_HELP_FEEDBACK, "Feedback and Support", G, NULL, 1) \
     X(EC_HELP_ABOUT, "About EditCraft", G, NULL, 1)
 
 static const ec_command ec_commands[EC_CMD_COUNT] = {
@@ -603,8 +631,8 @@ static const ec_menu_row ec_tools_rows[] = {
         ITEM(EC_TOOLS_RECORD_PLAYBACK_MULTIPLE), ITEM(EC_TOOLS_RECORD_VIEW),
     END,
     ITEM(EC_TOOLS_CONFIGURE_USER_TOOLS),
-    BEGIN("User Tool Groups"), ITEM(EC_TOOLS_AUTO_RUN_GROUPS), END,
-    ITEM(EC_TOOLS_USER_TOOLS),
+    BEGIN_DYNAMIC("User Tool Groups", EC_TOOLS_USER_TOOL_GROUPS), ITEM(EC_TOOLS_AUTO_RUN_GROUPS), END,
+    BEGIN_DYNAMIC("User Tools", EC_TOOLS_USER_TOOLS), END,
 };
 
 static const ec_menu_row ec_window_rows[] = {

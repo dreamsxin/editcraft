@@ -106,6 +106,27 @@ static char *ec__utf8_to_utf16(const char *s, size_t n, int be, size_t *out_len)
     return (char *)out;
 }
 
+size_t ec_io_encode_character(ec_enc enc, uint32_t cp, unsigned char *out, size_t cap) {
+    char utf8[4], *owned = NULL;
+    const char *bytes = utf8;
+    size_t len = (size_t)ec_utf8_encode(utf8, cp);
+    if (enc == EC_ENC_UTF16LE || enc == EC_ENC_UTF16BE) {
+        owned = ec__utf8_to_utf16(utf8, len, enc == EC_ENC_UTF16BE, &len);
+        if (!owned) return 0;
+        bytes = owned + 2;
+        len -= 2;
+    } else if (enc == EC_ENC_SYSTEM) {
+        if (ec__from_utf8) {
+            if (!ec__from_utf8(utf8, len, &owned, &len) || !owned) return 0;
+            bytes = owned;
+        } else if (cp >= 0x80) return 0;
+    }
+    if (len <= cap) memcpy(out, bytes, len);
+    else len = 0;
+    free(owned);
+    return len;
+}
+
 /* What the file holds as UTF-8. `forced` is an encoding to read it as, or
  * (ec_enc)-1 to have it found from the file: the byte order mark, then UTF-8,
  * then the system code page. Text that is not valid in the encoding is

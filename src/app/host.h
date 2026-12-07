@@ -51,6 +51,14 @@ bool ec_host_exists(const char *path);
 bool ec_host_rename(const char *from, const char *to);
 bool ec_host_remove(const char *path);
 FILE *ec_host_open_read(const char *path);
+FILE *ec_host_open_write(const char *path);          /* binary, truncate or create */
+bool ec_host_replace(const char *from, const char *to); /* replace a file atomically within its filesystem */
+
+/* A new directory accessible to the current user, and the system curl
+ * executable. The caller owns the returned paths. */
+char *ec_host_private_temp_dir(void);
+bool ec_host_remove_dir(const char *path);
+char *ec_host_system_curl(void);
 
 /* A font for the scripts the built-in fonts do not cover, when the system has
  * one: the editor needs one to show Chinese, Japanese and Korean. It becomes
@@ -73,6 +81,13 @@ bool ec_host_dt_names(ec_dt_names *names);
  * the short time, 3 the long time), in the macros of ec_dt_expand. False when
  * the system does not say: `out` is empty then. */
 bool ec_host_dt_format(int which, char *out, size_t cap);
+
+/* What a file was when it was looked at: when it was last written and how
+ * long it is, for telling whether it has changed since. */
+typedef struct ec_host_stamp { unsigned long long written, size; } ec_host_stamp;
+
+/* The file as it is now. False when it is not there, or is not a regular file. */
+bool ec_host_file_stamp(const char *path, ec_host_stamp *stamp);
 
 /* View > Full Screen: the window fills the monitor it is on, without border or
  * title bar; switched off, it is back where and how it was. `window` is what

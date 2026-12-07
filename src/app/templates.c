@@ -42,16 +42,10 @@ char *ec_template_resolve(const ec_app *a, const char *path) {
 #endif
     ) return ec_host_full_path(path);
 
-    char *folder = a->config_dir && *a->config_dir ? ec_path_join(a->config_dir, "syntax") : NULL;
-    char *candidate = folder ? ec_path_join(folder, path) : NULL;
-    free(folder);
-    if (candidate) {
-        FILE *file = ec_host_open_read(candidate);
-        if (file) { fclose(file); return candidate; }
-        free(candidate);
-    }
+    char *candidate = ec_directories_find_asset(ec_directories_syntax(&a->directories), path);
+    if (candidate) return candidate;
     char *exe = ec_host_exe_dir();
-    folder = exe ? ec_path_join(exe, "assets/templates") : NULL;
+    char *folder = exe ? ec_path_join(exe, "assets/templates") : NULL;
     candidate = folder ? ec_path_join(folder, path) : NULL;
     free(folder);
     free(exe);
@@ -104,13 +98,13 @@ bool ec_template_create(ec_app *a, int index) {
     }
     size_t caret, length = ec_template_expand(text, source.len, &caret);
     ec_eol eol = ec_doc_detect_eol(&source);
-    int file_type = ec_file_type_of_name(source.name);
+    int file_type = ec_file_type_detect(source.name, &source);
     ec_doc_free(&source);
 
     ec_doc doc;
     ec_doc_init(&doc);
     doc.eol = eol == (ec_eol)-1 ? (ec_eol)a->prefs.eol : eol;
-    doc.enc = (ec_enc)a->prefs.encoding;
+    doc.enc = ec_file_type_default_encoding(file_type, (ec_enc)a->prefs.encoding);
     bool inserted = !length || ec_doc_insert(&doc, 0, text, length);
     free(text);
     int tab = inserted ? ec_app_new(a) : -1;

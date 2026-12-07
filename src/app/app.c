@@ -83,10 +83,21 @@ static bool ec_room_for(ec_app *a, int count) {
 static void ec_take_tab_indent(ec_document *d, const ec_tab_indent *s) {
     d->view.tab_size = s->tab_size;
     d->view.use_tabs = !s->insert_spaces;
-    d->view.auto_indent = s->auto_indent;
+    if (!d->auto_indent_override) d->view.auto_indent = s->auto_indent;
     d->view.indent_open = s->indent_open;
     d->view.indent_close = s->indent_close;
     d->view.end_statement = s->end_statement;
+}
+
+static void ec_take_type_options(ec_document *d) {
+    const ec_type_options *options = ec_file_type_options(d->file_type);
+    ec_take_tab_indent(d, ec_file_type_tab_indent(d->file_type));
+    if (!d->wrap_override) {
+        d->view.wrap_col = options->wrap_col;
+        d->view.wrap_save = options->wrap_save;
+        ec_view_set_wrap(&d->view, options->wrap_on ? options->wrap_method : EC_WRAP_OFF);
+        d->view.wrap_last = options->wrap_method;
+    }
 }
 
 static void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
@@ -103,7 +114,8 @@ static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
     return a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->go_line_open || o->go_column_open
         || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open
-        || a->winlist.open || a->datetime.open;
+        || a->winlist.open || a->datetime.open || a->help.open || a->directories.open || a->cliptext.dialog || ec_uploads_dialog_open(a) ||
+        a->ask == EC_ASK_RELOAD_WORKSPACE || ec_user_tools_dialog_open(a) || ec_filechanges_dialog_open(a);
 }
 
 void ec_app_activate(ec_app *a, int index) {
@@ -161,7 +173,9 @@ static void ec_remember_place(ec_app *a, const ec_document *d) {
 }
 
 void ec_app_set_recent(ec_app *a, const char *path) {
+    char *copy = ec_strdup(path);
     int at = -1;
+    if (!copy) return;                            /* path may be the entry this call replaces */
     for (int i = 0; i < a->recent_count; i++) if (a->recent[i] && strcmp(a->recent[i], path) == 0) { at = i; break; }
     if (at < 0) {                                   /* a new one: the oldest goes when the list is full */
         if (a->recent_count == EC_RECENT_MAX) {
@@ -180,7 +194,7 @@ void ec_app_set_recent(ec_app *a, const char *path) {
     memmove(&a->recent_anchor[1], &a->recent_anchor[0], (size_t)a->recent_count * sizeof(size_t));
     memmove(&a->recent_caret[1], &a->recent_caret[0], (size_t)a->recent_count * sizeof(size_t));
     memmove(&a->recent_top[1], &a->recent_top[0], (size_t)a->recent_count * sizeof(size_t));
-    a->recent[0] = ec_strdup(path);
+    a->recent[0] = copy;
     a->recent_anchor[0] = 0;
     a->recent_caret[0] = 0;
     a->recent_top[0] = 0;
@@ -230,11 +244,11 @@ int ec_app_new(ec_app *a) {
         ec_view_start(a, &d->view, &d->doc);
         d->serial = ++a->next_document_serial;
         d->file_type = -1;                        /* no name yet: no type chosen for it */
-        ec_take_tab_indent(d, ec_file_type_tab_indent(0));   /* as Text, the type it is shown as */
+        ec_take_type_options(d);
         a->count++;
     }
     d->doc.eol = (ec_eol)a->prefs.eol;
-    d->doc.enc = (ec_enc)a->prefs.encoding;
+    d->doc.enc = ec_file_type_default_encoding(-1, (ec_enc)a->prefs.encoding);
     if (!d->doc.name) {
         char title[48];
         snprintf(title, sizeof title, "Untitled %d", ++a->untitled_no);
@@ -275,8 +289,7 @@ static bool ec_attach(ec_app *a, ec_doc *doc) {
     d->serial = ++a->next_document_serial;
     d->file_type = -1;                            /* no type yet, so that the one it takes brings its settings */
     ec_view_start(a, &d->view, &d->doc);
-    ec_app_set_file_type(a, d, ec_file_type_of_name(d->doc.name));
-    if (d->file_type < 0) ec_take_tab_indent(d, ec_file_type_tab_indent(0));   /* as Text, the type it is shown as */
+    ec_app_set_file_type(a, d, ec_file_type_detect(d->doc.name, &d->doc));
     ec_restore_place(a, d);
     a->last_active = a->active;
     a->active = index;
@@ -295,18 +308,51 @@ bool ec_app_open_text(ec_app *a, const char *path, const char *text, size_t len)
     return ec_attach(a, &doc);
 }
 
+bool ec_app_load_file(ec_doc *doc, const char *path, ec_enc enc, char *error, size_t cap) {
+    if ((int)enc >= 0) return ec_doc_load_as(doc, path, enc, error, cap);
+    int type = ec_file_type_of_name(path);
+    ec_enc configured = ec_file_type_default_encoding(type, (ec_enc)-1);
+    unsigned char bom[3];
+    size_t n = 0;
+    FILE *file = ec_host_open_read(path);
+    if (file) {
+        n = fread(bom, 1, sizeof bom, file);
+        fclose(file);
+    }
+    bool utf8 = n == 3 && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF;
+    bool utf16 = n >= 2 && ((bom[0] == 0xFE && bom[1] == 0xFF) || (bom[0] == 0xFF && bom[1] == 0xFE));
+    if (utf8 || utf16) return ec_doc_load(doc, path, error, cap);
+    if (!ec_doc_load_as(doc, path, configured, error, cap)) return false;
+    if (type < 0) {
+        int detected = ec_file_type_detect(path, doc);
+        ec_enc from_line = ec_file_type_default_encoding(detected, configured);
+        if (detected >= 0 && from_line != configured && from_line != doc->enc) {
+            ec_doc decoded;
+            ec_doc_init(&decoded);
+            if (ec_doc_load_as(&decoded, path, from_line, NULL, 0) && ec_file_type_detect(path, &decoded) == detected) {
+                ec_doc_free(doc);
+                *doc = decoded;
+            } else ec_doc_free(&decoded);
+        }
+    }
+    return true;
+}
+
 bool ec_app_open(ec_app *a, const char *path) {
     ec_doc doc;
     char err[200];
     if (!path || !*path) return false;
     memset(&doc, 0, sizeof doc);
     ec_doc_init(&doc);
-    if (!ec_doc_load(&doc, path, err, sizeof err)) {
+    ec_filechange_sample baseline = ec_host_filechange_probe(path, false);
+    if (!ec_app_load_file(&doc, path, (ec_enc)-1, err, sizeof err)) {
         ec_doc_free(&doc);
         ec_app_statusf(a, "%s", err);
         return false;
     }
+    uint64_t before = a->next_document_serial;
     if (!ec_attach(a, &doc)) { ec_doc_free(&doc); return false; }
+    if (a->next_document_serial != before) ec_filechanges_set_baseline(&a->docs[a->active], baseline);
     ec_app_set_recent(a, path);
     return true;
 }
@@ -314,49 +360,94 @@ bool ec_app_open(ec_app *a, const char *path) {
 /* The text Save writes for the document: its own, or with a line break where
  * every row but the last of a wrapped line ends (Word Wrap Options > Save
  * wrapped lines with CR/LF). malloc'd. */
-static char *ec_saved_text(const ec_document *d, size_t *len) {
-    if (d->view.wrap != EC_WRAP_OFF && d->view.wrap_save) return ec_view_wrapped_text(&d->view, len);
-    *len = d->doc.len;
-    return ec_doc_slice(&d->doc, 0, d->doc.len);
+char *ec_saved_text(const ec_document *d, size_t *len) {
+    char *text;
+    if (d->view.wrap != EC_WRAP_OFF && d->view.wrap_save) text = ec_view_wrapped_text(&d->view, len);
+    else {
+        *len = d->doc.len;
+        text = ec_doc_slice(&d->doc, 0, d->doc.len);
+    }
+    if (text && ec_file_type_trim_on_save(d->file_type)) {
+        size_t from = 0, out = 0;
+        while (from < *len) {
+            size_t end = from;
+            while (end < *len && text[end] != '\r' && text[end] != '\n') end++;
+            size_t trimmed = end;
+            while (trimmed > from && (text[trimmed - 1] == ' ' || text[trimmed - 1] == '\t')) trimmed--;
+            int line_break;
+            ec_eol_at(text, *len, end, &line_break);
+            memmove(text + out, text + from, trimmed - from);
+            out += trimmed - from;
+            memmove(text + out, text + end, (size_t)line_break);
+            out += (size_t)line_break;
+            from = end + (size_t)line_break;
+        }
+        text[out] = 0;
+        *len = out;
+    }
+    return text;
 }
 
-bool ec_app_save(ec_app *a, int index) {
+static bool ec_save_to(ec_app *a, int index, const char *path) {
     ec_document *d = ec_doc_at(a, index);
-    char path[EC_PATH_MAX], err[200], *text;
-    size_t len = 0;
+    char err[200];
+    size_t len;
     if (!d) return false;
-    if (!d->doc.path) {                             /* no name yet: ask for one */
-        path[0] = 0;
-        if (!a->pick_file || !a->pick_file(a, true, path, sizeof path) || !path[0]) return false;
-        if (!ec_doc_set_path(&d->doc, path)) return false;
-    }
-    text = ec_saved_text(d, &len);
+    char *text = ec_saved_text(d, &len);
     if (!text) { ec_status(a, "Out of memory."); return false; }
-    bool ok = ec_doc_save_text(&d->doc, text, len, d->doc.path, err, sizeof err);
+    bool ok = ec_doc_save_text(&d->doc, text, len, path, err, sizeof err);
+    free(text);
+    if (!ok) {
+        d->doc.modified = true;
+        ec_status(a, err[0] ? err : "The document name could not be saved.");
+        return false;
+    }
+    ec_filechanges_document_stamp(d);
+    ec_document_stamp(d);
+    ec_app_set_recent(a, d->doc.path);
+    ec_app_statusf(a, "Saved %s", d->doc.name);
+    return true;
+}
+
+static bool ec_save_document(ec_app *a, int index, bool ask_name, bool can_prompt) {
+    ec_document *d = ec_doc_at(a, index);
+    char buffer[EC_PATH_MAX] = "";
+    if (!d) return false;
+    const char *path = d->doc.path;
+    if (ask_name || !path) {
+        if (!a->pick_file || !a->pick_file(a, true, buffer, sizeof buffer) || !buffer[0]) return false;
+        path = buffer;
+    }
+    if (!ec_filechanges_before_save(a, index, path, can_prompt ? ec_save_to : NULL)) return false;
+    return ec_save_to(a, index, path);
+}
+
+bool ec_app_save(ec_app *a, int index) { return ec_save_document(a, index, false, false); }
+
+static bool ec_save_copy_to(ec_app *a, int index, const char *path) {
+    ec_document *d = ec_doc_at(a, index);
+    char err[200];
+    size_t len;
+    if (!d) return false;
+    char *text = ec_saved_text(d, &len);
+    if (!text) { ec_status(a, "Out of memory."); return false; }
+    bool ok = ec_doc_save_copy(&d->doc, text, len, path, err, sizeof err);
     free(text);
     if (!ok) { ec_status(a, err); return false; }
-    ec_app_set_recent(a, d->doc.path);
-    ec_app_statusf(a, "Saved %s", d->doc.name ? d->doc.name : d->doc.path);
+    ec_app_statusf(a, "Copy saved as %s", ec_path_name(path));
     return true;
 }
 
 bool ec_app_save_copy(ec_app *a, int index) {
     ec_document *d = ec_doc_at(a, index);
-    char path[EC_PATH_MAX], err[200], *text;
-    const char *base;
-    size_t len = 0;
-    if (!d) return false;
-    path[0] = 0;
-    if (!a->pick_file || !a->pick_file(a, true, path, sizeof path) || !path[0]) return false;
-    text = ec_saved_text(d, &len);
-    if (!text) { ec_status(a, "Out of memory."); return false; }
-    bool ok = ec_doc_save_copy(&d->doc, text, len, path, err, sizeof err);
-    free(text);
-    if (!ok) { ec_status(a, err); return false; }
-    for (base = path; *base; base++) {}             /* the name alone, of the path the file dialog gave */
-    while (base > path && base[-1] != '/' && base[-1] != '\\') base--;
-    ec_app_statusf(a, "Copy saved as %s", base);
-    return true;
+    char path[EC_PATH_MAX] = "";
+    if (!d || !a->pick_file || !a->pick_file(a, true, path, sizeof path) || !path[0]) return false;
+    if (d->doc.path && ec_host_filechange_same_path(d->doc.path, path)) {
+        ec_status(a, "Choose a different file for Save Copy As.");
+        return false;
+    }
+    if (!ec_filechanges_before_save(a, index, path, ec_save_copy_to)) return false;
+    return ec_save_copy_to(a, index, path);
 }
 
 bool ec_app_rename(ec_app *a, int index, const char *name, char *err, size_t cap) {
@@ -397,6 +488,7 @@ bool ec_app_rename(ec_app *a, int index, const char *name, char *err, size_t cap
     snprintf(was, sizeof was, "%s", d->doc.path);
     if (!ec_host_rename(was, to)) { snprintf(err, cap, "The file could not be renamed. Another program may have it open."); return false; }
     ec_doc_set_path(&d->doc, to);                   /* the text and its changes stay; the next save writes the new file */
+    ec_document_stamp(d);
     ec_recent_rename(a, was, to);
     ec_app_statusf(a, "Renamed as %s", d->doc.name ? d->doc.name : to);
     return true;
@@ -427,7 +519,11 @@ bool ec_reload_file(ec_app *a, int index, ec_enc enc) {
     if (!d || !d->doc.path) return false;
     memset(&doc, 0, sizeof doc);
     ec_doc_init(&doc);
-    if (!ec_doc_load_as(&doc, d->doc.path, enc, err, sizeof err)) { ec_doc_free(&doc); ec_status(a, err); return false; }
+    ec_filechange_sample baseline = ec_host_filechange_probe(d->doc.path, false);
+    if (!ec_app_load_file(&doc, d->doc.path, enc, err, sizeof err)) { ec_doc_free(&doc); ec_status(a, err); return false; }
+    int old_type = ec_file_type_detect(d->doc.name, &d->doc);
+    bool inferred = d->file_type == old_type;
+    bool read_only = d->doc.read_only;
     caret = d->view.caret;
     anchor = d->view.anchor;
     ec_view_clip_cancel(&d->view);
@@ -437,9 +533,13 @@ bool ec_reload_file(ec_app *a, int index, ec_enc enc) {
     d->doc = doc;
     d->serial = ++a->next_document_serial;
     d->view.doc = &d->doc;
+    d->doc.read_only = read_only;
+    if (inferred) ec_app_set_file_type(a, d, ec_file_type_detect(d->doc.name, &d->doc));
     if (caret > doc.len) caret = doc.len;
     if (anchor > doc.len) anchor = doc.len;
     ec_view_select(&d->view, anchor, caret);
+    ec_filechanges_set_baseline(d, baseline);
+    ec_document_stamp(d);
     return true;
 }
 
@@ -471,6 +571,37 @@ static void ec_close_now(ec_app *a, int index) {
     if (a->discard == index) a->discard = -1;
 }
 
+bool ec_app_replace_workspace(ec_app *a, ec_doc *docs, int count) {
+    if (count < 0 || !ec_room_for(a, count)) return false;
+    while (a->count) ec_close_now(a, a->count - 1);
+    for (int i = 0; i < count; i++) {
+        ec_attach(a, &docs[i]);                     /* all slots are reserved and all paths are distinct */
+        memset(&docs[i], 0, sizeof docs[i]);
+        ec_filechanges_document_stamp(&a->docs[i]);
+    }
+    a->find.count_doc = NULL;
+    a->editor_focus_request = true;
+    return true;
+}
+
+/* Keep the tabs until the session has been written. A cancellation leaves
+ * the tabs and the original active document in place. */
+static void ec_exit_continue(ec_app *a, int from) {
+    for (int i = from; i < a->count; i++) {
+        ec_filechanges_preserve_missing(a, i);
+        if (!a->docs[i].doc.modified) continue;
+        a->ask = EC_ASK_EXIT;
+        a->ask_doc = i;
+        a->active = i;
+        return;
+    }
+    a->ask = EC_ASK_NONE;
+    a->ask_doc = -1;
+    a->active = a->exit_active;
+    a->exit_discard_dirty = true;
+    ec_app_quit(a);
+}
+
 /* Close every document of a scope, asking before one with changes is thrown
  * away. When the answer is needed the function returns with the question
  * set (a->ask) and comes back here when it has been given. */
@@ -485,9 +616,9 @@ static void ec_close_scope(ec_app *a, int scope) {
         if (target < 0) {                           /* nothing left to close */
             a->ask = EC_ASK_NONE;
             a->discard = -1;
-            if (scope == EC_ASK_EXIT) ec_app_quit(a);
             return;
         }
+        if (a->discard != target) ec_filechanges_preserve_missing(a, target);
         if (a->docs[target].doc.modified && a->discard != target) {
             a->ask = scope;
             a->ask_doc = target;
@@ -621,9 +752,8 @@ void ec_app_set_file_type(ec_app *a, ec_document *d, int type) {
     (void)a;
     ec_file_types(&n);
     if (type < -1 || type >= (int)n) return;
-    if (type == d->file_type) return;
     d->file_type = type;
-    ec_take_tab_indent(d, ec_file_type_tab_indent(type));   /* Tab/Indent are the type's */
+    ec_take_type_options(d);
     ec_lex_cache_free(&d->lex);                   /* coloured again from the other syntax */
 }
 
@@ -634,6 +764,7 @@ void ec_app_tab_indent_changed(ec_app *a, int type) {
     for (int i = 0; i < a->count; i++) {
         ec_document *d = &a->docs[i];
         if (d->file_type == type || (type <= 0 && d->file_type < 0)) {
+            d->auto_indent_override = false;
             ec_take_tab_indent(d, settings);
             ec_view_scroll_x(&d->view, 0);        /* the columns are other ones now */
         }
@@ -680,6 +811,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     bool has_lx = ec_app_lexer(a, d, &lx);       /* the syntax the document is coloured with, for the commands that read its code */
     bool done = true;
     if (cmd <= EC_CMD_NONE || cmd >= EC_CMD_COUNT) return false;
+    if (a->workspace_session.reload || a->ask == EC_ASK_EXIT || ec_filechanges_dialog_open(a)) return false;
     if (!info->ready) { ec_app_statusf(a, "%s is not in this build yet", info->label ? info->label : "That"); return false; }
     if (ec_app_column_blocks(v, cmd)) {
         ec_status(a, "This command requires a regular selection or caret. Press Esc to clear the column selection.");
@@ -689,10 +821,35 @@ bool ec_app_run(ec_app *a, int cmd) {
         a->find_files.show = false;
         if (v) ec_view_column_clear(v);
     }
+    if (cmd >= EC_TOOLS_USER_TOOL_GROUPS && cmd <= EC_TOOLS_USER_GROUP_10) {
+        ec_user_tools_select(a, cmd - EC_TOOLS_USER_TOOL_GROUPS);
+        return true;
+    }
+    if (cmd >= EC_TOOLS_USER_TOOLS && cmd <= EC_TOOLS_USER_TOOL_20) {
+        ec_user_tools_run(a, cmd - EC_TOOLS_USER_TOOLS);
+        return true;
+    }
     if (ec_find_command(a, cmd)) return true;       /* Find, Replace and the Find Next family are the panel's own */
     switch (cmd) {
+    case EC_FILE_FTP_UPLOAD: ec_uploads_open_current(a); break;
+    case EC_FILE_FTP_UPLOAD_ALL: ec_uploads_open_all(a); break;
+    case EC_FILE_FTP_SETTINGS: ec_uploads_open_settings(a); break;
+    case EC_FILE_EXPORT_WORKSPACE: case EC_FILE_IMPORT_WORKSPACE: case EC_FILE_RELOAD_WORKSPACE:
+        return ec_workspace_session_command(a, cmd);
+    case EC_TOOLS_SET_DIRECTORIES: ec_directories_open(a); break;
+    case EC_TOOLS_CONFIGURE_USER_TOOLS: ec_user_tools_open(a); break;
+    case EC_VIEW_USER_TOOLBAR: a->show_user_toolbar = !a->show_user_toolbar; break;
     case EC_TOOLS_PREFERENCES: ec_preferences_open(a); break;
-    case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_GO_CLIPTEXT_LIST: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
+    case EC_VIEW_GO_SIDE_PANEL: {
+        cui_id focused = ec_ui ? cui_focused_id(ec_ui) : 0;
+        bool in_side = focused && (ec_side_has_input(ec_ui, a) || focused == a->cliptext.library_selector ||
+            focused == cui_make_id(ec_ui, "directory path") || focused == cui_make_id(ec_ui, "directory filter") ||
+            focused == cui_make_id(ec_ui, "function filter") || focused == cui_make_id(ec_ui, "cliptext library path"));
+        if (d && a->side.show && in_side) a->editor_focus_request = true;
+        else ec_side_command(a, cmd);
+        break;
+    }
+    case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_GO_CLIPTEXT_LIST: case EC_VIEW_DIRECTORY_WINDOW:
     case EC_VIEW_FUNCTION_LIST: case EC_SEARCH_GO_FUNCTION_LIST:
         ec_side_command(a, cmd); break;
     case EC_SEARCH_NEXT_FUNCTION: case EC_SEARCH_PREV_FUNCTION: case EC_DOC_FUNCTION_PATTERN:
@@ -720,10 +877,16 @@ bool ec_app_run(ec_app *a, int cmd) {
         /* a new HTML page, the caret on the empty line of its body */
         if (ec_app_new(a) >= 0) {
             static const char body[] = "<body>\n";
-            size_t mark = (size_t)(strstr(ec_html_template, body) - ec_html_template) + sizeof body - 1;
+            const char *body_end = strstr(ec_html_template, body) + sizeof body - 1;
+            size_t line = 0;
+            for (const char *p = ec_html_template; p < body_end; p++) if (*p == '\n') line++;
             d = ec_current(a);
-            ec_app_set_file_type(a, d, ec_file_type_of_stx("html"));   /* it has no name yet: its type is the page's */
-            if (ec_view_type(&d->view, ec_html_template, strlen(ec_html_template))) ec_view_select(&d->view, mark, mark);
+            d->doc.enc = EC_ENC_UTF8;
+            ec_app_set_file_type(a, d, ec_file_type_builtin_index(EC_FILE_TYPE_HTML));   /* it has no name yet: its type is the page's */
+            if (ec_view_type(&d->view, ec_html_template, strlen(ec_html_template))) {
+                size_t mark = ec_doc_line_start(&d->doc, line);
+                ec_view_select(&d->view, mark, mark);
+            }
         }
         break;
     case EC_FILE_OPEN: {
@@ -735,20 +898,10 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_FILE_CLOSE: if (a->active >= 0) ec_app_close_tab(a, a->active); break;
     case EC_FILE_CLOSE_ALL: case EC_WINDOW_CLOSE_ALL: a->discard = -1; ec_close_scope(a, EC_ASK_CLOSE_ALL); break;
     case EC_FILE_CLOSE_OTHERS: a->keep = a->active; a->discard = -1; ec_close_scope(a, EC_ASK_CLOSE_OTHERS); break;
-    case EC_FILE_SAVE: if (d) ec_app_save(a, a->active); break;
+    case EC_FILE_SAVE: done = ec_save_document(a, a->active, false, true); break;
     case EC_FILE_SAVE_ALL: ec_save_all(a); break;
     case EC_FILE_SAVE_COPY_AS: done = ec_app_save_copy(a, a->active); break;
-    case EC_FILE_SAVE_AS: {
-        char path[EC_PATH_MAX], err[200];
-        path[0] = 0;
-        if (d && a->pick_file && a->pick_file(a, true, path, sizeof path) && path[0]) {
-            if (ec_doc_set_path(&d->doc, path) && ec_doc_save(&d->doc, path, err, sizeof err)) {
-                ec_app_set_recent(a, path);
-                ec_app_statusf(a, "Saved %s", d->doc.name);
-            } else ec_status(a, err);
-        }
-        break;
-    }
+    case EC_FILE_SAVE_AS: done = ec_save_document(a, a->active, true, true); break;
     case EC_FILE_COPY_NAME:
         if (d && d->doc.path) { cui_set_clipboard_text(ec_ui, d->doc.path); ec_app_statusf(a, "Copied %s", d->doc.path); }
         else ec_status(a, "The document has no file name yet.");
@@ -768,11 +921,12 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
     case EC_FILE_RECENT_MORE: ec_recent_open(a); break;
     case EC_FILE_SAVE_EXIT: if (ec_save_all(a)) ec_app_quit(a); break;
-    case EC_FILE_EXIT: a->skip_session = false; a->discard = -1; ec_close_scope(a, EC_ASK_EXIT); break;
-    case EC_FILE_EXIT_WITHOUT_WORKSPACE:             /* the documents are asked about as on any exit; the session is left as it was */
-        a->skip_session = true;
-        a->discard = -1;
-        ec_close_scope(a, EC_ASK_EXIT);
+    case EC_FILE_EXIT: case EC_FILE_EXIT_WITHOUT_WORKSPACE:
+        if (a->ask == EC_ASK_NONE) {
+            a->skip_session = cmd == EC_FILE_EXIT_WITHOUT_WORKSPACE;
+            a->exit_active = a->active;
+            ec_exit_continue(a, 0);
+        }
         break;
 
     /* ---- Edit ---- */
@@ -885,9 +1039,14 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_CHAR_CODE:
         if (d) {
             uint32_t cp = 0;
-            if (!ec_view_virtual_cells(&d->view) && d->view.caret < d->doc.len && ec_doc_decode(&d->doc, d->view.caret, &cp) > 0)
-                ec_app_statusf(a, "U+%04lX  (dec %lu)", (unsigned long)cp, (unsigned long)cp);
-            else ec_status(a, "The caret is at the end of the text.");
+            if (!ec_view_virtual_cells(&d->view) && d->view.caret < d->doc.len && ec_doc_decode(&d->doc, d->view.caret, &cp) > 0) {
+                unsigned char bytes[8];
+                char hex[sizeof bytes * 3 + 1] = "";
+                size_t count = ec_io_encode_character(d->doc.enc, cp, bytes, sizeof bytes);
+                for (size_t i = 0; i < count; i++) snprintf(hex + i * 3, sizeof hex - i * 3, "%02X%s", bytes[i], i + 1 < count ? " " : "");
+                ec_app_statusf(a, "U+%04lX  (dec %lu)  %s: %s", (unsigned long)cp, (unsigned long)cp,
+                               ec_enc_name(d->doc.enc), count ? hex : "unrepresentable");
+            } else ec_status(a, "The caret is at the end of the text.");
         }
         break;
     case EC_EDIT_CHARACTER_COUNT:
@@ -983,9 +1142,10 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
 
     /* ---- Document ---- */
-    case EC_DOC_AUTO_INDENT: if (v) { v->auto_indent = !v->auto_indent; ec_app_statusf(a, "Auto indent %s", v->auto_indent ? "on" : "off"); } break;
+    case EC_DOC_AUTO_INDENT: if (v) { d->auto_indent_override = true; v->auto_indent = !v->auto_indent; ec_app_statusf(a, "Auto indent %s", v->auto_indent ? "on" : "off"); } break;
     case EC_DOC_WORD_WRAP:                           /* off, or back to the method Word Wrap Options last asked for */
         if (v) {
+            d->wrap_override = true;
             ec_view_set_wrap(v, v->wrap == EC_WRAP_OFF ? v->wrap_last : EC_WRAP_OFF);
             ec_app_statusf(a, "Word wrap %s", v->wrap == EC_WRAP_OFF ? "off" : v->wrap == EC_WRAP_COLUMN ? "on, after the format column" : "on, at the window edge");
         }
@@ -1007,6 +1167,8 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_DOC_READ_ONLY:
         if (d) { d->doc.read_only = !d->doc.read_only; ec_app_statusf(a, "Read only %s", d->doc.read_only ? "on" : "off"); }
         break;
+    case EC_DOC_MONITOR_CLIPBOARD: ec_clipboard_monitor_toggle(ec_ui, a); break;
+    case EC_DOC_LOG_FILE_WATCH: if (d && d->doc.path) ec_log_watch_toggle(a, d); else done = false; break;
     case EC_DOC_RELOAD:
         if (d && d->doc.path) {
             if (d->doc.modified) { ec_status(a, "The document has changes. Save them, or use Undo after reloading."); done = false; }
@@ -1017,7 +1179,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_DOC_TYPE_REFRESH:                       /* the syntax files are read again; every document is coloured afresh */
         ec_file_types_reload();
         for (int i = 0; i < a->count; i++) ec_lex_cache_free(&a->docs[i].lex);
-        ec_app_statusf(a, "The syntax files are read again.");
+        ec_app_statusf(a, "The syntax files are read again. Configured ACP files were refreshed.");
         break;
 
     /* ---- Window ---- */
@@ -1033,6 +1195,9 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
 
     /* ---- Help ---- */
+    case EC_HELP_TOPICS: case EC_HELP_KEYBOARD_MAP: case EC_HELP_FEEDBACK:
+        ec_help_open(a, cmd);
+        break;
     case EC_HELP_ABOUT: a->about_open = true; break;
 
     default:
@@ -1082,6 +1247,7 @@ static bool ec_editor_takes_keys(const ec_app *a) {
 
 static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
     ec_app *a = (ec_app *)user;
+    if (ev->kind == CUI_INPUT_FOCUS) { ec_filechanges_focus(a, ev->focused); return false; }
     int key = ev->key, mods, cmd;
     bool side_input = ec_side_has_input(ui, a);
     bool output_input = a->output.show && ec_row_list_has_input(ui, &a->output.list);
@@ -1103,7 +1269,7 @@ static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
         bool show_command = !a->menu_open && !a->dialog_open &&
             (cmd == EC_SEARCH_FIND_IN_FILES || cmd == EC_VIEW_GO_OUTPUT_WINDOW || cmd == EC_VIEW_OUTPUT_WINDOW ||
              cmd == EC_VIEW_DIRECTORY_WINDOW || cmd == EC_VIEW_CLIPTEXT_WINDOW || cmd == EC_VIEW_GO_CLIPTEXT_LIST || cmd == EC_VIEW_GO_SIDE_PANEL ||
-             cmd == EC_VIEW_FUNCTION_LIST || cmd == EC_SEARCH_GO_FUNCTION_LIST ||
+             cmd == EC_HELP_TOPICS || cmd == EC_VIEW_FUNCTION_LIST || cmd == EC_SEARCH_GO_FUNCTION_LIST ||
              cmd == EC_SEARCH_NEXT_FUNCTION || cmd == EC_SEARCH_PREV_FUNCTION);
         if (!ec_editor_takes_keys(a) && !find_cmd && !show_command) return false;
     }
@@ -1143,6 +1309,7 @@ static void ec_run_queue(ec_app *a) {
         ec_event *e = &ec_queue[i];
         ec_document *d = ec_current(a);
         if (e->kind == EV_COMMAND) ec_app_run(a, e->cmd);
+        else if (a->workspace_session.reload || a->ask == EC_ASK_EXIT || ec_filechanges_dialog_open(a)) { /* the save question owns input */ }
         else if (e->kind == EV_TEMPLATE) ec_template_create(a, e->cmd);
         else if (e->kind == EV_SIDE_KEY) ec_side_key(a, e->key);
         else if (e->kind == EV_OUTPUT_KEY) {
@@ -1175,7 +1342,21 @@ static void ec_run_queue(ec_app *a) {
 /* The answer to the question of a document's changes: 1 saves them, 2 throws
  * them away, 3 closes nothing. The dialog gives it; so may anything else. */
 void ec_app_answer(ec_app *a, int answer) {
+    if (a->ask == EC_ASK_RELOAD_WORKSPACE) {
+        if (answer) ec_workspace_session_answer(a, answer);
+        return;
+    }
     if (a->ask == EC_ASK_NONE || !ec_doc_at(a, a->ask_doc)) { a->ask = EC_ASK_NONE; return; }
+    if (a->ask == EC_ASK_EXIT) {
+        int index = a->ask_doc;
+        if (answer == 3 || (answer == 1 && !ec_app_save(a, index))) {
+            a->ask = EC_ASK_NONE;
+            a->ask_doc = -1;
+            a->skip_session = false;
+            a->active = a->exit_active;
+        } else if (answer) ec_exit_continue(a, index + 1);
+        return;
+    }
     if (answer == 3 || (answer == 1 && !ec_app_save(a, a->ask_doc))) {
         a->ask = EC_ASK_NONE;
         a->skip_session = false;                    /* an exit that does not take place leaves the session to be written, as always */
@@ -1191,7 +1372,9 @@ static void ec_ask_dialog(cui_ctx *ui, ec_app *a) {
     char text[300];
     if (a->ask == EC_ASK_NONE || !ec_doc_at(a, a->ask_doc)) { a->ask = EC_ASK_NONE; return; }
     a->dialog_open = true;
-    snprintf(text, sizeof text, "Save the changes to %s before closing it?", a->docs[a->ask_doc].doc.name ? a->docs[a->ask_doc].doc.name : "the document");
+    snprintf(text, sizeof text, "Save the changes to %s before %s?",
+             a->docs[a->ask_doc].doc.name ? a->docs[a->ask_doc].doc.name : "the document",
+             a->ask == EC_ASK_RELOAD_WORKSPACE ? "reloading the workspace" : "closing it");
     cui_dialog(ui, "EditCraft", &open, .description = text, .persistent = true, .no_close_button = true) {
         cui_dialog_footer(ui) {
             if (cui_button(ui, "Save", .variant = CUI_BUTTON_PRIMARY)) answer = 1;
@@ -1199,7 +1382,10 @@ static void ec_ask_dialog(cui_ctx *ui, ec_app *a) {
             if (cui_button(ui, "Cancel")) answer = 3;
         }
     }
-    ec_app_answer(a, answer);                       /* no answer yet: nothing happens, the question stays */
+    if (answer) {
+        if (a->ask == EC_ASK_RELOAD_WORKSPACE) cui_request_wakeup(ui, 0);
+        ec_app_answer(a, answer);
+    }
 }
 
 static void ec_fill_dialog(cui_ctx *ui, ec_app *a) {
@@ -1256,13 +1442,23 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     /* 1. what the input hook queued */
     ec_relink(a);
     ec_run_queue(a);
+    ec_workspace_session_pending(a);
+    ec_directories_pending(a);
+    ec_help_pending(a);
+    ec_uploads_pending(ui, a);
+    ec_user_tools_pending(ui, a);
     ec_workspace_pending(a);
     ec_side_pending(a);
     ec_cliptext_pending(a);
+    bool dark = a->prefs.colors.dark, follow = a->prefs.colors.follow_system;
     ec_preferences_pending(a);
+    if (dark != a->prefs.colors.dark || follow != a->prefs.colors.follow_system)
+        ec_colors_apply_theme(ui, NULL, &a->prefs.colors);
     ec_doc_options_pending(a);
     ec_fonts_pending(a, ui);
     ec_winlist_pending(a);
+    ec_filechanges_pending(ui, a, a->ask == EC_ASK_NONE && !a->menu_open && !a->dialog_open && !ec_dialog_opened(a));
+    if (!a->workspace_session.reload && a->ask != EC_ASK_EXIT && !ec_filechanges_dialog_open(a)) ec_app_watch(ui, a);
     if (a->fill_pending) {
         a->fill_pending = false;
         d = ec_current(a);
@@ -1294,19 +1490,30 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
         cui_box(ui, .width = CUI_FILL, .height = CUI_FILL) {
             ec_menu_bar(ui, a);
             if (a->show_toolbar) ec_toolbar(ui, a);
+            if (a->show_user_toolbar) ec_user_toolbar(ui, a);
+            if (a->show_tabs && a->prefs.layout.document_tabs == EC_LAYOUT_TABS_TOP) ec_doc_tabs(ui, a);
+            d = ec_current(a);
             cui_row(ui, .width = CUI_FILL, .height = CUI_FILL) {
-                ec_side_panel(ui, a);
+                if (!a->side_floating && a->prefs.layout.side_panel == EC_LAYOUT_SIDE_LEFT) ec_side_panel(ui, a);
                 if (d) ec_editor(ui, a); else ec_no_document(ui, a);
+                if (!a->side_floating && a->prefs.layout.side_panel == EC_LAYOUT_SIDE_RIGHT) ec_side_panel(ui, a);
             }
-            if (a->show_tabs) ec_doc_tabs(ui, a);
+            if (a->show_tabs && a->prefs.layout.document_tabs == EC_LAYOUT_TABS_BOTTOM) ec_doc_tabs(ui, a);
             ec_output_panel(ui, a);
             if (a->show_status_bar) ec_status_bar(ui, a);
         }
+        ec_side_float(ui, a);
         ec_find_panel(ui, a);
         ec_find_files_panel(ui, a);
     }
     ec_ask_dialog(ui, a);
     if (a->about_open) ec_about_dialog(ui, a);
+    if (a->help.open) ec_help_dialog(ui, a);
+    ec_uploads_dialogs(ui, a);
+    if (a->directories.open) ec_directories_dialog(ui, a);
+    ec_user_tools_dialogs(ui, a);
+    ec_filechanges_dialog(ui, a);
+    ec_cliptext_dialogs(ui, a);
     ec_find_marker_list(ui, a);
     ec_preferences_panel(ui, a);
     ec_fill_dialog(ui, a);
@@ -1325,7 +1532,10 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     if (a->inspect.path) ec_inspect_stage(ui, a);
 
     if (a->set_title) {
-        if (d) snprintf(wanted, sizeof wanted, "%s%s - EditCraft", d->doc.name ? d->doc.name : "Untitled", d->doc.modified ? " *" : "");
+        if (d) {
+            const char *name = a->prefs.layout.title_full_path && d->doc.path ? d->doc.path : d->doc.name;
+            snprintf(wanted, sizeof wanted, "%s%s - EditCraft", name ? name : "Untitled", d->doc.modified ? " *" : "");
+        }
         else snprintf(wanted, sizeof wanted, "EditCraft");
         if (strcmp(wanted, title) != 0) { snprintf(title, sizeof title, "%s", wanted); a->set_title(a, title); }
     }
@@ -1342,6 +1552,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     a->font_fallback = -1;
     a->prefs.reload_files = a->prefs.reload_buffers = a->prefs.create_document = true;
     a->prefs.line_spacing = 100;
+    a->prefs.layout = ec_layout_defaults();
 #ifdef _WIN32
     a->prefs.eol = EC_EOL_CRLF;
 #else
@@ -1351,7 +1562,10 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     a->format_col = 80;
     a->date_default[0] = a->date_default[1] = a->date_default[2] = a->date_default[3] = true;   /* Insert: the system's own date and time formats, until Customize Date/Time says otherwise */
     a->find.wrap = true;                            /* EditPlus asks; going round the document is the friendlier default */
-    if (config_dir) a->config_dir = ec_strdup(config_dir);
+    ec_directories_init(&a->directories, config_dir);
+    const char *active_config = ec_directories_config(&a->directories);
+    if (active_config) a->config_dir = ec_strdup(active_config);
+    ec_user_tools_init(a);
     ec_find_init();                                 /* the regular expression engine of the interface library */
     ec_commands_init();
     ec_workspace_init(a);
@@ -1369,13 +1583,17 @@ void ec_app_free(ec_app *a) {
     }
     free(a->docs);
     for (int i = 0; i < a->recent_count; i++) free(a->recent[i]);
+    ec_workspace_session_free(a);
+    ec_user_tools_free(a);
+    ec_uploads_free(a);
     free(a->config_dir);
     ec_output_clear(&a->output);
     ec_side_free(&a->side);
-    ec_clip_library_free(&a->cliptext.library);
+    ec_cliptext_free(&a->cliptext);
     ec_functions_free(&a->functions);
     ec_fonts_free(&a->fonts);
     ec_winlist_free(&a->winlist);
+    ec_watch_free(a);
     ec_inspect_free(&a->inspect);
     memset(a, 0, sizeof *a);
 }

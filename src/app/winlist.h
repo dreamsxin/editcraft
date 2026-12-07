@@ -5,11 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* What the buttons of the dialog ask for. All of it is done at the start of
- * the next frame: Activate, Save and Close with the dialog gone (a question
- * about changes or a file dialog may follow), Up, Down and Sort with it still
- * showing, as they only move tabs. */
-enum { EC_WINLIST_NONE = 0, EC_WINLIST_ACTIVATE, EC_WINLIST_SAVE, EC_WINLIST_CLOSE, EC_WINLIST_UP, EC_WINLIST_DOWN, EC_WINLIST_SORT };
+/* Actions execute at frame start, including those that open a file picker. */
+enum { EC_WINLIST_NONE = 0, EC_WINLIST_ACTIVATE, EC_WINLIST_SAVE, EC_WINLIST_CLOSE, EC_WINLIST_UP, EC_WINLIST_DOWN, EC_WINLIST_SORT, EC_WINLIST_UPLOAD };
 
 typedef struct ec_winlist {
     bool open;                  /* the dialog is showing */
@@ -18,6 +15,8 @@ typedef struct ec_winlist {
     int picked_count, picked_cap;
     int action;                 /* what a button asked for (EC_WINLIST_*) */
     bool mouse_was_down;        /* tells a click on a row from the keyboard activating it */
+    uint64_t clicked_serial;     /* the last row clicked with the pointer */
+    double clicked_at;
     unsigned generation;        /* counts the openings: the controls of the dialog are new each time */
 } ec_winlist;
 

@@ -22,11 +22,17 @@
 #ifdef _WIN32
 #define EC_SEP '\\'
 #include <direct.h>
+#include <windows.h>
 #define EC_MKDIR(path) _mkdir(path)
+#define EC_TEST_PAUSE_MS(ms) Sleep(ms)
+#define EC_TEST_PROCESS_ID() GetCurrentProcessId()
 #else
 #define EC_SEP '/'
 #include <sys/stat.h>
+#include <unistd.h>
 #define EC_MKDIR(path) mkdir(path, 0700)
+#define EC_TEST_PAUSE_MS(ms) usleep((ms) * 1000)
+#define EC_TEST_PROCESS_ID() getpid()
 #endif
 
 #define EC_WIDTH 1100
@@ -877,6 +883,12 @@ static void test_directory(void) {
     CHECK(app.side.count == 3 && app.side.entries[0].directory);
     shot("20-directory-window");
     key(CUI_KEY_F5, CUI_MOD_ALT); run(2);
+    CHECK(app.editor_focused);
+    key(CUI_KEY_F5, CUI_MOD_ALT); run(2);
+    CHECK(ec_side_has_input(ui, &app));
+    key(CUI_KEY_F5, CUI_MOD_ALT); run(2);
+    CHECK(app.editor_focused);
+    key(CUI_KEY_F5, CUI_MOD_ALT); run(2);
     key(CUI_KEY_ENTER, 0); run(2);
     CHECK(app.side.count == 1 && strstr(app.side.folder, "sub"));
     key(CUI_KEY_ENTER, 0); run(2);
@@ -910,6 +922,8 @@ static void test_cliptext(void) {
     test_field(105, 152, path);
     key(CUI_KEY_ENTER, 0); run(2);
     CHECK(app.cliptext.library.count == 4 && strcmp(app.cliptext.library.title, "Test library") == 0);
+    key(CUI_KEY_F5, CUI_MOD_ALT); run(2);
+    CHECK(app.editor_focused);
     key(CUI_KEY_F5, CUI_MOD_ALT); run(2);
     CHECK(ec_row_list_has_input(ui, &app.cliptext.list));
     key(CUI_KEY_ENTER, 0); run(2);
@@ -2913,21 +2927,35 @@ static void test_window_list(void) {
     CHECK(a >= 0 && a < b && b < c && app.winlist.open);
     CHECK(app.winlist.picked_count == 1 && ec_winlist_picked(&app, a));
 
-    /* Up and Down move the first of the pick one tab along */
+    /* Up and Down move the selected tabs as a group, keeping their order. */
     window_row("wl-b.txt");
+    window_row_with(CUI_MOD_CTRL, "wl-c.txt");
     window_click("Up");
     run(3);
-    CHECK(doc_at("wl-b.txt") == doc_at("wl-a.txt") - 1);
+    b = doc_at("wl-b.txt");
+    c = doc_at("wl-c.txt");
+    a = doc_at("wl-a.txt");
+    CHECK(b >= 0 && b + 1 == c && c + 1 == a && ec_winlist_picked(&app, b) && ec_winlist_picked(&app, c));
     window_click("Down");
     run(3);
-    CHECK(doc_at("wl-a.txt") >= 0 && doc_at("wl-a.txt") < doc_at("wl-b.txt") && app.winlist.open);
+    a = doc_at("wl-a.txt");
+    b = doc_at("wl-b.txt");
+    c = doc_at("wl-c.txt");
+    CHECK(a >= 0 && a + 1 == b && b + 1 == c && app.winlist.open);
 
-    /* Activate: the dialog goes, and the first document picked is the one shown */
     window_row("wl-c.txt");
     window_click("Activate");
-    CHECK(!app.winlist.open);
     run(2);
-    CHECK(app.active == doc_at("wl-c.txt") && app.active >= 0);
+    CHECK(app.winlist.open && app.active == doc_at("wl-c.txt"));
+    window_row("wl-b.txt");
+    window_click("OK");
+    run(2);
+    CHECK(!app.winlist.open && app.active == doc_at("wl-b.txt"));
+    key(CUI_KEY_F11, 0);
+    window_row("wl-c.txt");
+    window_row("wl-c.txt");
+    run(2);
+    CHECK(!app.winlist.open && app.active == doc_at("wl-c.txt"));
 
     /* Save: the documents picked are written to their files */
     ec_app_activate(&app, doc_at("wl-a.txt"));
@@ -2940,7 +2968,9 @@ static void test_window_list(void) {
     CHECK(app.winlist.open && app.winlist.picked_count == 1 && ec_winlist_picked(&app, doc_at("wl-a.txt")));
     window_click("Save");
     run(3);
-    CHECK(!app.docs[doc_at("wl-a.txt")].doc.modified);
+    CHECK(app.winlist.open && !app.docs[doc_at("wl-a.txt")].doc.modified);
+    window_click("Cancel");
+    run(2);
     snprintf(path, sizeof path, "%s%cwl-a.txt", config, EC_SEP);
     saved = slurp(path, &len);
     if (!saved || strcmp(saved, "text more") != 0) fprintf(stderr, "     the file holds \"%s\" (%lu bytes)\n", saved ? saved : "(none)", (unsigned long)len);
@@ -3251,6 +3281,163 @@ static void test_customize_date_time(void) {
     }
 }
 
+static void test_log_file_watch(void) {
+    char path[1200];
+    int tab;
+    uint64_t serial;
+    snprintf(path, sizeof path, "%s%cwatched.log", config, EC_SEP);
+    test_fixture(path, "first\n");
+    if (!ec_app_open(&app, path)) { CHECK(false); return; }
+    tab = app.active;
+    run(2);
+    key(CUI_KEY_END, CUI_MOD_CTRL);
+    run_keyed(EC_DOC_LOG_FILE_WATCH);
+    CHECK(shown()->log_watch && status_has("Log File Watch on"));
+    CHECK(cui_next_wakeup(ui) >= 0 && cui_next_wakeup(ui) <= 1.0f);
+
+    test_fixture(path, "first\nsecond\n");
+    run(63);
+    CHECK(text_is("first\nsecond\n") && shown()->view.caret == shown()->doc.len);
+    CHECK(status_has("changed on disk"));
+    shot("68-log-file-watch");
+
+    /* A reader who is selecting old text stays there, even on a background tab. */
+    key(CUI_KEY_HOME, CUI_MOD_CTRL);
+    key(CUI_KEY_RIGHT, CUI_MOD_SHIFT);
+    int other = ec_app_new(&app);
+    if (other < 0) { CHECK(false); return; }
+    test_fixture(path, "first\nsecond\nthird\n");
+    run(63);
+    CHECK(app.active == other && !shown()->log_watch);
+    ec_app_activate(&app, tab);
+    run(2);
+    CHECK(text_is("first\nsecond\nthird\n"));
+    CHECK(shown()->view.caret == strlen("f") && shown()->view.anchor == 0);
+    ec_app_close_tab(&app, other);
+    run(2);
+
+    /* A local edit survives a disk change. Saving records a fresh baseline. */
+    type("F");
+    CHECK(text_is("First\nsecond\nthird\n") && shown()->doc.modified);
+    test_fixture(path, "external\n");
+    run(63);
+    CHECK(text_is("First\nsecond\nthird\n") && shown()->doc.modified);
+    CHECK(status_has("Local changes kept"));
+    key(CUI_KEY_S, CUI_MOD_CTRL);
+    serial = shown()->serial;
+    run(63);
+    CHECK(!shown()->doc.modified && shown()->serial == serial);
+
+    run_keyed(EC_DOC_LOG_FILE_WATCH);
+    CHECK(!shown()->log_watch && status_has("Log File Watch off"));
+    test_fixture(path, "after switching off\n");
+    run(63);
+    CHECK(text_is("First\nsecond\nthird\n"));
+    unbind_key();
+    ec_app_close_tab(&app, tab);
+    run(2);
+}
+
+static void test_monitor_clipboard(void) {
+    const char *base = "original";
+    int tab = ec_app_new(&app);
+    if (tab < 0) { CHECK(false); return; }
+    run(2);
+    type(base);
+    key(CUI_KEY_HOME, CUI_MOD_CTRL);
+    key(CUI_KEY_RIGHT, CUI_MOD_SHIFT);
+    clip_set(NULL, "already copied");
+    run_keyed(EC_DOC_MONITOR_CLIPBOARD);
+    run(33);
+    CHECK(app.watch.monitor_clipboard && text_is(base));
+    CHECK(cui_next_wakeup(ui) >= 0 && cui_next_wakeup(ui) <= 0.5f);
+
+    clip_set(NULL, "}\r\n中文");
+    run(33);
+    CHECK(text_is("original}\r\n中文"));
+    CHECK(shown()->view.caret == strlen("o") && shown()->view.anchor == 0);
+    CHECK(status_has("clipboard at the end"));
+    shot("69-monitor-clipboard");
+    run(33);
+    CHECK(text_is("original}\r\n中文"));
+    key(CUI_KEY_Z, CUI_MOD_CTRL);
+    CHECK(text_is(base) && shown()->view.caret == strlen("o") && shown()->view.anchor == 0);
+    run(33);
+    CHECK(text_is(base));
+
+    run_keyed(EC_DOC_READ_ONLY);
+    clip_set(NULL, "ignored in a read-only document");
+    run(33);
+    CHECK(shown()->doc.read_only && text_is(base));
+    run_keyed(EC_DOC_READ_ONLY);
+    run(33);
+    CHECK(!shown()->doc.read_only && text_is(base));
+    key(CUI_KEY_END, CUI_MOD_CTRL);
+    clip_set(NULL, "+tail");
+    run(33);
+    CHECK(text_is("original+tail") && shown()->view.caret == shown()->doc.len);
+
+    run_keyed(EC_DOC_MONITOR_CLIPBOARD);
+    clip_set(NULL, "after switching off");
+    run(33);
+    CHECK(!app.watch.monitor_clipboard && text_is("original+tail"));
+    unbind_key();
+    key(CUI_KEY_F4, CUI_MOD_CTRL);
+    CHECK(app.ask == EC_ASK_CLOSE);
+    plain_click("EditCraft", "Don't save");
+    run(2);
+}
+
+static void test_help(void) {
+    float x, y;
+    unsigned generation;
+    key(CUI_KEY_F1, 0);
+    run(3);
+    CHECK(app.help.open && app.help.command == EC_HELP_TOPICS && app.help.topic == 0);
+    generation = app.help.generation;
+    if (control_in("Help Topics", generation, "topic", 0, &x, &y)) {
+        click(x, y);
+        run(3);
+        key(CUI_KEY_DOWN, 0);
+        key(CUI_KEY_ENTER, 0);
+        run(2);
+        CHECK(app.help.topic == 1);
+    } else CHECK(false);
+    shot("70-help-topics");
+    key(CUI_KEY_ESCAPE, 0);
+    run(3);
+    CHECK(!app.help.open);
+
+    run_keyed(EC_HELP_KEYBOARD_MAP);
+    run(3);
+    CHECK(app.help.open && app.help.command == EC_HELP_KEYBOARD_MAP && app.help.generation != generation);
+    CHECK(control_in("Keyboard Map", app.help.generation, "keyboard", 0, &x, &y));
+    shot("71-keyboard-map");
+    key(CUI_KEY_ESCAPE, 0);
+    run(3);
+    CHECK(!app.help.open);
+
+    run_keyed(EC_HELP_FEEDBACK);
+    run(3);
+    CHECK(app.help.open && app.help.command == EC_HELP_FEEDBACK);
+    CHECK(control_in("Feedback and Support", app.help.generation, "issues", 0, &x, &y));
+    shot("72-feedback-and-support");
+    if (control_in("Feedback and Support", app.help.generation, "Close", 0, &x, &y)) click(x, y);
+    else CHECK(false);
+    run(3);
+    CHECK(!app.help.open);
+    unbind_key();
+}
+
+static void discard_test_tabs(void) {
+    while (app.count) {
+        ec_app_close_tab(&app, app.count - 1);
+        if (app.ask != EC_ASK_NONE) ec_app_answer(&app, 2);
+    }
+    app.exit_discard_dirty = false;
+    run(1);
+}
+
 static void test_exit_without_workspace(void) {
     char session[1200];
     char *before, *after;
@@ -3274,7 +3461,7 @@ static void test_exit_without_workspace(void) {
         for (guard = 0; app.ask != EC_ASK_NONE && guard < 8; guard++) { ec_app_answer(&app, 2); run(1); }
         CHECK(guard < 8);
     }
-    CHECK(app.count == 0 && quit_called && app.skip_session);
+    CHECK(app.count == 1 && quit_called && app.skip_session && text_is("not saved"));
     CHECK(ec_session_save(&app));                               /* what the program does as it ends: nothing is written */
     after = slurp(session, &len);
     CHECK(after && strcmp(after, before) == 0);
@@ -3282,6 +3469,7 @@ static void test_exit_without_workspace(void) {
     free(before);
     unbind_key();
     app.skip_session = false;
+    discard_test_tabs();
 }
 
 /* The window's close button: the documents are asked about as File > Exit does,
@@ -3294,7 +3482,12 @@ static void test_close_request(void) {
     run(2);
     CHECK(quit_called && app.ask == EC_ASK_NONE);   /* nothing unsaved: the program ends as Exit does */
     quit_called = false;
-    CHECK(ec_app_new(&app) >= 0);
+    char path[1200];
+    snprintf(path, sizeof path, "%s%cexit-workspace.txt", config, EC_SEP);
+    test_fixture(path, "disk");
+    CHECK(ec_app_open(&app, path));
+    run(2);
+    key(CUI_KEY_A, CUI_MOD_CTRL);
     type("changed");
     CHECK(!ec_app_close_requested(&app));
     run(3);
@@ -3307,25 +3500,60 @@ static void test_close_request(void) {
     CHECK(app.ask == EC_ASK_EXIT);
     ec_app_answer(&app, 2);                         /* thrown away: the program ends */
     run(2);
-    CHECK(quit_called && app.count == 0);
+    CHECK(quit_called && app.count == 1 && app.exit_discard_dirty);
+    CHECK(ec_session_save(&app));
+    ec_app *restored = calloc(1, sizeof *restored);
+    CHECK(restored != NULL);
+    if (restored) {
+        ec_app_init(restored, config);
+        CHECK(ec_session_load(restored) && restored->count == 1 && restored->active == 0);
+        if (restored->count == 1) {
+            char *contents = ec_doc_slice(&restored->docs[0].doc, 0, restored->docs[0].doc.len);
+            CHECK(contents && strcmp(contents, "disk") == 0 && !restored->docs[0].doc.modified);
+            free(contents);
+        }
+        ec_app_free(restored);
+        free(restored);
+    }
+    discard_test_tabs();
 }
 
 static void test_exit(void) {
     /* File > Exit with documents that have changes: the question comes first,
      * once for each of them, and only then does the window close */
-    ec_app_run(&app, EC_FILE_EXIT);
+    quit_called = false;
+    CHECK(ec_app_new(&app) >= 0);
+    run(2);
+    type("Exit fixture");
+    run_keyed(EC_FILE_EXIT);
     CHECK(!quit_called && app.ask == EC_ASK_EXIT);
     {
         int guard;
         for (guard = 0; app.ask != EC_ASK_NONE && guard < 32; guard++) { ec_app_answer(&app, 2); run(1); }
         CHECK(guard < 32);
     }
-    CHECK(app.count == 0 && quit_called);
-    run(2);
+    CHECK(quit_called && app.exit_discard_dirty);
+    discard_test_tabs();
+    unbind_key();
     shot("09-closed");
 }
 
+#include "selftest_workspace.h"
+#include "selftest_cliptext_advanced.h"
+#include "selftest_type_options.h"
+#include "selftest_p0m2.h"
+#include "selftest_tool_options.h"
+#include "selftest_uploads.h"
+
 int main(int argc, char **argv) {
+    int fixture = tool_options_fixture(argc, argv);
+    if (fixture >= 0) return fixture;
+    int upload_child = uploads_fixture(argc, argv);
+    if (upload_child >= 0) return upload_child;
+    if (argc == 3 && strcmp(argv[1], "--fixture-user-tool") == 0) {
+        puts(argv[2]);
+        return 0;
+    }
     char parent[1024];
     const char *tmp;
     renderer = cui_sw_create();
@@ -3333,14 +3561,24 @@ int main(int argc, char **argv) {
     if (!ui) return 2;
     if (argc > 1) snprintf(pictures, sizeof pictures, "%s", argv[1]);
     tmp = getenv("TEMP");
+#ifdef _WIN32
     if (!tmp || !*tmp) tmp = ".";
-    snprintf(parent, sizeof parent, "%s%cec-selftest", tmp, EC_SEP);
+#else
+    if (!tmp || !*tmp) tmp = getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = "/tmp";
+#endif
+    ec_host_init();
+    snprintf(parent, sizeof parent, "%s%cec-selftest-%lu-%llu", tmp, EC_SEP,
+             (unsigned long)EC_TEST_PROCESS_ID(), (unsigned long long)time(NULL));
     snprintf(config, sizeof config, "%s%cconfig", parent, EC_SEP);
-    EC_MKDIR(parent);                               /* they may be there from the last run */
-    EC_MKDIR(config);
+    if (!ec_host_make_dir(parent) || !ec_host_make_dir(config)) {
+        fprintf(stderr, "Could not create self-test directory: %s\n", config);
+        cui_destroy(ui);
+        cui_sw_destroy(renderer);
+        return 2;
+    }
     cui_set_viewport(ui, EC_WIDTH, EC_HEIGHT, 1);
     cui_set_reduced_motion(ui, true);                 /* dialogs and menus are fully there at once: the pictures are stable */
-    ec_host_init();
     cjk_font = ec_host_font(ui);                       /* as the program does: a font for the scripts the built-in ones lack */
 #ifdef _WIN32
     _putenv_s("EC_FONT_DIR", EC_SOURCE_DIR "/third_party/cui/assets/fonts");   /* the fonts Set Font lists: the same on every machine */
@@ -3376,8 +3614,10 @@ int main(int argc, char **argv) {
     test_function_list();
     test_permanent_function_pattern();
     test_go_and_rust_syntax();
+    test_type_options();
     test_templates();
     test_cliptext();
+    test_cliptext_advanced();
     test_inspect();
     test_word_wrap();
     test_clipboard_commands();
@@ -3385,9 +3625,23 @@ int main(int argc, char **argv) {
     test_set_font();
     test_window_list();
     test_customize_date_time();
+    test_log_file_watch();
+    test_monitor_clipboard();
+    test_help();
+    test_set_directories();
+    test_file_change_preferences();
+    test_user_tools();
+    test_user_tool_options();
+    test_colors_and_layout();
+    test_advanced_file_types();
+    test_new_html_encoding();
+    test_marker_commands();
+    test_char_code_encoding();
+    test_uploads();
     test_exit();
     test_exit_without_workspace();
     test_close_request();
+    test_workspace_session();
     ec_app_free(&app);
 
     printf("%d checks, %d failed\n", checks, failed);

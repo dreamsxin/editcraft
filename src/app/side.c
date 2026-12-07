@@ -6,7 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define EC_SIDE_WIDTH 280
 
 enum { SIDE_NONE, SIDE_PATH, SIDE_UP, SIDE_REFRESH, SIDE_LOCATE, SIDE_FIND, SIDE_HIDE };
 
@@ -182,6 +181,52 @@ void ec_side_key(ec_app *a, int key) {
         if (row >= 0 && row < s->count) {
             s->list.selected = row;
             ec_side_focus(s);
+        }
+    }
+}
+
+static void ec_side_float_title(cui_ctx *ui, cui_rect rect, void *unused) {
+    (void)unused;
+    cui_draw_text(ui, CUI_FONT_MEDIUM, 12, (cui_vec2){rect.x + 8, rect.y + 7}, CUI_COLOR_FOREGROUND, "Side Panel", -1);
+}
+
+/* The floating panel remains in this window so a clip can be dragged from
+ * it straight into the editor using the same pointer and document state. */
+void ec_side_float(cui_ctx *ui, ec_app *a) {
+    ec_side *s = &a->side;
+    if (!a->side_floating || !s->show) { s->float_moving = false; return; }
+    cui_vec2 viewport = cui_viewport_size(ui), mouse = cui_mouse_pos(ui);
+    float height = viewport.y * 0.62f, max_x = viewport.x - EC_SIDE_WIDTH - 2, max_y = viewport.y - height;
+    if (!s->float_placed) {
+        s->float_x = a->prefs.layout.side_panel == EC_LAYOUT_SIDE_RIGHT ? max_x - 12 : 12;
+        s->float_y = 76;
+        s->float_placed = true;
+    }
+    if (s->float_moving && cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
+        s->float_x += mouse.x - s->float_mouse.x;
+        s->float_y += mouse.y - s->float_mouse.y;
+        s->float_mouse = mouse;
+    } else s->float_moving = false;
+    if (s->float_x > max_x) s->float_x = max_x;
+    if (s->float_y > max_y) s->float_y = max_y;
+    if (s->float_x < 0) s->float_x = 0;
+    if (s->float_y < 0) s->float_y = 0;
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_left = s->float_x, .pad_top = s->float_y) {
+        cui_column(ui, .width = CUI_PX(EC_SIDE_WIDTH + 2), .height = CUI_PX(height),
+                   .border = 1, .bg = CUI_COLOR_SURFACE_RAISED, .elevation = CUI_ELEVATION_FLOATING, .clip = true) {
+            cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
+                cui_canvas_result title = cui_canvas(ui, "floating side title", CUI_FILL, CUI_PX(28), ec_side_float_title, NULL, 0);
+                if (title.pressed && !s->float_moving && cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
+                    s->float_moving = true;
+                    s->float_mouse = mouse;
+                }
+                if (title.hovered || s->float_moving) cui_set_cursor(ui, CUI_CURSOR_MOVE);
+                if (cui_button(ui, "Dock", .size = CUI_SIZE_SM)) {
+                    a->side_floating = false;
+                    cui_request_wakeup(ui, 0);
+                }
+            }
+            ec_side_panel(ui, a);
         }
     }
 }

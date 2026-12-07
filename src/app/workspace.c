@@ -175,28 +175,32 @@ bool ec_row_list_has_input(cui_ctx *ui, const ec_row_list *list) {
     return list->owner && cui_component_has_input(ui, list->owner);
 }
 
-typedef struct ec_row_paint { const char *label, *detail; bool selected; } ec_row_paint;
+typedef struct ec_row_paint {
+    const char *label, *detail;
+    cui_color foreground;
+    bool selected;
+} ec_row_paint;
 
 static void ec_paint_row(cui_ctx *ui, cui_rect r, void *user) {
     const ec_row_paint *row = user;
     float width = row->detail ? r.w * 0.45f : r.w;
     if (row->selected) cui_draw_rect(ui, r, CUI_CORNERS(3), CUI_COLOR_ACCENT_SUBTLE);
     cui_push_clip(ui, (cui_rect){ r.x, r.y, width, r.h });
-    cui_draw_text(ui, CUI_FONT_BODY, 12, (cui_vec2){ r.x + 8, r.y + 4 }, CUI_COLOR_FOREGROUND, row->label, -1);
+    cui_draw_text(ui, CUI_FONT_BODY, 12, (cui_vec2){ r.x + 8, r.y + 4 }, row->foreground.a ? row->foreground : CUI_COLOR_FOREGROUND, row->label, -1);
     cui_pop_clip(ui);
     if (row->detail) {
         cui_push_clip(ui, (cui_rect){ r.x + width, r.y, r.w - width, r.h });
-        cui_draw_text(ui, CUI_FONT_MONO, 12, (cui_vec2){ r.x + width + 8, r.y + 4 }, CUI_COLOR_TEXT_MUTED, row->detail, -1);
+        cui_draw_text(ui, CUI_FONT_MONO, 12, (cui_vec2){ r.x + width + 8, r.y + 4 }, row->foreground.a ? row->foreground : CUI_COLOR_TEXT_MUTED, row->detail, -1);
         cui_pop_clip(ui);
     }
 }
 
-bool ec_row_list_item(cui_ctx *ui, ec_row_list *list, int index, const char *label, const char *detail) {
+static bool ec_row_list_colored(cui_ctx *ui, ec_row_list *list, int index, const char *label, const char *detail, cui_color fg) {
     cui_canvas_result row;
     cui_id id;
     bool activate = false;
     ec_row_paint paint = { cui_frame_strdup(ui, label), detail ? cui_frame_strdup(ui, detail) : NULL,
-                           index == list->selected };
+                           fg, index == list->selected };
     cui_push_id_int(ui, index);
     id = cui_make_id(ui, "entry");
     row = cui_canvas_ex(ui, "entry", CUI_FILL, (cui_size){ CUI_SIZE_FIXED, EC_LIST_ROW }, ec_paint_row, &paint,
@@ -219,6 +223,10 @@ bool ec_row_list_item(cui_ctx *ui, ec_row_list *list, int index, const char *lab
         list->owner = id;
     }
     return activate;
+}
+
+bool ec_row_list_item(cui_ctx *ui, ec_row_list *list, int index, const char *label, const char *detail) {
+    return ec_row_list_colored(ui, list, index, label, detail, CUI_TRANSPARENT);
 }
 
 void ec_row_list_scroll(cui_ctx *ui, ec_row_list *list, const char *id, float height) {
@@ -468,12 +476,15 @@ void ec_output_panel(cui_ctx *ui, ec_app *a) {
     ec_output *out = &a->output;
     int first = 0, last = -1;
     if (!out->show) return;
-    cui_column(ui, .width = CUI_FILL, .bg = CUI_COLOR_SURFACE_RAISED, .border = 1, .pad = 6, .gap = 4) {
+    ec_color_pair colors = ec_colors_resolve(&a->prefs.colors, cui_get_theme_mode(ui), EC_COLOR_OUTPUT_WINDOW,
+                                            (ec_color_pair){ CUI_TRANSPARENT, CUI_COLOR_SURFACE_RAISED });
+    cui_column(ui, .width = CUI_FILL, .bg = colors.background, .border = 1, .pad = 6, .gap = 4) {
         cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER) {
             cui_text(ui, "Output Window", .size = 15);
             cui_box(ui, .width = CUI_FILL) {
                 if (out->summary[0]) cui_text(ui, out->summary, .nowrap = true, .size = 12, .color = CUI_COLOR_TEXT_MUTED);
             }
+            if (a->user_tools.job && cui_button(ui, "Stop", .size = CUI_SIZE_SM)) ec_user_tools_stop(a);
             if (cui_button(ui, "Clear", .size = CUI_SIZE_SM, .disabled = !out->count)) {
                 a->output_jump = -1;
                 ec_output_clear(out);
@@ -482,7 +493,7 @@ void ec_output_panel(cui_ctx *ui, ec_app *a) {
         }
         if (!out->count) {
             cui_column(ui, .width = CUI_FILL, .height = CUI_PX(EC_LIST_HEIGHT), .pad = 6) {
-                cui_text(ui, out->summary[0] ? "No matches." : "Results from Find in Files appear here.", .color = CUI_COLOR_TEXT_MUTED);
+                cui_text(ui, a->user_tools.job ? "Waiting for output..." : out->summary[0] ? "No output." : "Search results and user tool output appear here.", .color = CUI_COLOR_TEXT_MUTED);
             }
         } else {
             if (out->reset_scroll) { cui_scroll_to(ui, "output rows", 0); out->reset_scroll = false; }
@@ -495,7 +506,7 @@ void ec_output_panel(cui_ctx *ui, ec_app *a) {
                     const char *name = strlen(row->path) > 54 ? ec_path_name(row->path) : row->path;
                     snprintf(label, sizeof label, "%s:%d:%d", name, row->line, row->column);
                 }
-                if (ec_row_list_item(ui, &out->list, i, row->path ? label : row->text, row->path ? row->text : NULL))
+                if (ec_row_list_colored(ui, &out->list, i, row->path ? label : row->text, row->path ? row->text : NULL, colors.foreground))
                     a->output_jump = i;
                 if (row->path && cui_last_hovered(ui)) cui_tooltip(ui, row->path);
             }

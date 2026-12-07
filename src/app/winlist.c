@@ -4,10 +4,8 @@
  * one clicked, and the keys do the same with Shift. The buttons act on the
  * pick: Activate shows the first of it, Save saves each of them, Close
  * Window(s) closes them, asking about changes as Close does; Up and Down move
- * the first of them one tab along, Sort puts the tabs in the order of their
- * names. EditPlus's dialog also has Tile Horizontally / Vertically and
- * Upload, which are for its many document windows and for FTP: this editor
- * has tabs and no FTP, so they are not here (docs/附录 A §4.9).
+ * each selected tab one place, preserving their order. Sort orders the tabs
+ * by name. Upload opens the transfer dialog with the selected documents.
  *
  * Documents are remembered by their serials, which stay with them when tabs
  * move or close. The buttons only record what was asked for: it is done at
@@ -120,10 +118,21 @@ static void ec__sort(ec_app *a) {
     free(order);
 }
 
-/* the first of the pick one tab to the left (-1) or to the right (1) */
+/* Move each selected tab at most one place without moving past another
+ * selected tab. Iterate from the edge we are moving toward. */
 static void ec__move(ec_app *a, int way) {
-    int i = ec__first(a, &a->winlist), to = i + way;
-    if (i >= 0 && to >= 0 && to < a->count) ec_app_move_tab(a, i, to);
+    const ec_winlist *w = &a->winlist;
+    if (w->picked_count == 0) {
+        int i = ec__first(a, w), to = i + way;
+        if (i >= 0 && to >= 0 && to < a->count) ec_app_move_tab(a, i, to);
+        return;
+    }
+    int i = way < 0 ? 1 : a->count - 2;
+    while (i >= 0 && i < a->count && i + way >= 0 && i + way < a->count) {
+        if (ec__has(w, a->docs[i].serial) && !ec__has(w, a->docs[i + way].serial))
+            ec_app_move_tab(a, i, i + way);
+        i -= way;
+    }
 }
 
 /* the folder of a document's file, to tell documents of one name apart: nothing for a document without a file */
@@ -153,6 +162,7 @@ void ec_winlist_open(ec_app *a) {
     ec__pick_only(w, w->cursor);
     w->action = EC_WINLIST_NONE;
     w->mouse_was_down = false;
+    w->clicked_serial = 0;
     w->generation++;
     w->open = true;
 }
@@ -166,16 +176,16 @@ void ec_winlist_pending(ec_app *a) {
     if (action == EC_WINLIST_UP) ec__move(a, -1);
     else if (action == EC_WINLIST_DOWN) ec__move(a, 1);
     else if (action == EC_WINLIST_SORT) ec__sort(a);
-    else if (!w->open) {                              /* the others are for when the dialog is gone */
-        if (action == EC_WINLIST_ACTIVATE) {
-            i = ec__first(a, w);
-            if (i >= 0) ec_app_activate(a, i);
-        } else if (action == EC_WINLIST_SAVE) {
-            for (i = 0; i < a->count; i++)
-                if (ec_winlist_picked(a, i) && !ec_app_save(a, i)) break;     /* a file dialog that is given up stops it */
-        } else if (action == EC_WINLIST_CLOSE) {
-            ec_app_close_picked(a);
-        }
+    else if (action == EC_WINLIST_UPLOAD) {
+        ec_uploads_open_selected(a, w->picked, (size_t)w->picked_count);
+    } else if (action == EC_WINLIST_ACTIVATE) {
+        i = ec__first(a, w);
+        if (i >= 0) ec_app_activate(a, i);
+    } else if (action == EC_WINLIST_SAVE) {
+        for (i = 0; i < a->count; i++)
+            if (ec_winlist_picked(a, i) && !ec_app_save(a, i)) break;
+    } else if (action == EC_WINLIST_CLOSE && !w->open) {
+        ec_app_close_picked(a);
     }
 }
 
@@ -232,26 +242,34 @@ void ec_winlist_dialog(cui_ctx *ui, ec_app *a) {
                     if (ec__has(w, d->serial)) ec__unpick(w, d->serial);
                     else ec__pick(w, d->serial);
                 } else {
+                    double now = cui_time(ui);
+                    bool twice = w->clicked_serial == d->serial && now - w->clicked_at <= 0.4;
                     ec__pick_only(w, d->serial);
                     w->anchor = d->serial;
+                    w->clicked_at = now;
+                    if (twice) { w->action = EC_WINLIST_ACTIVATE; w->open = false; }
                 }
+                w->clicked_serial = click & (CUI_MOD_SHIFT | CUI_MOD_CTRL) ? 0 : d->serial;
             }
         }
         cui_virtual_list_end(ui);
         if (at < first || at >= last) cui_scroll_to(ui, "documents", (float)(at > 2 ? at - 2 : 0) * row_h);   /* the document under the keyboard stays in view */
 
         cui_row(ui, .gap = 8) {
-            if (cui_button(ui, "Save")) { w->action = EC_WINLIST_SAVE; w->open = false; }
+            if (cui_button(ui, "Save")) w->action = EC_WINLIST_SAVE;
             if (cui_button(ui, "Close Window(s)")) { w->action = EC_WINLIST_CLOSE; w->open = false; }
             if (cui_button(ui, "Up")) w->action = EC_WINLIST_UP;
             if (cui_button(ui, "Down")) w->action = EC_WINLIST_DOWN;
             if (cui_button(ui, "Sort")) w->action = EC_WINLIST_SORT;
+            if (cui_button(ui, "Upload", .disabled = w->picked_count == 0)) { w->action = EC_WINLIST_UPLOAD; w->open = false; }
         }
         cui_dialog_footer(ui) {
+            if (cui_button(ui, "Activate")) w->action = EC_WINLIST_ACTIVATE;
             if (cui_button(ui, "Cancel")) w->open = false;
-            if (cui_button(ui, "Activate", .variant = CUI_BUTTON_PRIMARY)) { w->action = EC_WINLIST_ACTIVATE; w->open = false; }
+            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) { w->action = EC_WINLIST_ACTIVATE; w->open = false; }
         }
         cui_pop_id(ui);
     }
     if (enter) { w->action = EC_WINLIST_ACTIVATE; w->open = false; }
+    if (w->action) cui_request_wakeup(ui, 0);
 }

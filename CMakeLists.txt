@@ -95,16 +95,27 @@ add_library(editcraft_app STATIC
     src/app/docopts.c
     src/app/fonts.c
     src/app/winlist.c
-    src/app/datetime.c)
+    src/app/datetime.c
+    src/app/watch.c
+    src/app/help.c
+    src/app/directories.c
+    src/app/workspace_session.c
+    src/app/usertools.c
+    src/app/layout.c
+    src/app/colors.c
+    src/app/filechanges.c
+    src/app/uploads.c)
 target_include_directories(editcraft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_app PUBLIC editcraft_core cui::cui PRIVATE ec_warnings)
 
 # what the platform gives: the system code page, the configuration directory,
 # the command line, a font for the scripts the built-in fonts lack
 if(WIN32)
-    target_sources(editcraft_app PRIVATE src/platform/host_win32.c)
+    target_sources(editcraft_app PRIVATE src/platform/host_win32.c src/platform/tool_host_win32.c
+                                        src/platform/filechange_host_win32.c src/platform/associations_win32.c)
+    target_link_libraries(editcraft_app PRIVATE advapi32)
 else()
-    target_sources(editcraft_app PRIVATE src/platform/host_posix.c)
+    target_sources(editcraft_app PRIVATE src/platform/host_posix.c src/platform/tool_host_posix.c src/platform/filechange_host_posix.c)
 endif()
 
 add_executable(editcraft WIN32 src/app/main.c)

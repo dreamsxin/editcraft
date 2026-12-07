@@ -23,6 +23,13 @@
 #include "app/fonts.h"
 #include "app/winlist.h"
 #include "app/datetime.h"
+#include "app/watch.h"
+#include "app/help.h"
+#include "app/uploads.h"
+#include "app/directories.h"
+#include "app/workspace_session.h"
+#include "app/usertools.h"
+#include "app/host.h"
 #include "core/ec_doc.h"
 #include "core/ec_view.h"
 #include "core/ec_search.h"
@@ -48,12 +55,17 @@ typedef struct ec_document {
     uint64_t serial;           /* identity across array moves and reloads */
     char function_pattern[EC_FUNCTION_PATTERN_MAX];
     bool function_pattern_override, function_partial;
+    bool wrap_override, auto_indent_override;
     ec_lex_cache lex;           /* what the lexer remembers of each line; follows the document when the tab moves */
+    bool log_watch;             /* Document > Log File Watch: the file is looked at every second and read again when it has changed (watch.c) */
+    ec_filechange_document file_changes;
+    ec_host_stamp stamp;        /* the document's file as it was last looked at */
+    bool has_stamp;
 } ec_document;
 
 /* A question the interface is asking: may the changes of a document be
  * thrown away? The scope says what is being closed. */
-typedef enum ec_ask { EC_ASK_NONE = 0, EC_ASK_CLOSE, EC_ASK_CLOSE_ALL, EC_ASK_CLOSE_OTHERS, EC_ASK_EXIT, EC_ASK_CLOSE_PICKED } ec_ask;
+typedef enum ec_ask { EC_ASK_NONE = 0, EC_ASK_CLOSE, EC_ASK_CLOSE_ALL, EC_ASK_CLOSE_OTHERS, EC_ASK_EXIT, EC_ASK_CLOSE_PICKED, EC_ASK_RELOAD_WORKSPACE } ec_ask;
 
 /* What Find looks for, and the panel it is asked in (find.c). */
 typedef struct ec_find {
@@ -114,6 +126,7 @@ typedef struct ec_app {
     uint64_t next_document_serial;
 
     /* what is shown, and how */
+    bool show_user_toolbar;
     bool show_toolbar, show_status_bar, show_tabs, show_line_numbers, show_ruler, zoom_ctrl_wheel;
     bool full_screen_on;       /* View > Full Screen: the window covers its monitor */
     bool allow_virtual_space, fixed_column_paste;
@@ -146,6 +159,7 @@ typedef struct ec_app {
     ec_find_files find_files;
     ec_output output;
     ec_side side;
+    bool side_floating;
     ec_cliptext cliptext;
     ec_functions functions;
     ec_preferences prefs;
@@ -154,6 +168,13 @@ typedef struct ec_app {
     ec_fonts fonts;            /* the font list and the Set Font dialog (fonts.c) */
     ec_winlist winlist;        /* Window > Window List (winlist.c) */
     ec_datetime datetime;      /* Edit > Insert > Customize Date/Time (datetime.c) */
+    ec_filechange_app file_changes;
+    ec_watch watch;            /* Document > Log File Watch and Monitor Clipboard (watch.c) */
+    ec_help help;
+    ec_uploads uploads;
+    ec_directories directories;
+    ec_workspace_session workspace_session;
+    ec_user_tools user_tools;
     int output_jump;
     bool editor_focus_request;
     cui_id editor_id;
@@ -172,10 +193,14 @@ typedef struct ec_app {
     char *config_dir;          /* where the session and the settings go */
     cui_window_placement placement;
     bool skip_session;         /* File > Exit without Workspace: the session is not written when the program ends */
+    bool exit_discard_dirty;   /* every remaining modified buffer was explicitly discarded on Exit */
+    int exit_active;           /* active tab before the save questions */
     bool hook_set;             /* the input hook is installed */
 
     /* the host: the window and the dialogs that are not drawn by the interface library */
     bool (*pick_file)(struct ec_app *a, bool saving, char *path, size_t cap);
+    bool (*pick_workspace)(struct ec_app *a, bool saving, char *path, size_t cap);
+    bool (*pick_folder)(struct ec_app *a, char *path, size_t cap);
     void (*set_title)(struct ec_app *a, const char *title);
     void (*quit)(struct ec_app *a);
     void (*full_screen)(struct ec_app *a, bool on);   /* View > Full Screen; NULL where the window cannot do it */
@@ -190,7 +215,13 @@ void ec_app_frame(cui_ctx *ui, ec_app *a);
 /* Documents */
 int ec_app_new(ec_app *a);                        /* a new untitled document, shown; its index */
 bool ec_app_open(ec_app *a, const char *path);    /* opens a file, or shows it when it is open already */
+/* Read an editable file with the type's encoding default for files without
+ * a BOM. An explicit encoding is used exactly as Reload As specifies. */
+bool ec_app_load_file(ec_doc *doc, const char *path, ec_enc enc, char *error, size_t cap);
 bool ec_app_open_text(ec_app *a, const char *path, const char *text, size_t len);   /* a document from text in memory */
+/* Install preloaded, distinct named documents. On success their ownership
+ * passes to the app. On allocation failure the old workspace stays open. */
+bool ec_app_replace_workspace(ec_app *a, ec_doc *docs, int count);
 void ec_app_activate(ec_app *a, int index);
 void ec_app_move_tab(ec_app *a, int from, int to);   /* a tab changes place in the row */
 void ec_app_close_tab(ec_app *a, int index);      /* closes a tab, asking about its changes when it has any */
@@ -200,6 +231,8 @@ void ec_app_answer(ec_app *a, int answer);        /* the answer to that question
 bool ec_app_save(ec_app *a, int index);           /* saves; asks for a name when the document has none */
 /* Save Copy As: asks for a file and writes the document to it; the document keeps its name and its changes. */
 bool ec_app_save_copy(ec_app *a, int index);
+/* Build the text that would be written by Save, before encoding. */
+char *ec_saved_text(const ec_document *d, size_t *len);
 /* File > Rename: the document's file gets `name` in its folder, and the document goes with it. */
 bool ec_app_rename(ec_app *a, int index, const char *name, char *err, size_t cap);
 /* File > Delete File: the document's file is deleted and the document closed, whatever changes it has. */
@@ -240,6 +273,7 @@ bool ec_app_close_requested(ec_app *a);
 /* The parts of the frame. */
 void ec_menu_bar(cui_ctx *ui, ec_app *a);
 void ec_toolbar(cui_ctx *ui, ec_app *a);
+void ec_user_toolbar(cui_ctx *ui, ec_app *a);
 void ec_doc_tabs(cui_ctx *ui, ec_app *a);
 void ec_status_bar(cui_ctx *ui, ec_app *a);
 void ec_editor(cui_ctx *ui, ec_app *a);

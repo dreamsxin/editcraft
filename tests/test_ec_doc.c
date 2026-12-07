@@ -172,6 +172,14 @@ static void test_utf8(void) {
     char u[4];
     CHECK(ec_utf8_encode(u, 0x1F600) == 4 && memcmp(u, "\xf0\x9f\x98\x80", 4) == 0);
     CHECK(ec_utf8_encode(u, 0xD800) == 3 && memcmp(u, "\xef\xbf\xbd", 3) == 0);   /* a surrogate is not a character */
+    unsigned char encoded[8];
+    CHECK(ec_io_encode_character(EC_ENC_UTF8_BOM, 0x1F600, encoded, sizeof encoded) == sizeof "\xF0\x9F\x98\x80" - 1);
+    CHECK(memcmp(encoded, "\xF0\x9F\x98\x80", sizeof "\xF0\x9F\x98\x80" - 1) == 0);
+    CHECK(ec_io_encode_character(EC_ENC_UTF16LE, 0x1F600, encoded, sizeof encoded) == sizeof "\x3D\xD8\x00\xDE" - 1);
+    CHECK(memcmp(encoded, "\x3D\xD8\x00\xDE", sizeof "\x3D\xD8\x00\xDE" - 1) == 0);
+    CHECK(ec_io_encode_character(EC_ENC_UTF16BE, 0x65E5, encoded, sizeof encoded) == sizeof "\x65\xE5" - 1);
+    CHECK(memcmp(encoded, "\x65\xE5", sizeof "\x65\xE5" - 1) == 0);
+    CHECK(ec_io_encode_character(EC_ENC_UTF16BE, 0x65E5, encoded, 1) == 0);
     ec_doc_free(&d);
 }
 

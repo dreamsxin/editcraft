@@ -12,21 +12,24 @@
  * window with its X or with Alt+F4, which the app does not get to ask about,
  * loses nothing. Pure C99 and the C file library. */
 #include "app/app.h"
+#include "app/workspace_session.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
 #define EC_DIR_SEP '\\'
-#include <direct.h>
 #else
 #define EC_DIR_SEP '/'
-#include <sys/stat.h>
 #endif
 
 #define EC_SESSION_FILES 64
 #define EC_FIELD_MAX 16
+#define EC_WORKSPACE_INI_MAX (1024L * 1024L)
+#define EC_FILE_ENTRY_FORMAT "%d.path=%s\n%d.anchor=%zu\n%d.caret=%zu\n%d.top=%zu\n"
 
 static char *ec_strdup(const char *s) {
     size_t n = strlen(s);
@@ -35,26 +38,23 @@ static char *ec_strdup(const char *s) {
     return p;
 }
 
-static void ec_make_dir(const char *path) {
-#ifdef _WIN32
-    _mkdir(path);
-#else
-    mkdir(path, 0700);
-#endif
-}
-
-/* a whole file, NUL terminated; NULL when it cannot be read */
-static char *ec_slurp(const char *path, size_t *len) {
-    FILE *f = fopen(path, "rb");
+/* A whole file, NUL terminated, or NULL after any read error. */
+static char *ec_slurp(const char *path, size_t *len, long limit) {
+    FILE *f = ec_host_open_read(path);
     long size;
     char *text;
     *len = 0;
     if (!f) return NULL;
-    if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
+    if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < 0 || size > limit || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
     text = (char *)malloc((size_t)size + 1);
     if (!text) { fclose(f); return NULL; }
     *len = fread(text, 1, (size_t)size, f);
-    fclose(f);
+    bool ok = *len == (size_t)size && !ferror(f) && fgetc(f) == EOF && !ferror(f);
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { free(text); return NULL; }
     text[*len] = 0;
     return text;
 }
@@ -70,48 +70,53 @@ static void ec_put_place(ec_view *v, ec_place place) {
 }
 
 /* ------------------------------------------------------------ reading ---- */
-typedef struct { char *data, *pos, *section, *key, *value; } ec_ini;
+typedef struct { char *data, *pos, *section, *key, *value; size_t len; } ec_ini;
 
-static bool ec_ini_open(ec_ini *ini, const char *path) {
+static bool ec_ini_open(ec_ini *ini, const char *path, long limit) {
     size_t len;
-    char *data = ec_slurp(path, &len);
+    char *data = ec_slurp(path, &len, limit);
     if (!data) return false;
     if (len >= 3 && (unsigned char)data[0] == 0xEF && (unsigned char)data[1] == 0xBB && (unsigned char)data[2] == 0xBF) {
         memmove(data, data + 3, len - 2);               /* past a byte order mark */
+        len -= 3;
     }
     ini->data = ini->pos = data;
+    ini->len = len;
     ini->section = ini->key = ini->value = "";
     return true;
 }
 
 static void ec_ini_close(ec_ini *ini) { free(ini->data); }
 
-/* the next line: 0 at the end, 1 for `key = value`, 2 for a `[section]`.
- * Blank lines and those that start with a semicolon are passed over. The
- * strings point into the file's text and stay valid until the next call. */
+/* 0 at the end, 1 for a key, 2 for a section, -1 for a malformed line.
+ * Values keep their spaces: a path may begin or end with a space. */
 static int ec_ini_next(ec_ini *ini) {
-    char *p = ini->pos;
-    while (p && *p) {
-        size_t n;
-        char *end = strchr(p, '\n');
-        ini->pos = end ? end + 1 : p + strlen(p);
-        n = end ? (size_t)(end - p) : strlen(p);
-        if (n && p[n - 1] == '\r') n--;
-        p[n] = 0;
+    while (*ini->pos) {
+        char *p = ini->pos;
+        char *newline = strchr(p, '\n');
+        char *end = newline ? newline : p + strlen(p);
+        ini->pos = newline ? newline + 1 : end;
+        if (end > p && end[-1] == '\r') end--;
+        *end = 0;
         while (*p == ' ' || *p == '\t') p++;
-        if (!*p || *p == ';') { p = ini->pos; continue; }
+        if (!*p || *p == ';' || *p == '#') continue;
+        ini->key = ini->value = "";
         if (*p == '[') {
             char *close = strchr(p, ']');
+            if (!close) return -1;
+            for (end = close + 1; *end == ' ' || *end == '\t'; end++) {}
+            if (*end && *end != ';' && *end != '#') return -1;
+            *close = 0;
             ini->section = p + 1;
-            ini->key = ini->value = "";
-            if (close) *close = 0;
             return 2;
         }
+        end = strchr(p, '=');
+        if (!end) return -1;
+        ini->value = end + 1;              /* a path may hold more equals signs */
+        while (end > p && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        *end = 0;
         ini->key = p;
-        ini->value = strchr(p, '=');
-        if (ini->value) *ini->value++ = 0;              /* the first equals sign: a path may hold more of them */
-        else ini->value = p + n;
-        return 1;
+        return *p ? 1 : -1;
     }
     return 0;
 }
@@ -122,17 +127,106 @@ static long ec_long(const char *s, long fallback) {
     return end != s ? value : fallback;
 }
 
-static size_t ec_size(const char *s) {
-    long value = ec_long(s, 0);
-    return value > 0 ? (size_t)value : 0;
+static bool ec_parse_size(const char *s, size_t *out, bool strict) {
+    char *end;
+    unsigned long long value;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s < '0' || *s > '9') return false;
+    errno = 0;
+    value = strtoull(s, &end, 10);
+    if (errno == ERANGE || value > SIZE_MAX) return false;
+    while (*end == ' ' || *end == '\t') end++;
+    if (strict && *end) return false;
+    *out = (size_t)value;
+    return true;
 }
 
-/* "12.caret" gives 12 and "caret"; "12" gives 12 and "path"; 0 when it is neither */
+static size_t ec_size(const char *s) {
+    size_t value = 0;
+    ec_parse_size(s, &value, false);
+    return value;
+}
+
+/* "12.caret" gives 12 and "caret"; "12" gives 12 and "path". */
 static int ec_key_index(const char *key, char *field) {
-    int index = 0, used = 0;
-    if (sscanf(key, "%d.%15[a-z]%n", &index, field, &used) == 2 && key[used] == 0) return index > 0 ? index : 0;
-    snprintf(field, EC_FIELD_MAX, "path");
-    return sscanf(key, "%d", &index) == 1 && index > 0 ? index : 0;
+    int index = 0;
+    while (*key >= '0' && *key <= '9') {
+        int digit = *key++ - '0';
+        if (index > (INT_MAX - digit) / 10) return 0;
+        index = index * 10 + digit;
+    }
+    if (!*key) snprintf(field, EC_FIELD_MAX, "path");
+    else if (*key == '.' && key[1] && strlen(key + 1) < EC_FIELD_MAX)
+        snprintf(field, EC_FIELD_MAX, "%s", key + 1);
+    else return 0;
+    return index;
+}
+
+static bool ec_read_file_field(ec_workspace_entry *entry, const char *field, const char *value, bool strict) {
+    if (strcmp(field, "path") == 0) {
+        if (strict && (strpbrk(value, "\r\n") || !ec_utf8_valid(value, strlen(value)))) return false;
+        char *path = ec_strdup(value);
+        if (!path) return false;
+        free(entry->path);
+        entry->path = path;
+    } else if (strcmp(field, "anchor") == 0) return ec_parse_size(value, &entry->anchor, strict);
+    else if (strcmp(field, "caret") == 0) return ec_parse_size(value, &entry->caret, strict);
+    else if (strcmp(field, "top") == 0) return ec_parse_size(value, &entry->top, strict);
+    return true;
+}
+
+void ec_workspace_snapshot_free(ec_workspace_snapshot *snapshot) {
+    for (int i = 0; i < snapshot->count; i++) free(snapshot->files[i].path);
+    snapshot->count = 0;
+}
+
+/* Parse before opening or closing any files. In a startup session, only
+ * [files] and the active document in [window] participate in workspace reload. */
+bool ec_workspace_snapshot_read(ec_workspace_snapshot *snapshot, const char *path, bool startup_session) {
+    ec_ini ini;
+    bool files_seen = false, ok = true;
+    bool entries_seen[EC_WORKSPACE_FILES] = { 0 };
+    int row;
+    memset(snapshot, 0, sizeof *snapshot);
+    snapshot->active = -1;
+    if (!ec_ini_open(&ini, path, EC_WORKSPACE_INI_MAX)) return false;
+    if (memchr(ini.data, 0, ini.len) || (!startup_session && !ec_utf8_valid(ini.data, ini.len))) {
+        ec_ini_close(&ini);
+        return false;
+    }
+    while (ok && (row = ec_ini_next(&ini)) != 0) {
+        if (row < 0) {
+            if (!startup_session || strcmp(ini.section, "files") == 0) ok = false;
+            continue;
+        }
+        if (strcmp(ini.section, "files") == 0) {
+            files_seen = true;
+            if (row == 2) continue;
+            char field[EC_FIELD_MAX];
+            int index = ec_key_index(ini.key, field);
+            if (index < 1 || index > EC_WORKSPACE_FILES) { ok = false; break; }
+            if (index > snapshot->count) snapshot->count = index;
+            entries_seen[index - 1] = true;
+            ok = ec_read_file_field(&snapshot->files[index - 1], field, ini.value, true);
+        } else if (strcmp(ini.section, startup_session ? "window" : "workspace") == 0 &&
+                   row == 1 && strcmp(ini.key, "active") == 0) {
+            size_t active;
+            if (strcmp(ini.value, "-1") == 0) snapshot->active = -1;
+            else if (ec_parse_size(ini.value, &active, true) && active < EC_WORKSPACE_FILES) snapshot->active = (int)active;
+            else if (!startup_session) ok = false;       /* old sessions recorded the active tab even past the saved file limit */
+        } else if (!startup_session && strcmp(ini.section, "window") == 0 &&
+                   row == 1 && strcmp(ini.key, "active") == 0 && snapshot->active < 0) {
+            size_t active;
+            if (ec_parse_size(ini.value, &active, true) && active < EC_WORKSPACE_FILES) snapshot->active = (int)active;
+        }
+    }
+    ec_ini_close(&ini);
+    for (int i = 0; ok && i < snapshot->count; i++) {
+        if (entries_seen[i] && !snapshot->files[i].path) ok = false;
+    }
+    if (ok && files_seen) return true;
+    ec_workspace_snapshot_free(snapshot);
+    return false;
 }
 
 static bool ec_flag(const char *value, bool fallback) { return *value ? *value != '0' : fallback; }
@@ -153,7 +247,7 @@ static void ec_read_recover(ec_app *a, ec_entry *recover, int *count) {
     char path[EC_PATH_MAX];
     *count = 0;
     snprintf(path, sizeof path, "%s%crecover%csession.ini", a->config_dir, EC_DIR_SEP, EC_DIR_SEP);
-    if (!ec_ini_open(&ini, path)) return;
+    if (!ec_ini_open(&ini, path, LONG_MAX)) return;
     while (ec_ini_next(&ini)) {
         char field[EC_FIELD_MAX];
         int index;
@@ -188,12 +282,14 @@ static void ec_open_copy(ec_app *a, const ec_entry *e, const char *text, size_t 
 bool ec_session_load(ec_app *a) {
     ec_ini ini;
     char path[EC_PATH_MAX];
-    ec_entry files[EC_SESSION_FILES] = { 0 }, recover[EC_SESSION_FILES] = { 0 };
+    ec_workspace_entry files[EC_SESSION_FILES] = { 0 };
+    ec_entry recover[EC_SESSION_FILES] = { 0 };
     int count = 0, recover_count = 0, active = -1;
     long size;
     if (!a->config_dir) return false;
     snprintf(path, sizeof path, "%s%csession.ini", a->config_dir, EC_DIR_SEP);
-    if (!ec_ini_open(&ini, path)) return false;
+    ec_colors_settings_load(&a->prefs.colors, a->config_dir);
+    if (!ec_ini_open(&ini, path, LONG_MAX)) return false;
     bool templates_seen = false;
     int row;
     while ((row = ec_ini_next(&ini)) != 0) {
@@ -219,8 +315,9 @@ bool ec_session_load(ec_app *a) {
         }
         char field[EC_FIELD_MAX];
         int index;
-        ec_entry *e;
-        if (strcmp(ini.section, "window") == 0) {
+        if (strcmp(ini.section, "layout") == 0) {
+            if (row == 1) ec_layout_read_key(&a->prefs.layout, ini.key, ini.value);
+        } else if (strcmp(ini.section, "window") == 0) {
             if (strcmp(ini.key, "x") == 0) a->placement.x = (int)ec_long(ini.value, 0);
             else if (strcmp(ini.key, "y") == 0) a->placement.y = (int)ec_long(ini.value, 0);
             else if (strcmp(ini.key, "width") == 0) a->placement.width = (int)ec_long(ini.value, 0);
@@ -228,6 +325,7 @@ bool ec_session_load(ec_app *a) {
             else if (strcmp(ini.key, "state") == 0) a->placement.state = (cui_window_state)ec_long(ini.value, 0);
             else if (strcmp(ini.key, "has_position") == 0) a->placement.has_position = ec_flag(ini.value, false);
             else if (strcmp(ini.key, "toolbar") == 0) a->show_toolbar = ec_flag(ini.value, a->show_toolbar);
+            else if (strcmp(ini.key, "user_toolbar") == 0) a->show_user_toolbar = ec_flag(ini.value, a->show_user_toolbar);
             else if (strcmp(ini.key, "status_bar") == 0) a->show_status_bar = ec_flag(ini.value, a->show_status_bar);
             else if (strcmp(ini.key, "tabs") == 0) a->show_tabs = ec_flag(ini.value, a->show_tabs);
             else if (strcmp(ini.key, "line_numbers") == 0) a->show_line_numbers = ec_flag(ini.value, a->show_line_numbers);
@@ -249,7 +347,12 @@ bool ec_session_load(ec_app *a) {
                 snprintf(a->font_file, sizeof a->font_file, "%s", ini.value);   /* loaded once the interface library has its context */
             }
         } else if (strcmp(ini.section, "preferences") == 0) {
-            if (strcmp(ini.key, "fixed_column_paste") == 0) a->fixed_column_paste = ec_flag(ini.value, a->fixed_column_paste);
+            if (strcmp(ini.key, "check_save") == 0) a->prefs.file_changes.check_save = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "check_activate") == 0) a->prefs.file_changes.check_activate = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "lock_check") == 0) a->prefs.file_changes.lock_check = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "auto_reload") == 0) a->prefs.file_changes.auto_reload = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "check_delete") == 0) a->prefs.file_changes.check_delete = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "fixed_column_paste") == 0) a->fixed_column_paste = ec_flag(ini.value, a->fixed_column_paste);
             else if (strcmp(ini.key, "retain_function_filter") == 0) a->functions.retain_filter = ec_flag(ini.value, false);
             else if (strncmp(ini.key, "date", 4) == 0) {   /* Edit > Insert: each command's Use default system format, and its own format when it has one */
                 char key[24];
@@ -289,7 +392,7 @@ bool ec_session_load(ec_app *a) {
         } else if (strcmp(ini.section, "files") == 0 || strcmp(ini.section, "recent") == 0) {
             bool recent = ini.section[0] == 'r';
             index = ec_key_index(ini.key, field);
-            if (index < 1 || index > EC_SESSION_FILES) continue;
+            if (index < 1 || index > (recent ? EC_RECENT_MAX : EC_SESSION_FILES)) continue;
             if (recent) {
                 if (index > a->recent_count) {           /* the list keeps its order: the gaps come first */
                     for (int k = a->recent_count; k < index; k++) a->recent[k] = NULL;
@@ -300,12 +403,8 @@ bool ec_session_load(ec_app *a) {
                 else if (strcmp(field, "caret") == 0) a->recent_caret[index - 1] = ec_size(ini.value);
                 else if (strcmp(field, "top") == 0) a->recent_top[index - 1] = ec_size(ini.value);
             } else {
-                e = &files[index - 1];
                 if (index > count) count = index;
-                if (strcmp(field, "path") == 0) { free(e->path); e->path = ec_strdup(ini.value); }
-                else if (strcmp(field, "anchor") == 0) e->place.anchor = ec_size(ini.value);
-                else if (strcmp(field, "caret") == 0) e->place.caret = ec_size(ini.value);
-                else if (strcmp(field, "top") == 0) e->place.top = ec_size(ini.value);
+                ec_read_file_field(&files[index - 1], field, ini.value, false);
             }
         }
     }
@@ -315,11 +414,13 @@ bool ec_session_load(ec_app *a) {
         ec_view_set_virtual_space(v, a->allow_virtual_space);
         v->fixed_column_paste = a->fixed_column_paste;
     }
+    ec_layout_finish_read(&a->prefs.layout);
     if (a->prefs.reload_buffers) ec_read_recover(a, recover, &recover_count);
 
     /* the documents that were open, in their order */
     for (int i = 0; i < count; i++) {
-        ec_entry *e = &files[i];
+        ec_workspace_entry *e = &files[i];
+        ec_place place = { e->anchor, e->caret, e->top };
         char *copy = NULL;
         size_t len = 0;
         if (!e->path || !*e->path) continue;
@@ -327,14 +428,15 @@ bool ec_session_load(ec_app *a) {
             if (recover[k].file && recover[k].path && e->path && strcmp(recover[k].path, e->path) == 0) {
                 char file[EC_PATH_MAX];
                 snprintf(file, sizeof file, "%s%crecover%c%s", a->config_dir, EC_DIR_SEP, EC_DIR_SEP, recover[k].file);
-                copy = ec_slurp(file, &len);
+                copy = ec_slurp(file, &len, LONG_MAX);
                 free(recover[k].file);                      /* used: it is not a document without a name */
                 recover[k].file = NULL;
             }
         if (copy) {
-            ec_open_copy(a, e, copy, len);
+            ec_entry named = { .path = e->path, .place = place };
+            ec_open_copy(a, &named, copy, len);
             free(copy);
-        } else if (a->prefs.reload_files && ec_app_open(a, e->path)) ec_put_place(&a->docs[a->active].view, e->place);
+        } else if (a->prefs.reload_files && ec_app_open(a, e->path)) ec_put_place(&a->docs[a->active].view, place);
     }
     for (int k = 0; k < recover_count; k++) {              /* the documents without a name that had changes */
         ec_entry *e = &recover[k];
@@ -343,13 +445,13 @@ bool ec_session_load(ec_app *a) {
         size_t len;
         if (!e->file || (e->path && *e->path)) continue;
         snprintf(file, sizeof file, "%s%crecover%c%s", a->config_dir, EC_DIR_SEP, EC_DIR_SEP, e->file);
-        text = ec_slurp(file, &len);
+        text = ec_slurp(file, &len, LONG_MAX);
         if (text) { ec_open_copy(a, e, text, len); free(text); }
     }
     ec_app_activate(a, active);
     if (a->active >= 0 && a->docs[a->active].doc.modified)
         ec_app_statusf(a, "Back as you left it: the documents with changes have not been saved.");
-    ec_free_entries(files, count);
+    for (int i = 0; i < count; i++) free(files[i].path);
     ec_free_entries(recover, recover_count);
     return a->count > 0;
 }
@@ -358,17 +460,55 @@ bool ec_session_load(ec_app *a) {
 /* The new text goes next to the real file first, then takes its place: a
  * file is never left half written if the program dies in the middle. */
 static FILE *ec_begin(const char *path, char *temp, size_t cap) {
-    snprintf(temp, cap, "%s.tmp", path);
-    return fopen(temp, "wb");
+    int n = snprintf(temp, cap, "%s.tmp", path);
+    return n >= 0 && (size_t)n < cap ? ec_host_open_write(temp) : NULL;
 }
 
 static bool ec_finish(FILE *f, const char *path, const char *temp) {
-    if (!f || fclose(f) != 0) return false;
-    remove(path);
-    return rename(temp, path) == 0;
+    bool ok = !ferror(f);
+    if (fclose(f) != 0) ok = false;
+    if (ok) ok = ec_host_replace(temp, path);
+    if (!ok) ec_host_remove(temp);
+    return ok;
 }
 
 static const char *ec_text(const char *s) { return s ? s : ""; }
+
+bool ec_workspace_snapshot_write(const ec_app *a, const char *path) {
+    int count = 0, active = -1, index = 0;
+    char temp[EC_PATH_MAX + 16];
+    for (int i = 0; i < a->count; i++) {
+        if (!a->docs[i].doc.path) continue;
+        if (i == a->active) active = count;
+        count++;
+    }
+    if (count > EC_WORKSPACE_FILES) return false;
+    int n = snprintf(temp, sizeof temp, "%s.workspace.tmp", path);
+    if (n < 0 || (size_t)n >= sizeof temp) return false;
+    size_t cap = 128 + (size_t)count * (EC_PATH_MAX + 128);
+    char *data = malloc(cap);
+    if (!data) return false;
+    size_t len = (size_t)snprintf(data, cap, "; EditCraft workspace\n[workspace]\nactive=%d\n\n[files]\n", active);
+    bool ok = true;
+    for (int i = 0; i < a->count && ok; i++) {
+        const ec_document *d = &a->docs[i];
+        if (!d->doc.path) continue;
+        char *full = ec_host_full_path(d->doc.path);
+        const char *name = full ? full : d->doc.path;
+        size_t bytes = strlen(name);
+        int id = ++index;
+        ok = bytes < EC_PATH_MAX && !strpbrk(name, "\r\n") && ec_utf8_valid(name, bytes);
+        if (ok) {
+            n = snprintf(data + len, cap - len, EC_FILE_ENTRY_FORMAT, id, name, id, d->view.anchor, id, d->view.caret, id, d->view.top_line);
+            ok = n >= 0 && (size_t)n < cap - len;
+            if (ok) len += (size_t)n;
+        }
+        free(full);
+    }
+    if (ok) ok = ec_host_publish(path, temp, data, len, true);
+    free(data);
+    return ok;
+}
 
 bool ec_session_save(ec_app *a) {
     char path[EC_PATH_MAX], temp[EC_PATH_MAX], recover_dir[EC_PATH_MAX];
@@ -376,11 +516,12 @@ bool ec_session_save(ec_app *a) {
     int changed = 0;
     if (a->skip_session) return true;               /* File > Exit without Workspace: the session stays as it was */
     if (!a->config_dir) return false;
-    ec_make_dir(a->config_dir);
-    snprintf(recover_dir, sizeof recover_dir, "%s%crecover", a->config_dir, EC_DIR_SEP);
-    ec_make_dir(recover_dir);
+    if (!ec_host_make_dir(a->config_dir)) return false;
+    int n = snprintf(recover_dir, sizeof recover_dir, "%s%crecover", a->config_dir, EC_DIR_SEP);
+    if (n < 0 || (size_t)n >= sizeof recover_dir || !ec_host_make_dir(recover_dir)) return false;
 
-    snprintf(path, sizeof path, "%s%csession.ini", a->config_dir, EC_DIR_SEP);
+    n = snprintf(path, sizeof path, "%s%csession.ini", a->config_dir, EC_DIR_SEP);
+    if (n < 0 || (size_t)n >= sizeof path) return false;
     f = ec_begin(path, temp, sizeof temp);
     if (!f) return false;
     fprintf(f, "; EditCraft writes this file when it closes, and reads it when it starts\n[window]\n");
@@ -389,7 +530,7 @@ bool ec_session_save(ec_app *a) {
     fprintf(f, "toolbar=%d\nstatus_bar=%d\ntabs=%d\nline_numbers=%d\nruler=%d\nzoom_wheel=%d\nfont_size=%d\nactive=%d\n",
             a->show_toolbar ? 1 : 0, a->show_status_bar ? 1 : 0, a->show_tabs ? 1 : 0, a->show_line_numbers ? 1 : 0,
             a->show_ruler ? 1 : 0, a->zoom_ctrl_wheel ? 1 : 0, (int)(a->font_size + 0.5f), a->active);
-    fprintf(f, "virtual_space=%d\n", a->allow_virtual_space ? 1 : 0);
+    fprintf(f, "virtual_space=%d\nuser_toolbar=%d\n", a->allow_virtual_space ? 1 : 0, a->show_user_toolbar ? 1 : 0);
     if (a->font_file[0]) fprintf(f, "font_file=%s\n", a->font_file);
     fprintf(f, "white_space=%d\n", (a->show_ws_tabs ? 1 : 0) | (a->show_ws_spaces ? 2 : 0) | (a->show_ws_break ? 4 : 0));
     fprintf(f, "\n[preferences]\nreload_files=%d\nreload_buffers=%d\ncreate_document=%d\nline_spacing=%.0f\ndefault_eol=%d\ndefault_encoding=%d\n",
@@ -397,6 +538,11 @@ bool ec_session_save(ec_app *a) {
             a->prefs.line_spacing, a->prefs.eol, a->prefs.encoding);
     fprintf(f, "fixed_column_paste=%d\n", a->fixed_column_paste ? 1 : 0);
     fprintf(f, "retain_function_filter=%d\n", a->functions.retain_filter ? 1 : 0);
+    fprintf(f, "check_save=%d\n", a->prefs.file_changes.check_save ? 1 : 0);
+    fprintf(f, "check_activate=%d\n", a->prefs.file_changes.check_activate ? 1 : 0);
+    fprintf(f, "lock_check=%d\n", a->prefs.file_changes.lock_check ? 1 : 0);
+    fprintf(f, "auto_reload=%d\n", a->prefs.file_changes.auto_reload ? 1 : 0);
+    fprintf(f, "check_delete=%d\n", a->prefs.file_changes.check_delete ? 1 : 0);
     for (int i = 0; i < EC_DT_COMMANDS; i++) {
         fprintf(f, "date%d_default=%d\n", i, a->date_default[i] ? 1 : 0);
         if (a->date_format[i][0]) fprintf(f, "date%d_format=%s\n", i, a->date_format[i]);   /* kept even while the system's format is used: it is what the field holds when that is turned off */
@@ -427,22 +573,24 @@ bool ec_session_save(ec_app *a) {
     fprintf(f, "\n[files]\n");
     for (int i = 0; i < a->count && i < EC_SESSION_FILES; i++) {
         const ec_document *d = &a->docs[i];
-        fprintf(f, "%d.path=%s\n%d.anchor=%lu\n%d.caret=%lu\n%d.top=%lu\n", i + 1, ec_text(d->doc.path), i + 1,
-                (unsigned long)d->view.anchor, i + 1, (unsigned long)d->view.caret, i + 1, (unsigned long)d->view.top_line);
+        int id = i + 1;
+        fprintf(f, EC_FILE_ENTRY_FORMAT, id, ec_text(d->doc.path), id, d->view.anchor, id, d->view.caret, id, d->view.top_line);
     }
     fprintf(f, "\n[recent]\n");
     for (int i = 0; i < a->recent_count; i++) {
-        fprintf(f, "%d.path=%s\n%d.anchor=%lu\n%d.caret=%lu\n%d.top=%lu\n", i + 1, ec_text(a->recent[i]), i + 1,
-                (unsigned long)a->recent_anchor[i], i + 1, (unsigned long)a->recent_caret[i], i + 1, (unsigned long)a->recent_top[i]);
+        int id = i + 1;
+        fprintf(f, EC_FILE_ENTRY_FORMAT, id, ec_text(a->recent[i]), id, a->recent_anchor[i], id, a->recent_caret[i], id, a->recent_top[i]);
     }
+    if (!ec_layout_write_ini(f, &a->prefs.layout)) { fclose(f); ec_host_remove(temp); return false; }
     if (!ec_finish(f, path, temp)) return false;
 
     /* the documents with changes: a copy of the text of each, and the list of the copies */
-    snprintf(path, sizeof path, "%s%csession.ini", recover_dir, EC_DIR_SEP);
+    n = snprintf(path, sizeof path, "%s%csession.ini", recover_dir, EC_DIR_SEP);
+    if (n < 0 || (size_t)n >= sizeof path) return false;
     r = ec_begin(path, temp, sizeof temp);
     if (!r) return false;
     fprintf(r, "; The documents that had changes when EditCraft last closed\n[recover]\n");
-    for (int i = 0; i < a->count && changed < EC_SESSION_FILES; i++) {
+    for (int i = 0; !a->exit_discard_dirty && i < a->count && changed < EC_SESSION_FILES; i++) {
         const ec_document *d = &a->docs[i];
         char copy[EC_PATH_MAX];
         char *text;
@@ -450,13 +598,15 @@ bool ec_session_save(ec_app *a) {
         int number;
         if (!d->doc.modified || d->doc.len == 0) continue;
         number = ++changed;
-        snprintf(copy, sizeof copy, "%s%c%d.txt", recover_dir, EC_DIR_SEP, number);
-        out = fopen(copy, "wb");
+        n = snprintf(copy, sizeof copy, "%s%c%d.txt", recover_dir, EC_DIR_SEP, number);
+        if (n < 0 || (size_t)n >= sizeof copy) { changed--; continue; }
+        out = ec_host_open_write(copy);
         if (!out) { changed--; continue; }
         text = ec_doc_slice(&d->doc, 0, d->doc.len);
-        if (text) fwrite(text, 1, d->doc.len, out);
+        bool ok = text && fwrite(text, 1, d->doc.len, out) == d->doc.len;
         free(text);
-        fclose(out);
+        if (fclose(out) != 0) ok = false;
+        if (!ok) { ec_host_remove(copy); changed--; continue; }
         fprintf(r, "%d.path=%s\n%d.name=%s\n%d.file=%d.txt\n", number, ec_text(d->doc.path), number, ec_text(d->doc.name), number, number);
     }
     return ec_finish(r, path, temp);
