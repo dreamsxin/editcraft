@@ -365,26 +365,23 @@ static void ec_scan_folders(ec_app *a) {
     a->output.list.selected = a->output.count ? 0 : -1;
 }
 
-static void ec_output_jump(ec_app *a, int index) {
-    const ec_output_row *row;
+static bool ec_jump_location(ec_app *a, const ec_output_row *row) {
     ec_document *d;
     size_t line, pos;
     char *full;
     int existing = -1;
-    if (index < 0 || index >= a->output.count) return;
-    row = &a->output.rows[index];
-    if (!row->path) return;
+    if (!row->path) return false;
     full = ec_host_full_path(row->path);
     for (int i = 0; i < a->count; i++) {
         const char *path = a->docs[i].doc.path;
-        char *candidate = path && full ? ec_host_full_path(path) : NULL;
-        bool same = path && (strcmp(row->path, path) == 0 || (candidate && strcmp(full, candidate) == 0));
-        free(candidate);
-        if (same) { existing = i; break; }
+        if (path && ec_host_filechange_same_path(path, full ? full : row->path)) { existing = i; break; }
     }
     if (existing >= 0) ec_app_activate(a, existing);
-    else if (!ec_app_open(a, full ? full : row->path)) { free(full); return; }
+    else if (!ec_app_open(a, full ? full : row->path)) { free(full); return false; }
     free(full);
+    a->output.list.owner = 0;
+    a->editor_focus_request = true;
+    if (!row->line) return true;                   /* a path alone keeps the saved caret */
     d = &a->docs[a->active];
     line = (size_t)(row->line - 1);
     if (line >= ec_doc_line_count(&d->doc)) line = ec_doc_line_count(&d->doc) - 1;
@@ -395,8 +392,68 @@ static void ec_output_jump(ec_app *a, int index) {
     }
     ec_view_select(&d->view, pos, pos);
     ec_view_center(&d->view);
-    a->output.list.owner = 0;
-    a->editor_focus_request = true;
+    return true;
+}
+
+static bool ec_output_jump(ec_app *a, int index) {
+    return index >= 0 && index < a->output.count && ec_jump_location(a, &a->output.rows[index]);
+}
+
+bool ec_go_to_file(ec_app *a, bool output_focused) {
+    if (output_focused) return ec_output_jump(a, a->output.list.selected);
+    if (a->active < 0 || a->active >= a->count) return false;
+    ec_document *d = &a->docs[a->active];
+    ec_view *v = &d->view;
+    size_t start, end;
+    ec_view_sel(v, &start, &end);
+    bool selected = start != end;
+    if (!selected) {
+        size_t line = ec_view_caret_line(v);
+        start = ec_doc_line_start(v->doc, line);
+        end = start + ec_view_line_len(v, line);
+    }
+    while (start < end && isspace((unsigned char)ec_doc_char(v->doc, start))) start++;
+    while (end > start && isspace((unsigned char)ec_doc_char(v->doc, end - 1))) end--;
+    char *text = ec_doc_slice(v->doc, start, end);
+    if (!text) return false;
+    ec_location loc = { 0 };
+    ec_output_row row = { 0 };
+    char *relative = NULL;
+    bool ok = false;
+    if (!*text || strlen(text) != end - start || strpbrk(text, "\r\n")) goto invalid;
+    if (ec_output_parse(text, &loc)) {
+        row.path = loc.path;
+        row.line = loc.line;
+        row.column = loc.column;
+    } else {
+        if (!selected) goto invalid;
+        row.path = text;
+        if (end - start >= 2 && text[0] == '"' && text[end - start - 1] == '"') {
+            row.path++;
+            text[end - start - 1] = 0;
+        }
+        if (!*row.path) goto invalid;
+    }
+    bool absolute = ec_sep(row.path[0]);
+#ifdef _WIN32
+    if (row.path[1] == ':') absolute = true;
+#endif
+    if (!absolute && d->doc.path && !d->remote) {
+        const char *name = ec_path_name(d->doc.path);
+        char *parent = ec_copy_span(d->doc.path, (size_t)(name - d->doc.path));
+        relative = parent ? ec_path_join(parent, row.path) : NULL;
+        free(parent);
+        if (!relative) goto done;
+        row.path = relative;
+    }
+    ok = ec_jump_location(a, &row);
+    goto done;
+invalid:
+    ec_app_statusf(a, "Select a file name or place the caret on an output line with a file and line number.");
+done:
+    free(relative);
+    free(text);
+    return ok;
 }
 
 void ec_workspace_pending(ec_app *a) {

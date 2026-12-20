@@ -61,6 +61,7 @@ add_library(editcraft_core STATIC
     src/core/ec_view_column.c
     src/core/ec_view_lines.c
     src/core/ec_view_text.c
+    src/core/ec_view_utilities.c
     src/core/ec_syntax.c
     src/core/ec_syntax_lex.c
     src/core/ec_view_match.c
@@ -86,6 +87,7 @@ add_library(editcraft_app STATIC
     src/app/commands.c
     src/app/chrome.c
     src/app/editor.c
+    src/app/copy_html.c
     src/app/filetype.c
     src/app/find.c
     src/app/workspace.c

@@ -145,8 +145,12 @@ static size_t ec__content(const ec_doc *d, size_t line) {
 static bool ec__buf_room(ec__buf *b, size_t used, size_t need) {
     size_t cap = b->cap;
     char *q;
+    if (need >= SIZE_MAX - used) return false;
     if (used + need + 1 <= b->cap) return true;
-    while (cap < used + need + 1) cap *= 2;
+    while (cap < used + need + 1) {
+        if (cap > SIZE_MAX / 2) { cap = used + need + 1; break; }
+        cap *= 2;
+    }
     q = b->heap ? (char *)realloc(b->p, cap) : (char *)malloc(cap);
     if (!q) return false;
     if (!b->heap && used) memcpy(q, b->p, used);
@@ -464,6 +468,34 @@ char *ec_search_replacement(const ec_matcher *m, const char *text, size_t len, s
         char *copy = ec__dupn(out.p, w);
         return copy;
     }
+}
+
+char *ec_search_filter(const ec_matcher *m, const char *text, size_t len, const char *replacement, size_t *out_len) {
+    ec__buf out;
+    size_t used = 0, rep_len = strlen(replacement);
+    if (!m->ok) return NULL;
+    ec__buf_init(&out);
+    for (size_t start = 0; start < len;) {
+        size_t end = start, from = 0, pos, n;
+        while (end < len && text[end] != '\r' && text[end] != '\n') end++;
+        const char *line = text + start;
+        while (ec_search_text(m, line, end - start, from, &pos, &n, NULL, NULL, 0)) {
+            size_t count = 0;
+            char *r = ec_search_replacement(m, line, end - start, pos, n, replacement, rep_len, &count);
+            bool ok = r && ec__put(&out, line + from, pos - from, &used) && ec__put(&out, r, count, &used);
+            free(r);
+            if (!ok) { ec__buf_free(&out); return NULL; }
+            from = pos + n;
+        }
+        int term;
+        ec_eol_at(text, len, end, &term);
+        end += (size_t)term;
+        if (!ec__put(&out, line + from, end - start - from, &used)) { ec__buf_free(&out); return NULL; }
+        start = end;
+    }
+    out.p[used] = 0;
+    *out_len = used;
+    return out.heap ? out.p : ec__dupn(out.p, used);
 }
 
 size_t ec_view_replace_all(ec_view *v, const ec_matcher *m, const char *replacement, size_t rep_len, bool in_selection) {

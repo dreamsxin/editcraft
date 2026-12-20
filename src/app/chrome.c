@@ -25,7 +25,7 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_GO_CLIPTEXT_LIST: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
     case EC_VIEW_GO_DRIVE_LIST: case EC_VIEW_GO_CUSTOM_FILTER:
     case EC_VIEW_FUNCTION_LIST: case EC_SEARCH_GO_FUNCTION_LIST:
-    case EC_TOOLS_PREFERENCES: case EC_EDIT_FIXED_COLUMN_PASTE:
+    case EC_TOOLS_PREFERENCES: case EC_EDIT_FIXED_COLUMN_PASTE: case EC_EDIT_AUTO_INDENT_ON_PASTE:
     case EC_SEARCH_FIND_IN_FILES: case EC_VIEW_OUTPUT_WINDOW: case EC_VIEW_GO_OUTPUT_WINDOW:
     case EC_FILE_PRINT_SETUP: case EC_VIEW_PRINTER_MIRROR: case EC_VIEW_PRINTER_FONT:
         return true;
@@ -37,6 +37,9 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_FILE_NEW_TEMPLATE: return a->prefs.templates.count > 0;
     /* with nothing selected they take the current line, unless Copy on Selection Only is on */
     case EC_EDIT_CUT: return doc && !ro && (sel || !a->copy_on_selection_only);
+    case EC_FILE_GO_TO_FILE: return doc || (a->output.show && a->output.list.selected >= 0);
+    case EC_EDIT_SELECT_WORD_ALL: return doc;
+    case EC_EDIT_COPY_AS_HTML: return doc && ec_view_has_sel(&d->view) && ec_view_word_count(&d->view) <= 1;
     case EC_FILE_OPEN_HEADER: return ec_app_has_header_source(d);
     case EC_EDIT_COPY_URL: return doc;
     case EC_EDIT_COPY: return doc && (sel || !a->copy_on_selection_only);
@@ -60,6 +63,12 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_VIEW_IN_BROWSER: case EC_VIEW_IN_BROWSER_2: case EC_VIEW_IN_BROWSER_3: case EC_VIEW_IN_BROWSER_4:
     case EC_SEARCH_GO_LINE: case EC_SEARCH_GO_COLUMN: case EC_SEARCH_GO_URL:
         return doc;
+    case EC_SEARCH_GO_BACK_ENABLE: case EC_EDIT_EXTEND_NUMBER_SELECTION: return true;
+    case EC_SEARCH_GO_BACK: case EC_SEARCH_GO_FORWARD:
+        return ec_navigation_available(a, cmd == EC_SEARCH_GO_FORWARD);
+    case EC_TOOLS_SUM: return sel && !d->hex;
+    case EC_EDIT_JOIN_LINES_SPACES: case EC_EDIT_REVERSE_LINES:
+        return doc && !ro && ec_view_word_count(&d->view) <= 1;
     case EC_TOOLS_SORT: case EC_DOC_FORMAT_CHANGE:                   /* they change the text */
         return doc && !ro;
     case EC_DOC_ENCODING_CONVERT: case EC_FILE_SAVE_COPY_AS: case EC_DOC_ENCODING_CONVERT_MULTIPLE:
@@ -75,7 +84,10 @@ static bool ec_can_run(ec_app *a, int cmd) {
         return doc && !ro && ec_app_comment_prefix(d) != NULL;
     case EC_EDIT_DUPLICATE_CHAR: return doc && !ro && ec_view_caret_line(&d->view) > 0;
     case EC_EDIT_FILL_SELECTION: case EC_EDIT_DUPLICATE_SELECTION: return sel && !ro;
-    case EC_EDIT_PASTE_AS_COLUMN: return doc && !ro;
+    case EC_EDIT_STRIP_HTML: case EC_EDIT_ANSI_TO_ENTITY: case EC_EDIT_ENTITY_TO_ANSI:
+    case EC_EDIT_JSON_BEAUTIFY: case EC_EDIT_JSON_UNESCAPE:
+        return doc && !ro && d->doc.len && ec_view_word_count(&d->view) <= 1;
+    case EC_EDIT_PASTE_WITH_FILTER: case EC_EDIT_PASTE_AS_COLUMN: return doc && !ro;
     case EC_EDIT_CHAR_CODE: return doc && !ec_view_virtual_cells(&d->view) && d->view.caret < d->doc.len;
     case EC_SEARCH_MARKER_TOGGLE: case EC_SEARCH_MARKER_CLEAR_ALL: case EC_SEARCH_MARKER_INVERT:
     case EC_SEARCH_MARKER_NEXT: case EC_SEARCH_MARKER_PREV: case EC_SEARCH_MARKER_LIST:
@@ -135,7 +147,10 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_VIEW_LINE_NUMBER: return a->show_line_numbers;
     case EC_VIEW_RULER: return a->show_ruler;
     case EC_EDIT_ALLOW_VIRTUAL_SPACE: return a->allow_virtual_space;
+    case EC_EDIT_AUTO_INDENT_ON_PASTE: return a->indent_on_paste;
     case EC_EDIT_FIXED_COLUMN_PASTE: return a->fixed_column_paste;
+    case EC_EDIT_EXTEND_NUMBER_SELECTION: return a->extend_number;
+    case EC_SEARCH_GO_BACK_ENABLE: return a->navigation.enabled;
     case EC_EDIT_LOCK_INSERT_MODE: return a->lock_insert;
     case EC_EDIT_ALLOW_DRAG_DROP: return a->allow_drag_drop;
     case EC_EDIT_COPY_ON_MOUSE_SELECT: return a->copy_on_mouse_select;

@@ -172,13 +172,14 @@ bool ec_view_map_lines(ec_view *v, ec_view_line_op op) {
         if (l1 >= l2) return false;
     }
     count = l2 - l1 + 1;
-    if (count > 65535) return false;                 /* the duplicate search orders the lines by a 16 bit offset */
+    if (!reverse && count > 65535) return false;     /* the duplicate search orders the lines by a 16 bit offset */
     caret_line = ec_view_caret_line(v);
     caret_col = ec_view_col(v, v->caret);
     new_line = l1;
     for (size_t l = l1; l <= l2; l++) { size_t len = ec_view_line_len(v, l); if (len > longest) longest = len; }
     if (longest > ((size_t)-1 - 128) / 64) return false;
-    scratch = (char *)malloc(longest * (size_t)ec__tabs(v) + 128);   /* room for any rewrite of any of these lines */
+    if (!ec__reserve(&content, longest + 1)) return false;
+    scratch = (char *)malloc(reverse ? longest + 1 : longest * (size_t)ec__tabs(v) + 128);
     if (!scratch) goto done;
     if (op == EC_LINES_DROP_DUPLICATES) {            /* lines of one hash are made to sit next to each other */
         hashes = (uint32_t *)malloc(count * sizeof *hashes);
@@ -215,7 +216,9 @@ bool ec_view_map_lines(ec_view *v, ec_view_line_op op) {
         }
         if (drop) continue;
         len = ec__rewrite(v, op, content.p, len, scratch);
-        if (!ec__put(&out, scratch, len) || !ec__put_break(v, &out, l)) goto done;
+        /* In reverse order only the contents move. In particular a last line
+         * without a terminator still needs a separator in its new position. */
+        if (!ec__put(&out, scratch, len) || !ec__put_break(v, &out, reverse ? l1 + step : l)) goto done;
         kept++;
     }
     if (new_line >= l1 + kept) new_line = l1 + kept - 1;              /* its line was dropped and nothing came after it */
@@ -289,7 +292,7 @@ done:
 
 /* the lines of the selection become one line; without a selection, the
  * caret's line and the one below it. The caret goes where they were joined. */
-bool ec_view_join_lines(ec_view *v) {
+static bool ec__join_lines(ec_view *v, bool spaces) {
     ec_doc *d = v->doc;
     size_t l1, l2, first = 0, start;
     bool ok = false;
@@ -299,8 +302,15 @@ bool ec_view_join_lines(ec_view *v) {
     if (l1 == l2) { if (l2 + 1 >= ec_doc_line_count(d)) return false; l2++; }
     start = ec_doc_line_start(d, l1);
     for (size_t l = l1; l <= l2; l++) {
+        size_t skip = 0;
+        if (!ec__reserve(&content, ec_view_line_len(v, l) + 1)) goto done;
         size_t len = ec__read(v, l, &content);
-        if (!ec__put(&out, content.p, len)) goto done;
+        if (spaces) {
+            if (l != l1) while (skip < len && (content.p[skip] == ' ' || content.p[skip] == '\t')) skip++;
+            if (l != l2) while (len > skip && (content.p[len - 1] == ' ' || content.p[len - 1] == '\t')) len--;
+            if (out.n && len > skip && !ec__put(&out, " ", 1)) goto done;
+        }
+        if (!ec__put(&out, content.p + skip, len - skip)) goto done;
         if (l == l1) first = len;
     }
     if (!ec__put_break(v, &out, l2)) goto done;      /* the last of them keeps the line break it had */
@@ -310,6 +320,9 @@ done:
     free(out.p);
     return ok;
 }
+
+bool ec_view_join_lines(ec_view *v) { return ec__join_lines(v, false); }
+bool ec_view_join_lines_spaces(ec_view *v) { return ec__join_lines(v, true); }
 
 /* every line break of the document becomes the given kind; new lines take it too */
 bool ec_view_set_eol(ec_view *v, ec_eol eol) {

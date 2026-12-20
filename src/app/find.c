@@ -21,7 +21,7 @@ static bool ec_cui_regex(const char *pattern, size_t pattern_len, bool case_sens
                          size_t *pos, size_t *match_len, size_t *group_start, size_t *group_end, size_t groups, const char **error) {
     char pat[512];
     cui_regex_match m;
-    int r, k, n = groups < CUI_REGEX_GROUPS ? (int)groups : CUI_REGEX_GROUPS;
+    int r, k;
     memset(&m, 0, sizeof m);
     if (error) *error = NULL;
     if (pattern_len >= sizeof pat) {
@@ -41,9 +41,11 @@ static bool ec_cui_regex(const char *pattern, size_t pattern_len, bool case_sens
     }
     *pos = (size_t)m.start;
     *match_len = (size_t)(m.end - m.start);
-    for (k = 0; k < n; k++) {                       /* the tagged expressions, as the core counts them */
-        if (group_start) group_start[k] = m.group_start[k] < 0 ? 0 : (size_t)m.group_start[k];
-        if (group_end) group_end[k] = m.group_end[k] < 0 ? EC_FIND_NONE : (size_t)m.group_end[k];
+    /* CUI slot 0 is the full match. The core supplies it separately and
+     * expects the first parenthesized expression in output slot 0. */
+    for (k = 0; (size_t)k < groups && k < m.groups && k + 1 < CUI_REGEX_GROUPS; k++) {
+        if (group_start) group_start[k] = m.group_start[k + 1] < 0 ? 0 : (size_t)m.group_start[k + 1];
+        if (group_end) group_end[k] = m.group_end[k + 1] < 0 ? EC_FIND_NONE : (size_t)m.group_end[k + 1];
     }
     return true;
 }

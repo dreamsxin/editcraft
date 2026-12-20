@@ -81,6 +81,10 @@ void ec_search_each_word(const char *text, size_t len, ec_search_word_fn fn, voi
 char *ec_search_replacement(const ec_matcher *m, const char *text, size_t len, size_t pos, size_t n,
                             const char *replacement, size_t rep_len, size_t *out_len);
 
+/* Filter a copy line by line without changing the clipboard or a document.
+ * The caller owns the NUL-terminated result, including an empty one. */
+char *ec_search_filter(const ec_matcher *m, const char *text, size_t len, const char *replacement, size_t *out_len);
+
 /* Replace All: every match in the document, or within the selection when
  * there is one and `in_selection`. One undo step; the caret and the
  * selection keep their places. Returns how many were replaced. */

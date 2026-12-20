@@ -106,6 +106,7 @@ void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
     ec_view_init(v, d);
     ec_view_set_virtual_space(v, a->allow_virtual_space);
     v->fixed_column_paste = a->fixed_column_paste;
+    v->indent_on_paste = a->indent_on_paste;
     v->clip.user = NULL;
     v->clip.get = ec_clip_get;
     v->clip.set = ec_clip_set;
@@ -114,7 +115,7 @@ void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 /* the dialogs a command opens (step 1 of a frame), by the flags they set */
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
-    return a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
+    return a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
         || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open || a->print.dialog
         || a->winlist.open || a->datetime.open || a->help.open || a->directories.open || a->cliptext.dialog || ec_uploads_dialog_open(a) ||
         a->ask == EC_ASK_RELOAD_WORKSPACE || ec_user_tools_dialog_open(a) || ec_filechanges_dialog_open(a) || ec_record_dialog_open(a);
@@ -125,6 +126,85 @@ void ec_app_activate(ec_app *a, int index) {
     a->last_active = a->active;
     a->active = index;
     a->split_placing.on = a->split_placing.dragging = false;   /* a bar placed in the document left is placed no more */
+}
+
+/* Navigation remembers identities rather than tab indices. Updating the current
+ * position for typing and arrow keys avoids a history entry for every byte. */
+static void ec_nav_track(ec_app *a, bool ordinary_move) {
+    ec_navigation *nav = &a->navigation;
+    const ec_document *d = ec_current(a);
+    if (!nav->enabled || !d || d->hex || a->print.preview || a->ask != EC_ASK_NONE || a->workspace_session.reload) return;
+    ec_nav_place here = { d->serial, d->doc.edit_seq, d->view.caret, d->view.anchor };
+    if (nav->count) {
+        ec_nav_place *last = &nav->places[nav->current];
+        if (last->serial == here.serial) {
+            if (last->seq == here.seq && last->caret == here.caret && last->anchor == here.anchor) return;
+            if (ordinary_move || last->seq != here.seq || last->caret == here.caret) {
+                if (last->seq != here.seq) nav->count = nav->current + 1;
+                *last = here;
+                return;
+            }
+        }
+        nav->count = nav->current + 1;
+    }
+    if (nav->count == EC_NAV_MAX) {
+        memmove(nav->places, nav->places + 1, (EC_NAV_MAX - 1) * sizeof *nav->places);
+        nav->count--;
+    }
+    nav->current = nav->count++;
+    nav->places[nav->current] = here;
+}
+
+/* Skip closed and reloaded documents. Never interpret an old byte offset as
+ * an insertion point inside a UTF-8 sequence or a CRLF pair. */
+static size_t ec_nav_pos(const ec_doc *doc, size_t pos) {
+    if (pos >= doc->len) return doc->len;
+    while (pos && ((unsigned char)ec_doc_char(doc, pos) & 0xc0) == 0x80) pos--;
+    if (pos && ec_doc_char(doc, pos) == '\n' && ec_doc_char(doc, pos - 1) == '\r') pos--;
+    return pos;
+}
+
+static int ec_nav_target(const ec_app *a, bool forward, int *slot) {
+    const ec_navigation *nav = &a->navigation;
+    if (!nav->enabled || !nav->count || a->print.preview || a->active < 0 || a->active >= a->count || a->docs[a->active].hex) return -1;
+    int step = forward ? 1 : -1;
+    for (int i = nav->current + step; i >= 0 && i < nav->count; i += step) {
+        const ec_nav_place *p = &nav->places[i];
+        for (int k = 0; k < a->count; k++) {
+            const ec_document *d = &a->docs[k];
+            if (d->serial != p->serial || d->hex) continue;
+            if (k == a->active && d->view.caret == ec_nav_pos(&d->doc, p->caret) &&
+                d->view.anchor == ec_nav_pos(&d->doc, p->anchor)) break;
+            *slot = i;
+            return k;
+        }
+    }
+    return -1;
+}
+
+bool ec_navigation_available(const ec_app *a, bool forward) {
+    int slot;
+    return ec_nav_target(a, forward, &slot) >= 0;
+}
+
+static bool ec_nav_go(ec_app *a, bool forward) {
+    int slot = 0;
+    ec_navigation *nav = &a->navigation;
+    if (!nav->enabled) { ec_status(a, "Enable Go Back/Forward first."); return false; }
+    ec_nav_track(a, false);
+    int index = ec_nav_target(a, forward, &slot);
+    if (index < 0) { ec_status(a, forward ? "No later location." : "No earlier location."); return false; }
+    ec_app_activate(a, index);
+    ec_document *d = &a->docs[index];
+    ec_nav_place *p = &nav->places[slot];
+    ec_view_column_clear(&d->view);
+    ec_view_select(&d->view, ec_nav_pos(&d->doc, p->anchor), ec_nav_pos(&d->doc, p->caret));
+    ec_folding_reveal(&d->view);
+    ec_view_center(&d->view);
+    nav->current = slot;
+    *p = (ec_nav_place){ d->serial, d->doc.edit_seq, d->view.caret, d->view.anchor };
+    a->editor_focus_request = true;
+    return true;
 }
 
 /* where an index into the documents points once the tab `from` has moved to `to` */
@@ -900,6 +980,7 @@ bool ec_app_column_blocks(const ec_view *v, int cmd) {
     case EC_EDIT_DELETE_TO_END_LINE: case EC_EDIT_DELETE_WORD_BACK:
     case EC_EDIT_DELETE_DUPLICATED_LINES: case EC_EDIT_DELETE_BLANK_LINES:
     case EC_EDIT_TRIM_TRAILING: case EC_EDIT_TABS_TO_SPACES: case EC_EDIT_SPACES_TO_TABS:
+    case EC_EDIT_JOIN_LINES_SPACES: case EC_EDIT_REVERSE_LINES:
     case EC_EDIT_LEADING_SPACES_TO_TABS: case EC_EDIT_REMOVE_LEADING: case EC_EDIT_JOIN_LINES:
     case EC_EDIT_INCREASE_INDENT: case EC_EDIT_DECREASE_INDENT:
     case EC_EDIT_UPPER: case EC_EDIT_LOWER: case EC_EDIT_INVERT_CASE: case EC_EDIT_CAPITALIZE:
@@ -908,6 +989,9 @@ bool ec_app_column_blocks(const ec_view *v, int cmd) {
     case EC_EDIT_LINE_COMMENT: case EC_EDIT_LINE_COMMENT_INDENT: case EC_EDIT_LINE_UNCOMMENT:
     case EC_EDIT_ALIGN_LEFT: case EC_EDIT_ALIGN_CENTER: case EC_EDIT_ALIGN_RIGHT: case EC_EDIT_ALIGN_EQUAL_SIGNS:
     case EC_EDIT_BASE64_ENCODE: case EC_EDIT_BASE64_DECODE: case EC_EDIT_URL_ENCODE: case EC_EDIT_URL_DECODE:
+    case EC_EDIT_STRIP_HTML: case EC_EDIT_ANSI_TO_ENTITY: case EC_EDIT_ENTITY_TO_ANSI:
+    case EC_EDIT_JSON_BEAUTIFY: case EC_EDIT_JSON_UNESCAPE:
+    case EC_FILE_GO_TO_FILE: case EC_EDIT_SELECT_WORD_ALL: case EC_EDIT_COPY_AS_HTML:
     case EC_EDIT_CHARACTER_COUNT:
         return true;
     default:
@@ -990,6 +1074,14 @@ bool ec_app_run(ec_app *a, int cmd) {
         if (!d) return false;
         ec_functions_command(a, cmd); break;
     case EC_SEARCH_FIND_IN_FILES: ec_find_files_open(a, NULL); break;
+    case EC_SEARCH_GO_BACK_ENABLE:
+        a->navigation.enabled = !a->navigation.enabled;
+        a->navigation.count = a->navigation.current = 0;
+        ec_nav_track(a, false);
+        ec_app_statusf(a, "Go Back/Forward %s.", a->navigation.enabled ? "enabled" : "disabled");
+        break;
+    case EC_SEARCH_GO_BACK: case EC_SEARCH_GO_FORWARD:
+        return ec_nav_go(a, cmd == EC_SEARCH_GO_FORWARD);
     case EC_SEARCH_GO_LINE: if (d) ec_go_line_open(a); break;
     case EC_SEARCH_GO_COLUMN: if (d) ec_go_column_open(a); break;
     case EC_VIEW_OUTPUT_WINDOW:
@@ -1036,6 +1128,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_FILE_SAVE_ALL: ec_save_all(a); break;
     case EC_FILE_SAVE_COPY_AS: done = ec_app_save_copy(a, a->active); break;
     case EC_FILE_SAVE_AS: done = ec_save_document(a, a->active, true, true); break;
+    case EC_FILE_GO_TO_FILE: done = ec_go_to_file(a, a->output.show && ec_row_list_has_input(ec_ui, &a->output.list)); break;
     case EC_FILE_OPEN_HEADER: done = ec_open_header(a, d); break;
     case EC_FILE_COPY_NAME:
         if (d && d->doc.path) { cui_set_clipboard_text(ec_ui, d->doc.path); ec_app_statusf(a, "Copied %s", d->doc.path); }
@@ -1074,6 +1167,10 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_REDO_ALL: for (; v && ec_doc_can_redo(&d->doc);) ec_view_redo(v); break;
     /* With nothing selected, Copy and Cut take the current line, unless Copy on Selection Only is on */
     case EC_EDIT_CUT: done = v && (ec_view_cut(v) || (!a->copy_on_selection_only && ec_view_cut_line(v))); break;
+    case EC_EDIT_COPY_AS_HTML:
+        done = d && ec_copy_as_html(ec_ui, a, d);
+        ec_status(a, done ? "Copied the selection as HTML text." : "Select text to copy as HTML.");
+        break;
     case EC_EDIT_COPY_URL: {
         size_t start = 0, end = 0;
         done = d && !ec_view_virtual_cells(v) && ec_doc_url_at(&d->doc, v->caret, &start, &end);
@@ -1091,6 +1188,28 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_CUT_MARKED_LINES: done = v && ec_view_cut_marked_lines(v); break;
     case EC_EDIT_COPY_MARKED_LINES: done = v && ec_view_copy_marked_lines(v); break;
     case EC_EDIT_INSERT_FILE: done = v && ec_insert_file(a, d); break;
+    case EC_EDIT_AUTO_INDENT_ON_PASTE:
+        a->indent_on_paste = !a->indent_on_paste;
+        for (int i = 0; i < a->count; i++) {
+            a->docs[i].view.indent_on_paste = a->indent_on_paste;
+            if (a->docs[i].split) a->docs[i].other.indent_on_paste = a->indent_on_paste;
+        }
+        ec_app_statusf(a, "Auto Indent on Paste %s.", a->indent_on_paste ? "on" : "off");
+        break;
+    case EC_EDIT_PASTE_WITH_FILTER: {
+        ec_paste_filter *f = &a->paste_filter;
+        if (!d || d->doc.read_only || f->open) return false;
+        f->clipboard = ec_clip_get(NULL);
+        if (!f->clipboard) { ec_status(a, "No text on the clipboard."); return false; }
+        f->generation++;
+        f->serial = d->serial;
+        f->seq = d->doc.edit_seq;
+        f->anchor = v->anchor;
+        f->caret = v->caret;
+        f->error[0] = 0;
+        f->open = true;
+        break;
+    }
     case EC_EDIT_PASTE: done = v && ec_view_paste(v); break;
     case EC_EDIT_DELETE: done = v && ec_view_delete(v); break;
     case EC_EDIT_DELETE_WORD: done = v && ec_view_delete_word(v); break;
@@ -1100,6 +1219,13 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_DELETE_WORD_BACK: done = v && ec_view_delete_word_left(v); break;
     case EC_EDIT_DELETE_DUPLICATED_LINES: done = v && ec_view_map_lines(v, EC_LINES_DROP_DUPLICATES); break;
     case EC_EDIT_DELETE_BLANK_LINES: done = v && ec_view_map_lines(v, EC_LINES_DROP_BLANK); break;
+    case EC_EDIT_SELECT_WORD_ALL: {
+        size_t count = v ? ec_view_select_word_all(v) : 0;
+        done = count != 0;
+        if (done) ec_app_statusf(a, "Selected %zu occurrence(s). Esc returns to one caret.", count);
+        else ec_status(a, "No word selected. Place the caret on a word.");
+        break;
+    }
     case EC_EDIT_SELECT_WORD: if (v) ec_view_select_word(v); break;
     case EC_EDIT_SELECT_LINE: if (v) ec_view_select_line(v); break;
     case EC_EDIT_SELECT_ALL: if (v) ec_view_select_all(v); break;
@@ -1124,6 +1250,15 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_LEADING_SPACES_TO_TABS: done = v && ec_view_map_lines(v, EC_LINES_LEADING_SPACES_TO_TABS); break;
     case EC_EDIT_REMOVE_LEADING: done = v && ec_view_map_lines(v, EC_LINES_STRIP_LEADING); break;
     case EC_EDIT_JOIN_LINES: done = v && ec_view_join_lines(v); break;
+    case EC_EDIT_JOIN_LINES_SPACES: case EC_EDIT_REVERSE_LINES:
+        if (!v || ec_view_word_count(v) > 1) { ec_status(a, "Use one selection or press Esc first."); return false; }
+        done = cmd == EC_EDIT_JOIN_LINES_SPACES ? ec_view_join_lines_spaces(v) : ec_view_map_lines(v, EC_LINES_REVERSE);
+        if (!done) ec_status(a, "No lines changed.");
+        break;
+    case EC_EDIT_EXTEND_NUMBER_SELECTION:
+        a->extend_number = !a->extend_number;
+        ec_app_statusf(a, "Extend Number Selection %s.", a->extend_number ? "on" : "off");
+        break;
     case EC_EDIT_INCREASE_INDENT: done = v && ec_view_indent(v, 1); break;
     case EC_EDIT_DECREASE_INDENT: done = v && ec_view_indent(v, -1); break;
     case EC_EDIT_UPPER: done = v && ec_view_change_case(v, EC_CASE_UPPER); break;
@@ -1210,6 +1345,21 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_ALIGN_CENTER: done = v && ec_view_align(v, EC_ALIGN_CENTER, a->format_col); break;
     case EC_EDIT_ALIGN_RIGHT: done = v && ec_view_align(v, EC_ALIGN_RIGHT, a->format_col); break;
     case EC_EDIT_ALIGN_EQUAL_SIGNS: done = v && ec_view_align(v, EC_ALIGN_EQUAL_SIGNS, 0); break;
+    case EC_EDIT_STRIP_HTML: case EC_EDIT_ANSI_TO_ENTITY: case EC_EDIT_ENTITY_TO_ANSI:
+    case EC_EDIT_JSON_BEAUTIFY: case EC_EDIT_JSON_UNESCAPE: {
+        if (!v || d->doc.read_only) return false;
+        if (ec_view_word_count(v) > 1) { ec_status(a, "Use a single selection or press Esc first."); return false; }
+        ec_view_text_op op = cmd == EC_EDIT_STRIP_HTML ? EC_TEXT_STRIP_HTML :
+                             cmd == EC_EDIT_ANSI_TO_ENTITY ? EC_TEXT_ANSI_TO_ENTITY :
+                             cmd == EC_EDIT_ENTITY_TO_ANSI ? EC_TEXT_ENTITY_TO_ANSI :
+                             cmd == EC_EDIT_JSON_BEAUTIFY ? EC_TEXT_JSON_BEAUTIFY : EC_TEXT_JSON_UNESCAPE;
+        done = ec_view_transform(v, op);
+        if (done) ec_app_statusf(a, "%s completed.", info->label);
+        else if (cmd == EC_EDIT_JSON_BEAUTIFY) ec_status(a, "No change. Check the JSON or its existing formatting.");
+        else if (cmd == EC_EDIT_JSON_UNESCAPE) ec_status(a, "No change. Select a JSON string or escaped text.");
+        else ec_status(a, "No text was converted.");
+        break;
+    }
     case EC_EDIT_BASE64_ENCODE: done = v && ec_view_transform(v, EC_TEXT_BASE64_ENCODE); break;
     case EC_EDIT_BASE64_DECODE: done = v && ec_view_transform(v, EC_TEXT_BASE64_DECODE); break;
     case EC_EDIT_URL_ENCODE: done = v && ec_view_transform(v, EC_TEXT_URL_ENCODE); break;
@@ -1415,6 +1565,15 @@ bool ec_app_run(ec_app *a, int cmd) {
             else done = ec_reload_file(a, a->active, (ec_enc)-1);
         } else done = false;
         break;
+    case EC_TOOLS_SUM: {
+        char sum[144];
+        size_t count = 0;
+        ec_sum_result result = v && !d->hex ? ec_view_sum(v, sum, sizeof sum, &count) : EC_SUM_EMPTY;
+        done = result == EC_SUM_OK;
+        if (done) ec_app_statusf(a, "Sum: %s (%zu number%s)", sum, count, count == 1 ? "" : "s");
+        else ec_status(a, result == EC_SUM_RANGE ? "Number or sum outside the supported range." : "Select numbers to sum.");
+        break;
+    }
     case EC_TOOLS_SORT: ec_sort_open(a); break;
     case EC_DOC_TYPE_REFRESH:                       /* the syntax files are read again; every document is coloured afresh */
         ec_file_types_reload();
@@ -1603,12 +1762,16 @@ static void ec_run_queue(ec_app *a) {
             if (a->suggest.open && ec_suggest_key(a, e->key)) { /* the list of suggestions takes Up, Down, Enter, Tab and Esc while it is open */ }
             else if (e->key == CUI_KEY_ESCAPE && d && ec_view_column_mode(&d->view) != EC_COLUMN_NONE)
                 ec_view_column_clear(&d->view);
+            else if (e->key == CUI_KEY_ESCAPE && d && ec_view_word_count(&d->view))
+                ec_view_select(&d->view, d->view.caret, d->view.caret);
             else if (e->key == CUI_KEY_ESCAPE && d && ec_view_clip_cancel(&d->view)) { /* leave Cliptext navigation */ }
             else if (e->key == CUI_KEY_ESCAPE && a->find_files.show) a->find_files.show = false;
             else if (e->key == CUI_KEY_ESCAPE && a->find.open) a->find.open = false;   /* the Find panel's own Escape */
             else if (d && !(e->key == CUI_KEY_INSERT && a->lock_insert)) ec_editor_key(&d->view, e->mods, e->key);   /* Lock Insert Mode: the Insert key does nothing */
         }
         else if (d && e->kind == EV_TEXT && e->text) ec_view_type(&d->view, e->text, strlen(e->text));
+        ec_nav_track(a, e->kind == EV_KEY && !(e->mods & CUI_MOD_CTRL) &&
+                        e->key != CUI_KEY_PAGE_UP && e->key != CUI_KEY_PAGE_DOWN);
         free(e->text);
         e->text = NULL;
     }
@@ -1662,6 +1825,66 @@ static void ec_ask_dialog(cui_ctx *ui, ec_app *a) {
         if (a->ask == EC_ASK_RELOAD_WORKSPACE) cui_request_wakeup(ui, 0);
         ec_app_answer(a, answer);
         if (answer == 1) cui_request_wakeup(ui, 0);   /* a remote save can start after this frame's poll */
+    }
+}
+
+static void ec_paste_filter_close(ec_paste_filter *f) {
+    free(f->clipboard);
+    f->clipboard = NULL;
+    f->open = f->pending = false;
+}
+
+static void ec_paste_filter_pending(ec_app *a) {
+    ec_paste_filter *f = &a->paste_filter;
+    ec_document *d = ec_current(a);
+    ec_matcher m;
+    f->pending = false;
+    if (!d || d->serial != f->serial || d->doc.edit_seq != f->seq || d->doc.read_only ||
+        d->view.anchor != f->anchor || d->view.caret != f->caret || a->ask != EC_ASK_NONE) {
+        ec_status(a, "Paste canceled: the destination changed.");
+        ec_paste_filter_close(f);
+        return;
+    }
+    if (!ec_matcher_init(&m, f->pattern, strlen(f->pattern), f->case_sensitive, false, true) || !m.regex) {
+        snprintf(f->error, sizeof f->error, "%s", m.error[0] ? m.error : "Regular expressions unavailable.");
+        return;
+    }
+    size_t len = 0;
+    char *text = ec_search_filter(&m, f->clipboard, strlen(f->clipboard), f->replacement, &len);
+    if (!text || !len || !ec_utf8_valid(text, len)) {
+        snprintf(f->error, sizeof f->error, "%s", !text ? "Could not filter the clipboard." :
+                 !len ? "The filter left no text to paste." : "The result is not valid UTF-8.");
+    } else {
+        bool ok = ec_view_paste_text(&d->view, text, len);
+        ec_status(a, ok ? "Pasted filtered text." : "Could not paste the filtered text.");
+        ec_paste_filter_close(f);
+    }
+    free(text);
+}
+
+static void ec_paste_filter_dialog(cui_ctx *ui, ec_app *a) {
+    ec_paste_filter *f = &a->paste_filter;
+    bool submit = false;
+    a->dialog_open = true;
+    cui_dialog(ui, "Paste with Filter", &f->open, .width = 460,
+               .description = "Replace matches on each line before pasting. The clipboard stays unchanged.") {
+        cui_push_id_int(ui, (int)f->generation);
+        int flags = cui_input(ui, "filter pattern", f->pattern, sizeof f->pattern, .label = "Regular expression",
+                              .error = f->error[0] ? f->error : NULL, .autofocus = true, .select_all = true, .width = CUI_FILL);
+        flags |= cui_input(ui, "filter replacement", f->replacement, sizeof f->replacement, .label = "Replace with",
+                           .placeholder = "Use $1 to $9 for captured text", .width = CUI_FILL);
+        if (cui_checkbox(ui, "Case sensitive", &f->case_sensitive) || (flags & CUI_CHANGED)) f->error[0] = 0;
+        submit = (flags & CUI_SUBMITTED) != 0;
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "Cancel")) f->open = false;
+            if (cui_button(ui, "Paste", .variant = CUI_BUTTON_PRIMARY, .disabled = !f->pattern[0])) submit = true;
+        }
+        cui_pop_id(ui);
+    }
+    if (!f->open) ec_paste_filter_close(f);
+    else if (submit && f->pattern[0]) {
+        f->pending = true;
+        cui_request_wakeup(ui, 0);
     }
 }
 
@@ -1737,6 +1960,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_winlist_pending(a);
     ec_filechanges_pending(ui, a, a->ask == EC_ASK_NONE && !a->menu_open && !a->dialog_open && !ec_dialog_opened(a));
     if (!a->workspace_session.reload && a->ask != EC_ASK_EXIT && !ec_filechanges_dialog_open(a)) ec_app_watch(ui, a);
+    if (a->paste_filter.pending) ec_paste_filter_pending(a);
     if (a->fill_pending) {
         a->fill_pending = false;
         d = ec_current(a);
@@ -1810,6 +2034,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_cliptext_dialogs(ui, a);
     ec_find_marker_list(ui, a);
     ec_preferences_panel(ui, a);
+    if (a->paste_filter.open) ec_paste_filter_dialog(ui, a);
     ec_fill_dialog(ui, a);
     ec_functions_dialog(ui, a);
     ec_doc_options_dialogs(ui, a);
@@ -1826,6 +2051,8 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
                                  a->cliptext.library_selector && a->cliptext.library_selector == cui_focused_id(ui);
     a->field_focused = (cui_wants_keyboard(ui) || clip_selector_focused) && !a->editor_focused;
 
+    /* Dialog jumps, output rows and mouse navigation take effect after the queue. */
+    if (!cui_mouse_down(ui, CUI_MOUSE_LEFT)) ec_nav_track(a, false);
     if (a->inspect.path) ec_inspect_stage(ui, a);
 
     if (a->set_title) {
@@ -1847,6 +2074,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     a->active = a->last_active = a->ask_doc = a->ask_target = a->keep = a->discard = -1;
     a->show_toolbar = a->show_status_bar = a->show_tabs = a->show_line_numbers = a->zoom_ctrl_wheel = true;
     a->show_syntax = a->show_brace = true;
+    a->navigation.enabled = true;
     /* as EditPlus has them at first: the selection can be dragged, URLs are
      * coloured and the indent guide shows; the rest waits to be asked for */
     a->allow_drag_drop = a->show_url = a->show_indent_guide = true;
@@ -1883,6 +2111,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
 }
 
 void ec_app_free(ec_app *a) {
+    ec_paste_filter_close(&a->paste_filter);
     for (int i = 0; i < a->count; i++) {
         ec_view_clip_cancel(&a->docs[i].view);
         ec_view_rows_free(&a->docs[i].view);

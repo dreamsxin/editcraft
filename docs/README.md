@@ -1,7 +1,7 @@
 # EditCraft 产品文档集
 
 > 使用 [CUI](https://github.com/yappologistic/CUI)（MIT，C99 原生界面库）完整复刻 EditPlus（ES-Computing）功能面的桌面文本/代码编辑器。
-> **当前状态（2026-12-20）**　M0、M1 已验收。02 §2 的 P0·M2（31/31）和 P1·M2（44/44）菜单行均已就绪，命令表中有 273/356 个 ID 可用。Windows Debug 与 Release 各通过八套测试。详见 [07 实施路线](07-实施路线.md) §3、§6 的 WP-21、WP-22 和 WP-23。
+> **当前状态（2026-12-20）**　M0、M1 已验收。02 §2 的 P0·M2（31/31）和 P1·M2（44/44）菜单行均已就绪，命令表中有 290/356 个 ID 可用。Windows Debug 与 Release 各通过八套测试。详见 [07 实施路线](07-实施路线.md) §3、§6 的 WP-21、WP-22 和 WP-23。
 >
 > WP-22 覆盖编辑与导航、Suggest、Hex Viewer、Splitter、浏览器预览、打印、代码折叠、键击录制和 FTP 远端编辑。原版 `.mac` 不可导入，真实打印和完整的 macOS/Linux 界面仍待验证。启动时间尚未稳定达到 200 ms 以内。
 

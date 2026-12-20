@@ -339,6 +339,8 @@ bool ec_session_load(ec_app *a) {
             }
             else if (strcmp(ini.key, "virtual_space") == 0) a->allow_virtual_space = ec_flag(ini.value, a->allow_virtual_space);
             /* the switches of the Edit and View menus */
+            else if (strcmp(ini.key, "extend_number") == 0) a->extend_number = ec_flag(ini.value, a->extend_number);
+            else if (strcmp(ini.key, "navigation") == 0) a->navigation.enabled = ec_flag(ini.value, a->navigation.enabled);
             else if (strcmp(ini.key, "lock_insert") == 0) a->lock_insert = ec_flag(ini.value, a->lock_insert);
             else if (strcmp(ini.key, "drag_drop") == 0) a->allow_drag_drop = ec_flag(ini.value, a->allow_drag_drop);
             else if (strcmp(ini.key, "copy_on_mouse_select") == 0) a->copy_on_mouse_select = ec_flag(ini.value, a->copy_on_mouse_select);
@@ -587,6 +589,7 @@ bool ec_session_save(ec_app *a) {
             a->show_ruler ? 1 : 0, a->zoom_ctrl_wheel ? 1 : 0, (int)(a->font_size + 0.5f), kept_active);
     fprintf(f, "virtual_space=%d\nuser_toolbar=%d\nbrowser_toolbar=%d\n", a->allow_virtual_space ? 1 : 0, a->show_user_toolbar ? 1 : 0,
             a->show_browser_toolbar ? 1 : 0);
+    fprintf(f, "extend_number=%d\nnavigation=%d\n", a->extend_number ? 1 : 0, a->navigation.enabled ? 1 : 0);
     fprintf(f, "lock_insert=%d\ndrag_drop=%d\ncopy_on_mouse_select=%d\npaste_on_right_click=%d\ncopy_on_selection_only=%d\n",
             a->lock_insert ? 1 : 0, a->allow_drag_drop ? 1 : 0, a->copy_on_mouse_select ? 1 : 0, a->paste_on_right_click ? 1 : 0,
             a->copy_on_selection_only ? 1 : 0);

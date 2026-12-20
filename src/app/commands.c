@@ -51,7 +51,7 @@
     X(EC_FILE_SVN_USE_TORTOISEGIT, "Use TortoiseGit", G, NULL, 0) \
     X(EC_FILE_SVN_USE_TORTOISESVN, "Use TortoiseSVN", G, NULL, 0) \
     X(EC_FILE_OPEN_HEADER, "Open Header", G, "Ctrl+Shift+H", 1) \
-    X(EC_FILE_GO_TO_FILE, "Go to File", G, "F7", 0) \
+    X(EC_FILE_GO_TO_FILE, "Go to File", G, "F7", 1) \
     X(EC_FILE_CLOSE_OTHERS, "Close Others", G, NULL, 1) \
     X(EC_FILE_RENAME, "Rename", G, NULL, 1) \
     X(EC_FILE_SAVE_COPY_AS, "Save Copy As", G, NULL, 1) \
@@ -92,13 +92,13 @@
     X(EC_EDIT_COLUMN_SELECT, "Column Select", E, "Alt+C", 1) \
     X(EC_EDIT_BEGIN_END_SELECTION, "Begin/End Selection", E, "Alt+Shift+B", 1) \
     X(EC_EDIT_BEGIN_END_COLUMN, "Begin/End Column", E, "Alt+Shift+E", 1) \
-    X(EC_EDIT_SELECT_WORD_ALL, "Select Word All", E, NULL, 0) \
+    X(EC_EDIT_SELECT_WORD_ALL, "Select Word All", E, NULL, 1) \
     X(EC_EDIT_CUT_APPEND, "Cut Append", E, "Ctrl+Shift+C", 1) \
     X(EC_EDIT_COPY_APPEND, "Copy Append", E, "Ctrl+Shift+X", 1) \
     X(EC_EDIT_CUT_MARKED_LINES, "Cut Marked Lines", E, NULL, 1) \
     X(EC_EDIT_COPY_MARKED_LINES, "Copy Marked Lines", E, NULL, 1) \
     X(EC_EDIT_PASTE_AS_COLUMN, "Paste as Column", E, NULL, 1) \
-    X(EC_EDIT_COPY_AS_HTML, "Copy as HTML", E, NULL, 0) \
+    X(EC_EDIT_COPY_AS_HTML, "Copy as HTML", E, NULL, 1) \
     X(EC_EDIT_COPY_URL, "Copy URL", E, NULL, 1) \
     X(EC_EDIT_UNDO_ALL, "Undo All", E, NULL, 1) \
     X(EC_EDIT_REDO_ALL, "Redo All", E, NULL, 1) \
@@ -107,15 +107,15 @@
     X(EC_EDIT_PASTE_ON_RIGHT_CLICK, "Paste on Right Click", E, NULL, 1) \
     X(EC_EDIT_FIXED_COLUMN_PASTE, "Fixed Column Paste", E, NULL, 1) \
     X(EC_EDIT_COPY_ON_SELECTION_ONLY, "Copy on Selection Only", E, NULL, 1) \
-    X(EC_EDIT_AUTO_INDENT_ON_PASTE, "Auto Indent on Paste", E, NULL, 0) \
-    X(EC_EDIT_PASTE_WITH_FILTER, "Paste with Filter", E, NULL, 0) \
+    X(EC_EDIT_AUTO_INDENT_ON_PASTE, "Auto Indent on Paste", E, NULL, 1) \
+    X(EC_EDIT_PASTE_WITH_FILTER, "Paste with Filter", E, NULL, 1) \
     X(EC_EDIT_TRIM_TRAILING, "Trim Trailing Spaces", E, NULL, 1) \
     X(EC_EDIT_TABS_TO_SPACES, "Tabs to Spaces", E, NULL, 1) \
     X(EC_EDIT_SPACES_TO_TABS, "Spaces to Tabs", E, NULL, 1) \
     X(EC_EDIT_LEADING_SPACES_TO_TABS, "Leading Spaces to Tabs", E, NULL, 1) \
     X(EC_EDIT_REMOVE_LEADING, "Remove Leading Spaces", E, NULL, 1) \
     X(EC_EDIT_JOIN_LINES, "Join Lines", E, "Ctrl+Shift+J", 1) \
-    X(EC_EDIT_JOIN_LINES_SPACES, "Join Lines with Spaces", E, NULL, 0) \
+    X(EC_EDIT_JOIN_LINES_SPACES, "Join Lines with Spaces", E, NULL, 1) \
     X(EC_EDIT_SPLIT_LINES, "Split Lines", E, "Ctrl+Shift+K", 1) \
     X(EC_EDIT_REFORMAT, "Reformat", E, "Ctrl+Shift+R", 1) \
     X(EC_EDIT_INCREASE_INDENT, "Increase Indent", E, "Ctrl+I", 1) \
@@ -149,13 +149,13 @@
     X(EC_EDIT_TIME, "Time", E, "Ctrl+M", 1) \
     X(EC_EDIT_TIME_LONG, "Time Long", E, "Ctrl+Shift+M", 1) \
     X(EC_EDIT_CUSTOMIZE_DATE_TIME, "Customize Date/Time", E, NULL, 1) \
-    X(EC_EDIT_STRIP_HTML, "Strip HTML Tags", E, "Ctrl+Shift+P", 0) \
-    X(EC_EDIT_ANSI_TO_ENTITY, "Ansi to HTML Entity", E, NULL, 0) \
-    X(EC_EDIT_ENTITY_TO_ANSI, "HTML Entity to Ansi", E, NULL, 0) \
+    X(EC_EDIT_STRIP_HTML, "Strip HTML Tags", E, "Ctrl+Shift+P", 1) \
+    X(EC_EDIT_ANSI_TO_ENTITY, "Ansi to HTML Entity", E, NULL, 1) \
+    X(EC_EDIT_ENTITY_TO_ANSI, "HTML Entity to Ansi", E, NULL, 1) \
     X(EC_EDIT_HTML_TIDY_HTML, "HTML Tidy (HTML)", E, NULL, 0) \
     X(EC_EDIT_HTML_TIDY_XML, "HTML Tidy (XML)", E, NULL, 0) \
-    X(EC_EDIT_JSON_BEAUTIFY, "JSON Beautifier", E, NULL, 0) \
-    X(EC_EDIT_JSON_UNESCAPE, "JSON Unescape", E, NULL, 0) \
+    X(EC_EDIT_JSON_BEAUTIFY, "JSON Beautifier", E, NULL, 1) \
+    X(EC_EDIT_JSON_UNESCAPE, "JSON Unescape", E, NULL, 1) \
     X(EC_EDIT_TRANSPOSE, "Transpose", E, "Ctrl+T", 1) \
     X(EC_EDIT_DUPLICATE_LINE, "Duplicate Line", E, "Ctrl+J", 1) \
     X(EC_EDIT_DUPLICATE_CHAR, "Duplicate Char", E, "Ctrl+-", 1) \
@@ -163,12 +163,12 @@
     X(EC_EDIT_SET_MARKER_DUP_LINES, "Set Marker Dup Lines", E, NULL, 1) \
     X(EC_EDIT_MOVE_UP, "Move Up", E, "Alt+Shift+Up", 1) \
     X(EC_EDIT_MOVE_DOWN, "Move Down", E, "Alt+Shift+Down", 1) \
-    X(EC_EDIT_REVERSE_LINES, "Reverse Lines", E, NULL, 0) \
+    X(EC_EDIT_REVERSE_LINES, "Reverse Lines", E, NULL, 1) \
     X(EC_EDIT_CHAR_CODE, "Char Code", E, NULL, 1) \
     X(EC_EDIT_LOCK_INSERT_MODE, "Lock Insert Mode", E, NULL, 1) \
     X(EC_EDIT_ALLOW_DRAG_DROP, "Allow Drag & Drop", E, NULL, 1) \
     X(EC_EDIT_QUICK_INSERT, "Enable Quick Insert", E, NULL, 0) \
-    X(EC_EDIT_EXTEND_NUMBER_SELECTION, "Extend Number Selection", E, NULL, 0) \
+    X(EC_EDIT_EXTEND_NUMBER_SELECTION, "Extend Number Selection", E, NULL, 1) \
     X(EC_EDIT_CHARACTER_COUNT, "Character Count", E, NULL, 1) \
     X(EC_EDIT_ALLOW_VIRTUAL_SPACE, "Allow Virtual Space", E, NULL, 1) \
     X(EC_EDIT_HEX_VIEWER, "Hex Viewer", E, NULL, 1) \
@@ -231,9 +231,9 @@
     X(EC_SEARCH_GO_LINE, "Go to Line/Offset", E, "Ctrl+G", 1) \
     X(EC_SEARCH_GO_COLUMN, "Go to Column", E, "Ctrl+Shift+G", 1) \
     X(EC_SEARCH_GO_URL, "Go to URL", E, "F8", 1) \
-    X(EC_SEARCH_GO_BACK_ENABLE, "Enable Go Back/Forward", E, NULL, 0) \
-    X(EC_SEARCH_GO_BACK, "Go Back", E, "Alt+,", 0) \
-    X(EC_SEARCH_GO_FORWARD, "Go Forward", E, "Alt+.", 0) \
+    X(EC_SEARCH_GO_BACK_ENABLE, "Enable Go Back/Forward", E, NULL, 1) \
+    X(EC_SEARCH_GO_BACK, "Go Back", E, "Alt+,", 1) \
+    X(EC_SEARCH_GO_FORWARD, "Go Forward", E, "Alt+.", 1) \
     X(EC_SEARCH_MARKER_TOGGLE, "Toggle Marker", E, "F9", 1) \
     X(EC_SEARCH_MARKER_CLEAR_ALL, "Clear All Marker", E, "Ctrl+Shift+F9", 1) \
     X(EC_SEARCH_MARKER_INVERT, "Invert Markers", E, NULL, 1) \
@@ -288,7 +288,7 @@
     X(EC_TOOLS_SET_DIRECTORIES, "Set Directories", G, NULL, 1) \
     X(EC_TOOLS_SPELL_CHECK, "Spell Check", G, NULL, 0) \
     X(EC_TOOLS_SORT, "Sort", G, NULL, 1) \
-    X(EC_TOOLS_SUM, "Sum", G, NULL, 0) \
+    X(EC_TOOLS_SUM, "Sum", G, NULL, 1) \
     X(EC_TOOLS_SPEECH_START, "Start/End Speech", G, NULL, 0) \
     X(EC_TOOLS_SPEECH_PAUSE, "Pause/Resume", G, NULL, 0) \
     X(EC_TOOLS_SPEECH_VOICE, "Select Voice", G, NULL, 0) \

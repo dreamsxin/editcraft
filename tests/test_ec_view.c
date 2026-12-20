@@ -782,6 +782,183 @@ static size_t where(const char *text, const char *sub) {
     return p ? (size_t)(p - text) : (size_t)-1;
 }
 
+static void test_line_and_number_commands(void) {
+    const char *mixed = "one\r\ntwo\nthree";
+    open_doc(mixed);
+    at(where(mixed, "two"));
+    CHECK(ec_view_map_lines(&g_v, EC_LINES_REVERSE) && is_text("three\r\ntwo\none"));
+    CHECK(ec_view_undo(&g_v) && is_text(mixed));
+    ec_view_select(&g_v, strlen(mixed), where(mixed, "two"));
+    CHECK(ec_view_map_lines(&g_v, EC_LINES_REVERSE) && is_text("one\r\nthree\ntwo"));
+    CHECK(ec_view_undo(&g_v) && is_text(mixed));
+    CHECK(ec_view_type(&g_v, "x", 1) && ec_view_undo(&g_v) && is_text(mixed));
+    open_doc("  first  \r\n\tsecond\n\n  中文\t\r\n");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_join_lines_spaces(&g_v) && is_text("  first second 中文\t\r\n"));
+    CHECK(g_v.caret == strlen("  first"));
+    CHECK(ec_view_undo(&g_v));
+    open_doc("a\nb\nc");
+    CHECK(ec_view_join_lines_spaces(&g_v) && is_text("a b\nc"));
+    g_doc.read_only = true;
+    CHECK(!ec_view_join_lines_spaces(&g_v));
+    const char *amounts = "total 1,234.50, -34.5\n.1 .2 +2e2";
+    open_doc(amounts);
+    at(where(amounts, ",234"));
+    CHECK(ec_view_select_number(&g_v) && sel_is(where(amounts, "1,"), where(amounts, ", -")));
+    at(where(amounts, ".50"));
+    CHECK(ec_view_select_number(&g_v) && sel_is(where(amounts, "1,"), where(amounts, ", -")));
+    char sum[150];
+    size_t count;
+    g_doc.read_only = true;
+    ec_view_select(&g_v, strlen(amounts), 0);
+    CHECK(ec_view_sum(&g_v, sum, sizeof sum, &count) == EC_SUM_OK && count == 5 && !strcmp(sum, "1400.3"));
+    CHECK(g_v.anchor == strlen(amounts) && !g_v.caret && !g_doc.modified);
+    open_doc("9007199254740993 -9007199254740992 -1.125");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_sum(&g_v, sum, sizeof sum, &count) == EC_SUM_OK && !strcmp(sum, "-0.125"));
+    open_doc("1,2,3 -6");
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_sum(&g_v, sum, sizeof sum, &count) == EC_SUM_OK && !strcmp(sum, "0"));
+    open_doc("1e1000");
+    CHECK(ec_view_sum(&g_v, sum, sizeof sum, &count) == EC_SUM_EMPTY);
+    ec_view_select_all(&g_v);
+    CHECK(ec_view_sum(&g_v, sum, sizeof sum, &count) == EC_SUM_RANGE);
+    open_doc("foo123.45");
+    at(where("foo123.45", "123"));
+    CHECK(!ec_view_select_number(&g_v));
+    open_doc("aa 12 88\nbb 25 99");
+    ec_view_column_start(&g_v, 0, (int)strlen("aa "));
+    ec_view_column_to(&g_v, 1, (int)strlen("bb 25"));
+    ec_view_column_finish(&g_v);
+    CHECK(ec_view_sum(&g_v, sum, sizeof sum, &count) == EC_SUM_OK && count == 2 && !strcmp(sum, "37"));
+    open_doc("42 42 420");
+    CHECK(ec_view_select_word_all(&g_v) == 2);
+    CHECK(ec_view_sum(&g_v, sum, sizeof sum, &count) == EC_SUM_OK && !strcmp(sum, "84"));
+}
+
+static void test_utilities(void) {
+    const char *html = "before <p title='a>b'>中文<!-- <b> -->&amp;</p> after";
+    open_doc(html);
+    size_t a = where(html, "<p"), b = where(html, " after");
+    ec_view_select(&g_v, b, a);
+    CHECK(ec_view_transform(&g_v, EC_TEXT_STRIP_HTML) && is_text("before 中文&amp; after"));
+    CHECK(ec_view_undo(&g_v) && is_text(html) && g_v.anchor == b && g_v.caret == a);
+    open_doc("2 < 3 > 1<br/>x <unfinished");
+    CHECK(ec_view_transform(&g_v, EC_TEXT_STRIP_HTML) && is_text("2 < 3 > 1x <unfinished"));
+    open_doc("<br>");
+    CHECK(ec_view_transform(&g_v, EC_TEXT_STRIP_HTML) && is_text(""));
+    open_doc("Été ß Ä Ö ü ñ 中文 &amp;");
+    CHECK(ec_view_transform(&g_v, EC_TEXT_ANSI_TO_ENTITY) && is_text("&Eacute;t&eacute; &szlig; &Auml; &Ouml; &uuml; &ntilde; 中文 &amp;"));
+    CHECK(ec_view_transform(&g_v, EC_TEXT_ENTITY_TO_ANSI) && is_text("Été ß Ä Ö ü ñ 中文 &amp;"));
+    open_doc("&#233; &#xC4; &bogus; &#xD800; &ouml");
+    CHECK(ec_view_transform(&g_v, EC_TEXT_ENTITY_TO_ANSI) && is_text("é Ä &bogus; &#xD800; &ouml"));
+    const char *json = "{\"a\":[true,false,null,-0.01E+3],\"b\":{},\"a\":\"\\\",[]\\u0020\"}\r\n";
+    open_doc(json);
+    g_v.tab_size = 2;
+    g_v.use_tabs = false;
+    CHECK(ec_view_transform(&g_v, EC_TEXT_JSON_BEAUTIFY));
+    CHECK(is_text("{\r\n  \"a\": [\r\n    true,\r\n    false,\r\n    null,\r\n    -0.01E+3\r\n  ],\r\n  \"b\": {},\r\n  \"a\": \"\\\",[]\\u0020\"\r\n}\r\n"));
+    CHECK(!ec_view_transform(&g_v, EC_TEXT_JSON_BEAUTIFY));
+    CHECK(ec_view_undo(&g_v) && is_text(json));
+    open_doc("[[],{}]");
+    g_v.use_tabs = true;
+    CHECK(ec_view_transform(&g_v, EC_TEXT_JSON_BEAUTIFY) && is_text("[\n\t[],\n\t{}\n]"));
+    static const char *const bad[] = { "[1,]", "{\"a\":1,}", "true false", "01", "1.e2", "[1e+]", "{a:1}", "[1", "\"\\uD800\"", "\"\\q\"", "\"a\nb\"" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        open_doc(bad[i]);
+        ec_view_select_all(&g_v);
+        CHECK(!ec_view_transform(&g_v, EC_TEXT_JSON_BEAUTIFY) && is_text(bad[i]));
+        CHECK(!ec_doc_can_undo(&g_doc) && !g_doc.modified && sel_is(0, strlen(bad[i])));
+    }
+    open_doc("\"\\u4e2d\\u6587\\n\\uD83D\\uDE00\\t\\/\\\\\\\"\"");
+    CHECK(ec_view_transform(&g_v, EC_TEXT_JSON_UNESCAPE) && is_text("中文\n😀\t/\\\""));
+    open_doc("a\\tb\\nc");
+    CHECK(ec_view_transform(&g_v, EC_TEXT_JSON_UNESCAPE) && is_text("a\tb\nc"));
+    open_doc("\\uDC00");
+    CHECK(!ec_view_transform(&g_v, EC_TEXT_JSON_UNESCAPE) && !ec_doc_can_undo(&g_doc));
+    open_doc("\"\"");
+    CHECK(ec_view_transform(&g_v, EC_TEXT_JSON_UNESCAPE) && is_text(""));
+    open_doc("<b>x</b>");
+    CHECK(ec_view_transform(&g_v, EC_TEXT_STRIP_HTML) && is_text("x"));
+    CHECK(ec_view_undo(&g_v) && is_text("<b>x</b>"));
+    CHECK(ec_view_type(&g_v, "!", 1) && ec_view_undo(&g_v) && is_text("<b>x</b>"));
+    open_doc("<b>x</b>");
+    g_doc.read_only = true;
+    CHECK(!ec_view_transform(&g_v, EC_TEXT_STRIP_HTML) && is_text("<b>x</b>"));
+}
+
+static void test_indent_paste(void) {
+    const char *base = "before\r\n\t  target";
+    open_doc(base);
+    size_t pos = where(base, "target");
+    ec_view_select(&g_v, strlen(base), pos);
+    g_v.indent_on_paste = true;
+    strcpy(g_clip, "  one\n    two\r\n\r  three\n");
+    CHECK(ec_view_paste(&g_v) && is_text("before\r\n\t  one\r\n\t    two\r\n\r\n\t  three\r\n"));
+    CHECK(ec_view_undo(&g_v) && is_text(base) && g_v.anchor == strlen(base) && g_v.caret == pos);
+    strcpy(g_clip, "  single");
+    CHECK(ec_view_paste(&g_v) && is_text("before\r\n\t    single"));
+    CHECK(ec_view_undo(&g_v) && is_text(base));
+    g_v.indent_on_paste = false;
+    strcpy(g_clip, "  one\ntwo");
+    CHECK(ec_view_paste(&g_v) && is_text("before\r\n\t    one\r\ntwo"));
+    open_doc("  call(");
+    at(g_doc.len);
+    g_v.indent_on_paste = true;
+    strcpy(g_clip, "a\n b");
+    CHECK(ec_view_paste(&g_v) && is_text("  call(a\n   b"));
+    CHECK(ec_view_undo(&g_v) && is_text("  call("));
+}
+
+static void test_select_word_all(void) {
+    static const char words[] = "id ID id_ idx\r\nid. id";
+    static const char changed[] = "索引 ID id_ idx\r\n索引. 索引";
+    size_t primary = where(words, "id.");
+    open_doc(words);
+    at(primary);
+    CHECK(ec_view_select_word_all(&g_v) == 3 && sel_is(primary, primary + strlen("id")));
+    CHECK(ec_view_copy(&g_v) && !strcmp(g_clip, "id\r\nid\r\nid"));
+    CHECK(ec_view_type(&g_v, "索引", strlen("索引")) && is_text(changed));
+    CHECK(g_v.caret == where(changed, ". ") && ec_view_word_count(&g_v) == 3);
+    CHECK(ec_view_type(&g_v, "2", strlen("2")) && is_text("索引2 ID id_ idx\r\n索引2. 索引2"));
+    CHECK(ec_view_undo(&g_v) && is_text(changed) && !ec_view_word_count(&g_v));
+    CHECK(ec_view_undo(&g_v) && is_text(words) && sel_is(primary, primary + strlen("id")));
+    CHECK(ec_view_redo(&g_v) && is_text(changed) && g_v.caret == where(changed, ". "));
+    CHECK(ec_view_undo(&g_v) && ec_view_type(&g_v, "X", strlen("X")) && is_text("id ID id_ idx\r\nX. id"));
+    CHECK(ec_view_undo(&g_v) && is_text(words) && g_v.caret <= g_doc.len);
+    CHECK(ec_view_select_word_all(&g_v) == 3);
+    CHECK(ec_view_cut(&g_v) && is_text(" ID id_ idx\r\n. ") && !strcmp(g_clip, "id\r\nid\r\nid"));
+    CHECK(ec_view_undo(&g_v) && is_text(words));
+    open_doc("中文 中文词 中文");
+    at(g_doc.len);
+    CHECK(ec_view_select_word_all(&g_v) == 2);
+    g_doc.read_only = true;
+    CHECK(!ec_view_delete(&g_v) && !ec_view_type(&g_v, "!", 1) && ec_view_word_count(&g_v) == 2);
+    g_doc.read_only = false;
+    strcpy(g_clip, "x");
+    CHECK(ec_view_paste(&g_v) && is_text("x 中文词 x"));
+    at(0);
+    CHECK(!ec_view_word_count(&g_v) && ec_view_select_word_all(&g_v) == 2);
+    CHECK(ec_doc_insert(&g_doc, g_doc.len, "!", 1) && !ec_view_word_count(&g_v));
+    open_doc("id id id");
+    at(g_doc.len);
+    CHECK(ec_view_select_word_all(&g_v) == 3 && ec_view_type(&g_v, "中", strlen("中")));
+    CHECK(ec_view_backspace(&g_v) && is_text("  ") && ec_view_word_count(&g_v) == 3);
+    CHECK(ec_view_delete(&g_v) && is_text("") && ec_view_word_count(&g_v) == 1 && g_v.caret == 0);
+    CHECK(ec_view_undo(&g_v) && is_text("  "));
+    CHECK(ec_view_undo(&g_v) && is_text("中 中 中"));
+    CHECK(ec_view_undo(&g_v) && is_text("id id id"));
+    CHECK(ec_view_select_word_all(&g_v) == 3);
+    strcpy(g_clip, "prefix:");
+    CHECK(ec_view_cut_append(&g_v) && !strcmp(g_clip, "prefix:id\nid\nid") && is_text("  "));
+    open_doc("  abc  ");
+    CHECK(!ec_view_select_word_all(&g_v));
+    at(where("  abc  ", "abc"));
+    CHECK(ec_view_select_word_all(&g_v) == 1);
+    ec_view_column_begin(&g_v, false);
+    CHECK(!ec_view_word_count(&g_v));
+}
+
 static void test_fill_selection(void) {
     static const char original[] = "skip\r\n\talpha\r\n\rbravo\nlast";
     static const char filled[] = "skip\r\n前\t\talpha\r\n前\t\r前\tbravo\nlast";
@@ -1969,6 +2146,7 @@ int main(void) {
     test_columns();
     test_movement();
     test_selections();
+    test_select_word_all();
     test_editing();
     test_undo();
     test_virtual_space();
@@ -1976,6 +2154,9 @@ int main(void) {
     test_line_commands();
     test_more_line_commands();
     test_transforms();
+    test_utilities();
+    test_line_and_number_commands();
+    test_indent_paste();
     test_fill_selection();
     test_column_selection();
     test_fixed_column_paste();

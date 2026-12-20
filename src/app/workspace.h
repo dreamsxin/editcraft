@@ -49,6 +49,7 @@ const char *ec_path_name(const char *path);
 char *ec_path_join(const char *folder, const char *name);
 char *ec_path_parent(const char *path);   /* malloc'd, NULL at the root */
 bool ec_name_matches(const char *name, const char *masks);
+bool ec_go_to_file(struct ec_app *a, bool output_focused);
 bool ec_output_parse(const char *text, ec_location *out);
 bool ec_output_append(ec_output *out, const char *text);  /* raw tool text, with optional location */
 void ec_output_clear(ec_output *out);

@@ -13,6 +13,7 @@
 enum { EC_WRAP_MIN_CELLS = 8 };   /* a row holds at least this many cells, however narrow the window is */
 
 void ec_view_rows_free(ec_view *v) {
+    ec_view_words_clear(v);
     free(v->rows.row);
     memset(&v->rows, 0, sizeof v->rows);
     ec_fold_map_free(&v->folds);                   /* the lines it showed were of the old text too */

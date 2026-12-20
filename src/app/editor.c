@@ -111,6 +111,7 @@ static bool ec_editor_stream_cells(const ec_view *v, size_t a, size_t b, size_t 
 
 static bool ec_editor_selection_hit(ec_view *v, float x, float y, size_t *line, size_t *row, int *cell) {
     ec_column_mode mode = ec_view_column_mode(v);
+    if (ec_view_word_count(v) > 1) return false;
     if ((mode != EC_COLUMN_SELECTED && !ec_view_has_sel(v)) || !ec_editor_in_text(x, y)) return false;
     *cell = ec_editor_hit(v, x, y, line, row);
     /* Ordinary clicks below EOF still place the caret on the last row. A drag
@@ -278,9 +279,27 @@ typedef struct ec_line_colors {
     const size_t *urls;       /* View > URL Highlighting: where the URLs of the line begin and how long they are, from its start */
     const size_t *url_len;
     size_t nurl;
+    const ec_word_selection *words;
+    size_t first_word;
 } ec_line_colors;
 
-static bool ec_char_selected(const ec_line_colors *colors, size_t pos, float x) {
+/* First range intersecting this display row (or a caret on it). */
+static size_t ec_first_word(const ec_word_selection *words, size_t start) {
+    size_t lo = 0, hi = words->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (words->start[mid] + words->len < start) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static bool ec_char_selected(const ec_line_colors *colors, size_t pos, float x, size_t *index) {
+    const ec_word_selection *w = colors->words;
+    if (w) {
+        while (*index < w->count && w->start[*index] + w->len <= pos) (*index)++;
+        return *index < w->count && w->start[*index] <= pos;
+    }
     return (pos >= colors->a && pos < colors->b) || (x >= colors->left && x < colors->right);
 }
 
@@ -321,7 +340,7 @@ static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, size_t fro
     const ec_doc *d = p->d;
     size_t start = ec_doc_line_start(d, line);
     int ts = p->v->tab_size > 0 ? p->v->tab_size : 4;
-    size_t ti = 0, boundary = 0, uk = 0;
+    size_t ti = 0, boundary = 0, uk = 0, wi = colors->first_word;
     bool embedded = p->has_lx && p->lx.syn->html_embedded && colors->embedded.a;
     char run[512];
     for (size_t i = from; i < to;) {
@@ -336,7 +355,7 @@ static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, size_t fro
                 boundary++;
             }
         }
-        bool selected = colors->selected.a && ec_char_selected(colors, i, x);
+        bool selected = colors->selected.a && ec_char_selected(colors, i, x, &wi);
         cui_color plain = colors->active.a ? colors->active : colors->marked.a ? colors->marked : colors->text;
         if (embedded && in_script) plain = colors->embedded;
         if (ec_doc_char(d, i) == '\t') {
@@ -361,7 +380,7 @@ static void ec_draw_line(cui_ctx *ui, const ec_paint *p, size_t line, size_t fro
             size_t n = 0;
             kind = ec_kind_at(tok, ntok, &ti, i - start);
             while (i < to && n < sizeof run && ec_kind_at(tok, ntok, &ti, i - start) == kind) {
-                if (n && colors->selected.a && selected != ec_char_selected(colors, i, x + (float)n * st.char_w)) break;
+                if (n && colors->selected.a && selected != ec_char_selected(colors, i, x + (float)n * st.char_w, &wi)) break;
                 if (n && embedded && boundary < ntok && start + tok[boundary].pos + tok[boundary].len <= i) break;
                 if (n && url != ec_in_url(colors, &uk, i - start)) break;
                 char c = ec_doc_char(d, i);
@@ -458,6 +477,7 @@ static void ec_paint_pane(cui_ctx *ui, cui_rect r, ec_paint *p, ec_document *doc
     line = v->top_line, srow = v->top_row, coloured = n;
     caret_off = 0;
     bool sel = ec_view_has_sel(v);
+    const ec_word_selection *words = ec_view_word_count(v) > 1 ? &v->words : NULL;
     size_t col_first, col_last;
     int col_left, col_right;
     bool column = ec_view_column_range(v, &col_first, &col_left, &col_last, &col_right);
@@ -543,7 +563,7 @@ static void ec_paint_pane(cui_ctx *ui, cui_rect r, ec_paint *p, ec_document *doc
                 }
             }
             nmatch = ec_line_matches(p->hl, d, ls, le, hbuf, sizeof hbuf, match, match_len, 128);   /* every match of what Find is looking for */
-            nwmatch = ec_line_matches(p->hl_word, d, ls, le, hbuf, sizeof hbuf, wmatch, wmatch_len, 128);
+            nwmatch = words ? 0 : ec_line_matches(p->hl_word, d, ls, le, hbuf, sizeof hbuf, wmatch, wmatch_len, 128);
             if (p->urls) {
                 char ubuf[4096];
                 size_t utext = le - ls > sizeof ubuf - 1 ? sizeof ubuf - 1 : le - ls, from = 0, at, length;
@@ -607,7 +627,7 @@ static void ec_paint_pane(cui_ctx *ui, cui_rect r, ec_paint *p, ec_document *doc
         }
         ec_line_colors colors = { options, text.foreground, caret_on ? active.foreground : CUI_TRANSPARENT,
                                   marked_line ? marked.foreground : CUI_TRANSPARENT, selection.foreground,
-                                  script.foreground, CUI_COLOR_INFO, sel_a, sel_b, 0, 0, url, url_len, nurl };
+                                  script.foreground, CUI_COLOR_INFO, sel_a, sel_b, 0, 0, url, url_len, nurl, words, words ? ec_first_word(words, rs) : 0 };
         int left, right;
         if (column && ec_view_column_cells(v, line, &left, &right)) {
             float x1 = fmaxf(st.text.x, x0 + (float)(left - indent) * st.char_w);
@@ -616,6 +636,20 @@ static void ec_paint_pane(cui_ctx *ui, cui_rect r, ec_paint *p, ec_document *doc
             colors.left = x1;
             colors.right = x2;
             if (x2 > x1) cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x1), y, ec_snap(ui, x2) - ec_snap(ui, x1), (float)st.line_h }, CUI_CORNERS(0), selection.background);
+        } else if (words) {
+            for (size_t k = colors.first_word; k < words->count && words->start[k] <= re; k++) {
+                size_t a = words->start[k], b = a + words->len;
+                if (a == b) {
+                    if (k == words->primary || (a == re && !last)) continue;
+                    float x = x0 + (float)(ec_view_col(v, a) - indent) * st.char_w;
+                    if (x >= st.text.x && x < st.text.x + st.text.w)
+                        cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x), y, 1.5f, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_ACCENT);
+                } else if (ec_editor_stream_cells(v, a, b, rs, re, false, indent, &left, &right)) {
+                    float x1 = fmaxf(st.text.x, x0 + (float)left * st.char_w);
+                    float x2 = fminf(st.text.x + st.text.w, x0 + (float)right * st.char_w);
+                    if (x2 > x1) cui_draw_rect(ui, (cui_rect){ ec_snap(ui, x1), y, ec_snap(ui, x2) - ec_snap(ui, x1), (float)st.line_h }, CUI_CORNERS(0), selection.background);
+                }
+            }
         } else if (sel && ec_editor_stream_cells(v, sel_a, sel_b, rs, re,
                                                 last && le < lt && sel_a <= le && sel_b >= lt,
                                                 indent, &left, &right)) {
@@ -770,7 +804,7 @@ bool ec_editor_key(ec_view *v, int mods, int key) {
 /* --------------------------------------------------------------- frame ---- */
 static void ec_editor_menu(cui_ctx *ui, ec_app *a);
 
-static void ec_editor_click(ec_view *v, double now, float x, float y,
+static void ec_editor_click(ec_view *v, bool extend_number, double now, float x, float y,
                             size_t line, size_t row, int cell, bool shift) {
     if (now - st.click_time < 0.4 && fabsf(x - st.press_x) < 4 && fabsf(y - st.press_y) < 4) st.clicks++;
     else st.clicks = 1;
@@ -779,7 +813,7 @@ static void ec_editor_click(ec_view *v, double now, float x, float y,
     st.press_y = y;
     ec_view_move_to_row(v, line, row, cell, shift);
     if (st.clicks >= 3) ec_view_select_line(v);
-    else if (st.clicks == 2) ec_view_select_word(v);
+    else if (st.clicks == 2 && !(extend_number && ec_view_select_number(v))) ec_view_select_word(v);
 }
 
 /* View > Code Folding: the fold box the point is on, and the line whose block it folds. The point is in the strip at
@@ -988,7 +1022,7 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
             } else if (!st.selection_left_editor && same && ec_view_has_sel(v)) {
                 /* a click on the selection that was not a drag: as any click, the caret goes where it was. A
                  * drag that may not move the text makes a new selection from where it went down, as it did before */
-                ec_editor_click(v, cui_time(ui), st.drag_x, st.drag_y, st.select_line, st.select_row, st.select_cell, false);
+                ec_editor_click(v, a->extend_number, cui_time(ui), st.drag_x, st.drag_y, st.select_line, st.select_row, st.select_cell, false);
                 if (clips->drag_kind == EC_CLIP_DRAG_SELECTION && ec_cliptext_drag_active(ui, a)) ec_editor_move_at(v, pointer_x, pointer_y, true, false, false);
             } else st.clicks = 0;
             st.selection_press = st.text_drag = false;
@@ -1026,7 +1060,7 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
             int cell = ec_editor_hit(v, pointer_x, pointer_y, &line, &row);
             st.dragging = true;
             st.column_drag = false;
-            ec_editor_click(v, cui_time(ui), res.mouse.x, res.mouse.y, line, row, cell, shift);
+            ec_editor_click(v, a->extend_number, cui_time(ui), res.mouse.x, res.mouse.y, line, row, cell, shift);
             if (st.clicks == 2 && (mods & CUI_MOD_CTRL)) {   /* Ctrl+double-click: the URL under the pointer opens (Go to URL) */
                 size_t from, to;
                 if (ec_doc_url_at(&doc->doc, v->caret, &from, &to)) {
@@ -1164,6 +1198,7 @@ static void ec_panes_sync(ec_document *doc) {
     size_t n = ec_doc_line_count(&doc->doc);
     o->allow_virtual_space = v->allow_virtual_space;
     o->fixed_column_paste = v->fixed_column_paste;
+    o->indent_on_paste = v->indent_on_paste;
     o->tab_size = v->tab_size;
     o->use_tabs = v->use_tabs;
     o->auto_indent = v->auto_indent;

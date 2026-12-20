@@ -190,6 +190,25 @@ static void test_regex(void) {
     ec_search_set_regex(stub_regex);
 }
 
+static void test_filter(void) {
+    ec_matcher m;
+    const char *text = "G1 G2 G1\r\n\nG1\r";
+    size_t len = 0;
+    CHECK(ec_matcher_init(&m, "%1", strlen("%1"), true, false, true));
+    char *out = ec_search_filter(&m, text, strlen(text), "<$1>\\t", &len);
+    const char *want = "<1>\t G2 <1>\t\r\n\n<1>\t\r";
+    CHECK(out && len == strlen(want) && !strcmp(out, want));
+    free(out);
+    out = ec_search_filter(&m, "G1", strlen("G1"), "", &len);
+    CHECK(out && !len && !*out);
+    free(out);
+    out = ec_search_filter(&m, "unchanged", strlen("unchanged"), "", &len);
+    CHECK(out && !strcmp(out, "unchanged"));
+    free(out);
+    CHECK(!ec_matcher_init(&m, "!", 1, true, false, true));
+    CHECK(!ec_search_filter(&m, text, strlen(text), "x", &len));
+}
+
 static void test_replace_all(void) {
     static const char text[] = "cat cat\ndog cat\n catalog\n";
     static const char once[] = "CAT CAT\ndog CAT\n catalog\n";
@@ -395,6 +414,7 @@ int main(void) {
     test_plain();
     test_document();
     test_regex();
+    test_filter();
     test_replace_all();
     test_replace();
     test_urls();

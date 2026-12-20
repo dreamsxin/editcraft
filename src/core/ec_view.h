@@ -68,6 +68,13 @@ typedef struct ec_wrap_rows {
     size_t n, cap;
 } ec_wrap_rows;
 
+/* Select Word All: ordered, disjoint ranges of equal byte length. After
+ * replacement each start becomes a caret for subsequent typing. */
+typedef struct ec_word_selection {
+    size_t *start, count, primary, len;
+    uint64_t seq;
+} ec_word_selection;
+
 typedef struct ec_view {
     ec_doc *doc;
     size_t caret, anchor;      /* the selection runs from one to the other; equal = none */
@@ -75,8 +82,10 @@ typedef struct ec_view {
     uint64_t virtual_seq;      /* the document revision when the position was set */
     int virtual_cells;         /* extra display columns past the physical end of the line */
     bool allow_virtual_space;
+    bool indent_on_paste;    /* ordinary multiline clipboard text, independent of Enter */
     bool fixed_column_paste;   /* preserve the active end when pasting into a rectangle */
     ec_column_selection column;
+    ec_word_selection words;
     ec_clip_range *clip_ranges; /* owned byte ranges, moved with the view */
     size_t clip_count, clip_index, clip_end;
     uint64_t clip_seq;
@@ -148,6 +157,13 @@ void ec_view_doc_end(ec_view *v, bool extend);
 /* Selections */
 void ec_view_select(ec_view *v, size_t a, size_t b);             /* the selection becomes a..b, caret at b */
 void ec_view_select_word(ec_view *v);
+bool ec_view_select_number(ec_view *v);    /* double click: punctuation between digits belongs to the number */
+/* Sum selected decimal numbers without changing the document or clipboard. */
+typedef enum ec_sum_result { EC_SUM_EMPTY, EC_SUM_OK, EC_SUM_RANGE } ec_sum_result;
+ec_sum_result ec_view_sum(ec_view *v, char *result, size_t cap, size_t *count);
+size_t ec_view_select_word_all(ec_view *v);
+size_t ec_view_word_count(const ec_view *v);
+void ec_view_words_clear(ec_view *v);
 void ec_view_select_line(ec_view *v);
 void ec_view_select_all(ec_view *v);
 
@@ -192,6 +208,7 @@ bool ec_view_copy(ec_view *v);
 bool ec_view_copy_append(ec_view *v);          /* what is copied follows the clipboard's text (Edit > Clipboard > Copy Append) */
 bool ec_view_cut_append(ec_view *v);
 bool ec_view_paste(ec_view *v);
+bool ec_view_paste_text(ec_view *v, const char *text, size_t len);
 bool ec_view_duplicate_line(ec_view *v);
 bool ec_view_move_lines(ec_view *v, bool up);
 bool ec_view_transpose(ec_view *v);
@@ -279,6 +296,7 @@ typedef enum ec_view_line_op {
 } ec_view_line_op;
 bool ec_view_map_lines(ec_view *v, ec_view_line_op op);
 bool ec_view_indent(ec_view *v, int levels);      /* the selected lines, or the caret's; below 0 takes a level away */
+bool ec_view_join_lines_spaces(ec_view *v);
 bool ec_view_join_lines(ec_view *v);              /* the selected lines become one; the caret's line and the next without a selection */
 bool ec_view_set_eol(ec_view *v, ec_eol eol);     /* every line break becomes this kind; new lines take it too */
 
@@ -341,7 +359,8 @@ bool ec_view_word_at(const ec_view *v, size_t pos, size_t *a, size_t *b);
  * false when there is nothing to do or the text does not fit the transform
  * (bad Base64, a stray '%' in URL decode). */
 typedef enum ec_view_text_op {
-    EC_TEXT_BASE64_ENCODE = 0, EC_TEXT_BASE64_DECODE, EC_TEXT_URL_ENCODE, EC_TEXT_URL_DECODE
+    EC_TEXT_BASE64_ENCODE = 0, EC_TEXT_BASE64_DECODE, EC_TEXT_URL_ENCODE, EC_TEXT_URL_DECODE,
+    EC_TEXT_STRIP_HTML, EC_TEXT_ANSI_TO_ENTITY, EC_TEXT_ENTITY_TO_ANSI, EC_TEXT_JSON_BEAUTIFY, EC_TEXT_JSON_UNESCAPE
 } ec_view_text_op;
 bool ec_view_transform(ec_view *v, ec_view_text_op op);
 

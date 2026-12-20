@@ -1,13 +1,13 @@
 # AGENTS.md — EditCraft 工作区说明
 
-EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-20）：M0、M1 已验收。02 §2 的 P0·M2（31/31）与 P1·M2（44/44）菜单行均已就绪，Windows x64 `v0.1.0-beta.1` 已预发布。WP-23 首批已实现 Open Header 和 Copy URL，P1·M3 6/53 行就绪，命令表 273/356 个 ID 就绪，Windows Debug/Release 各八套测试通过。WP-22 已接入 Suggest、Hex Viewer、分栏、浏览器预览、打印、折叠、键击录制和远端文件。多输入点、换行布局下的列选区、ACP 缩写展开、真实打印与完整跨平台验证仍待完成。启动 <200 ms 尚未稳定达标。权威进度与兼容缺口见 `docs/07-实施路线.md` §3、§6。
+EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-20）：M0、M1 已验收。02 §2 的 P0·M2（31/31）与 P1·M2（44/44）菜单行均已就绪，Windows x64 `v0.1.0-beta.1` 已预发布。WP-23 已实现 Open Header、Copy URL、Go to File、Select Word All 与 Copy as HTML，第三批新增过滤粘贴、粘贴缩进和 HTML/JSON 转换。第四批加入行反转、空格合并、数字选择、Sum 和跨文档导航。P1·M3 20/53 行就绪，命令表 290/356 个 ID 就绪，Windows Debug/Release 各八套测试通过。WP-22 已接入 Suggest、Hex Viewer、分栏、浏览器预览、打印、折叠、键击录制和远端文件。任意位置的多输入点、换行布局下的列选区、ACP 缩写展开、真实打印与完整跨平台验证仍待完成。启动 <200 ms 尚未稳定达标。权威进度与兼容缺口见 `docs/07-实施路线.md` §3、§6。
 
 ## 构建与测试（Git Bash / Win32）
 
 ```bash
 cmake -S . -B build && cmake --build build --config Debug   # MSVC /W4 零警告是门禁；assets/ 会复制到 build/Debug/
 ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、ec_syntax、ec_search、ec_font、ec_datetime、ec_print、selftest 八套
-build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 106 张界面 PNG（带截图约三分钟，不带截图目录时整套约数秒）
+build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 109 张界面 PNG（带截图约三分钟，不带截图目录时整套约数秒）
 build/Debug/editcraft.exe [文件...]                           # 真实窗口；程序旁有 config/ 即便携模式
 build/Debug/test_ec_syntax.exe <某个.stx>                     # 打印一个语法文件的解析结果
 powershell -File tools/perf_win32.ps1                         # Debug/Release Win32 性能复测
@@ -80,7 +80,7 @@ cmake --build build-cui --config Debug && ctest --test-dir build-cui -C Debug   
 ## CUI 关键结论（已核实，勿重复调研）
 
 - 内置 `cui_code_editor` 仅 10 种语言、定长缓冲、不可换行 → 产品编辑控件基于 `cui_canvas(.focusable, .component_input)` 自研（已实现于 `src/app/editor.c`）。
-- 正则引擎无 lookaround/backref，捕获组 ≤10；EditPlus 方言与它几乎恒等（附录 A §11）。
+- 正则引擎无 lookaround/backref，CUI 的 10 个组槽中 0 是完整匹配，1–9 是捕获组，适配层 `ec_cui_regex` 把第 1 组放到核心输出数组下标 0；EditPlus 方言与它几乎恒等（附录 A §11）。
 - IME：提交文本可用、无行内合成；`cui_text_input()`（本地修改 C-3）让自绘控件上报光标位置定位候选窗。
 - 无屏幕阅读器无障碍；Wayland 走 SDL2/GLFW。菜单可滚动、子菜单、扩展按键、输入框全选、关闭窗口前征求应用意见、十六进制视图取得键盘（`cui_hex_view_opts.focus`）均为本地修改（C-1..C-7）。输入框全选的入口只有 `cui_input_opts.select_all`（C-5）；表格、树表内联编辑的全选是库内部触发的。
 - 用 `cui_app`（真实窗口）写的 CUI 测试每帧要 `cui_request_wakeup`：`cui_app_frame` 在没有任何请求时会一直等输入，不返回。

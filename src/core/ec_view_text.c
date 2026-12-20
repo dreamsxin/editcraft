@@ -1,6 +1,7 @@
 /* ec_view_text: commands that transform the text of the selection (or the
  * whole document, without one) as a single undo step. Pure C99. */
 #include "core/ec_view.h"
+#include "core/ec_view_utilities.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -158,7 +159,12 @@ bool ec_view_transform(ec_view *v, ec_view_text_op op) {
         }
         break;
     }
-    default: {                                         /* URL decode: a % and two hex digits, byte for byte */
+    case EC_TEXT_STRIP_HTML: case EC_TEXT_ANSI_TO_ENTITY: case EC_TEXT_ENTITY_TO_ANSI:
+    case EC_TEXT_JSON_BEAUTIFY: case EC_TEXT_JSON_UNESCAPE:
+        if (ec_view_word_count(v) <= 1 && ec_view_column_mode(v) == EC_COLUMN_NONE)
+            out = ec_text_utility(v, op, in, n, &on);
+        break;
+    case EC_TEXT_URL_DECODE: {                         /* URL decode: a % and two hex digits, byte for byte */
         out = (char *)malloc(n + 1);
         if (out) {
             bool bad = false;
@@ -178,6 +184,7 @@ bool ec_view_transform(ec_view *v, ec_view_text_op op) {
     }
     if (!out) goto done;
     ok = ec__replace_range(v, a, b, out, on);
+    if (ok && op >= EC_TEXT_STRIP_HTML) ec_doc_break_undo(d);
 done:
     free(in);
     free(out);

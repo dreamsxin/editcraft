@@ -139,6 +139,27 @@ typedef struct ec_doc_options {
     char error[80];
 } ec_doc_options;
 
+typedef struct ec_paste_filter {
+    bool open, pending, case_sensitive;
+    unsigned generation;
+    uint64_t serial, seq;
+    size_t anchor, caret;
+    char pattern[512], replacement[512], error[128];
+    char *clipboard;             /* snapshot taken before the dialog receives input */
+} ec_paste_filter;
+
+enum { EC_NAV_MAX = 128 };
+typedef struct ec_nav_place {
+    uint64_t serial, seq;
+    size_t caret, anchor;
+} ec_nav_place;
+
+typedef struct ec_navigation {
+    bool enabled;
+    int count, current;
+    ec_nav_place places[EC_NAV_MAX];
+} ec_navigation;
+
 typedef struct ec_app {
     ec_document *docs;
     int count, cap;
@@ -146,13 +167,15 @@ typedef struct ec_app {
     int last_active;           /* the one shown before, for Window > Last Visited */
     int untitled_no;
     uint64_t next_document_serial;
+    ec_navigation navigation;
+    bool extend_number;
 
     /* what is shown, and how */
     bool show_user_toolbar;
     bool show_browser_toolbar;  /* View > Toolbars/Views > Browser Toolbar (browser.c) */
     bool show_toolbar, show_status_bar, show_tabs, show_line_numbers, show_ruler, zoom_ctrl_wheel;
     bool full_screen_on;       /* View > Full Screen: the window covers its monitor */
-    bool allow_virtual_space, fixed_column_paste;
+    bool allow_virtual_space, fixed_column_paste, indent_on_paste;
     bool lock_insert;          /* Edit > Others > Lock Insert Mode: the Insert key does not switch to overtype */
     bool allow_drag_drop;      /* Edit > Others > Allow Drag & Drop: the selection can be dragged to another place in the document */
     bool copy_on_mouse_select, paste_on_right_click, copy_on_selection_only;   /* Edit > Clipboard (editor.c, app.c) */
@@ -179,6 +202,7 @@ typedef struct ec_app {
     bool dialog_open;
     bool about_open;
     bool marker_list_open;      /* the Marker List dialog */
+    ec_paste_filter paste_filter;
     bool fill_open, fill_pending;
     unsigned fill_generation;
     char fill_text[512];
@@ -269,6 +293,7 @@ bool ec_app_open_text(ec_app *a, const char *path, const char *text, size_t len)
 /* Install preloaded, distinct named documents. On success their ownership
  * passes to the app. On allocation failure the old workspace stays open. */
 bool ec_app_replace_workspace(ec_app *a, ec_doc *docs, int count);
+bool ec_navigation_available(const ec_app *a, bool forward);
 void ec_app_activate(ec_app *a, int index);
 void ec_app_move_tab(ec_app *a, int from, int to);   /* a tab changes place in the row */
 void ec_app_close_tab(ec_app *a, int index);      /* closes a tab, asking about its changes when it has any */
@@ -333,6 +358,7 @@ void ec_status_bar(cui_ctx *ui, ec_app *a);
 void ec_editor(cui_ctx *ui, ec_app *a);
 /* The colour a kind of token is drawn in, as the editor draws the document, as
  * 0x00BBGGRR (-1: plain text). Printing paints its pages with it. */
+bool ec_copy_as_html(cui_ctx *ui, ec_app *a, ec_document *d);
 uint32_t ec_editor_kind_rgb(cui_ctx *ui, const ec_app *a, const ec_document *doc, int kind);
 /* A key pressed while the editor has the keyboard: true when the editor takes it. */
 bool ec_editor_handles(int mods, int key);

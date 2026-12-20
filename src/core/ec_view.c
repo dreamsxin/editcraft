@@ -194,6 +194,7 @@ void ec_view_set_virtual_space(ec_view *v, bool enabled) {
 /* -------------------------------------------------------- movement */
 
 void ec_view_move(ec_view *v, size_t pos, bool extend) {
+    ec_view_words_clear(v);
     if (v->sticky_select) extend = true;            /* Begin/End Selection: the move extends the selection */
     if (ec_view_column_mode(v) != EC_COLUMN_MARK) ec_view_column_clear(v);
     if (pos > v->doc->len) pos = v->doc->len;
@@ -372,6 +373,7 @@ void ec_view_doc_end(ec_view *v, bool extend) { ec_view_move(v, v->doc->len, ext
 /* ------------------------------------------------------- selections */
 
 void ec_view_select(ec_view *v, size_t a, size_t b) {
+    ec_view_words_clear(v);
     if (ec_view_column_mode(v) != EC_COLUMN_MARK) ec_view_column_clear(v);
     if (a > v->doc->len) a = v->doc->len;
     if (b > v->doc->len) b = v->doc->len;
@@ -394,10 +396,129 @@ static void ec__run(const ec_doc *d, size_t pos, size_t *a, size_t *b) {
     *b = q;
 }
 
+static bool ec__digit_at(const ec_doc *d, size_t at) {
+    return at < d->len && ec_doc_char(d, at) >= '0' && ec_doc_char(d, at) <= '9';
+}
+
+static bool ec__number_part(const ec_doc *d, size_t at) {
+    char c = ec_doc_char(d, at);
+    return ec__digit_at(d, at) || ((c == ',' || c == '.') && at &&
+           ec__digit_at(d, at - 1) && ec__digit_at(d, at + 1));
+}
+
+bool ec_view_select_number(ec_view *v) {
+    ec_doc *d = v->doc;
+    size_t a = v->caret, b = a;
+    if (a >= d->len || !ec__number_part(d, a)) return false;
+    while (a && ec__number_part(d, a - 1)) a--;
+    while (b < d->len && ec__number_part(d, b)) b++;
+    if ((a && ec__class(d, a - 1) == 1) || (b < d->len && ec__class(d, b) == 1)) return false;
+    ec_view_select(v, a, b);
+    return true;
+}
+
 void ec_view_select_word(ec_view *v) {
     size_t a, b;
     ec__run(v->doc, v->caret, &a, &b);
     ec_view_select(v, a, b);
+}
+
+void ec_view_words_clear(ec_view *v) {
+    free(v->words.start);
+    v->words = (ec_word_selection){ 0 };
+}
+
+size_t ec_view_word_count(const ec_view *v) {
+    const ec_word_selection *w = &v->words;
+    if (!w->count || w->seq != v->doc->edit_seq || v->anchor != w->start[w->primary] ||
+        v->caret != v->anchor + w->len) return 0;
+    return w->count;
+}
+
+size_t ec_view_select_word_all(ec_view *v) {
+    ec_doc *d = v->doc;
+    ec_word_selection w = { 0 };
+    size_t a, b, cap = 0;
+    if (ec_view_virtual_cells(v) || !ec_view_word_at(v, v->caret, &a, &b)) return 0;
+    w.len = b - a;
+    w.seq = d->edit_seq;
+    for (size_t i = 0; i < d->len;) {
+        if (ec__class(d, i) != 1) { i = ec_doc_next(d, i); continue; }
+        size_t start = i;
+        do { i = ec_doc_next(d, i); } while (i < d->len && ec__class(d, i) == 1);
+        if (i - start != w.len) continue;
+        size_t k = 0;
+        while (k < w.len && ec_doc_char(d, start + k) == ec_doc_char(d, a + k)) k++;
+        if (k != w.len) continue;
+        if (w.count == cap) {
+            if (cap > SIZE_MAX / sizeof *w.start / 2) { free(w.start); return 0; }
+            cap = cap ? cap * 2 : 16;
+            size_t *grown = realloc(w.start, cap * sizeof *grown);
+            if (!grown) { free(w.start); return 0; }
+            w.start = grown;
+        }
+        if (start == a) w.primary = w.count;
+        w.start[w.count++] = start;
+    }
+    if (!w.count || w.start[w.primary] != a) { free(w.start); return 0; }
+    ec_view_clip_cancel(v);
+    ec_view_column_clear(v);
+    ec_view_select(v, a, b);
+    v->words = w;
+    return w.count;
+}
+
+/* Work backwards in the old coordinates, then translate all insertion points
+ * together. Undo restores the primary selection that started the edit. */
+/* erase is -1 or +1 for Backspace or Delete at empty carets, 0 for replacement. */
+static bool ec__put_words(ec_view *v, const char *text, size_t len, int erase) {
+    ec_word_selection *w = &v->words;
+    ec_doc *d = v->doc;
+    if (d->read_only || len > (SIZE_MAX - (d->len - w->count * w->len)) / w->count) return false;
+    ec__sync(v);
+    ec_doc_break_undo(d);
+    ec_doc_begin_step(d);
+    bool ok = true;
+    /* Save widths before editing: a deletion can join two line terminators. */
+    size_t *width = NULL;
+    if (erase) {
+        width = malloc(w->count * sizeof *width);
+        if (!width) { ec_doc_end_step(d); return false; }
+        for (size_t i = 0; i < w->count; i++) {
+            size_t pos = w->start[i];
+            width[i] = erase < 0 ? (pos ? pos - ec_doc_prev(d, pos) : 0)
+                                 : (pos < d->len ? ec_doc_next(d, pos) - pos : 0);
+        }
+    }
+    for (size_t i = w->count; i > 0; i--) {
+        size_t n = width ? width[i - 1] : w->len;
+        size_t pos = w->start[i - 1] - (erase < 0 ? n : 0);
+        if (!ec_doc_replace(d, pos, n, text, len)) { ok = false; break; }
+    }
+    ec_doc_end_step(d);
+    if (ok) {
+        size_t removed = 0, kept = 0, primary = w->primary;
+        for (size_t i = 0; i < w->count; i++) {
+            size_t n = width ? width[i] : w->len;
+            size_t at = w->start[i] - removed - (erase < 0 ? n : 0) + (i + 1) * len;
+            removed += n;
+            if (!kept || at != w->start[kept - 1]) w->start[kept++] = at;
+            if (i == primary) w->primary = kept - 1;
+        }
+        w->count = kept;
+        w->len = 0;
+        w->seq = d->edit_seq;
+        v->caret = v->anchor = w->start[w->primary];
+    } else {
+        ec_view_words_clear(v);
+        if (v->caret > d->len) v->caret = d->len;
+        v->anchor = v->caret;
+    }
+    free(width);
+    v->want_col = -1;
+    ec__sync(v);
+    ec_doc_break_undo(d);
+    return ok;
 }
 
 void ec_view_select_line(ec_view *v) {
@@ -488,6 +609,7 @@ static bool ec__put_virtual(ec_view *v, const char *text, size_t *used, int cell
 }
 
 static bool ec__put(ec_view *v, const char *text, size_t len, bool pad_virtual) {
+    if (ec_view_word_count(v)) return ec__put_words(v, text, len, 0);
     ec_doc *d = v->doc;
     size_t a, b;
     ec__clip_check(v);
@@ -545,7 +667,7 @@ bool ec_view_type(ec_view *v, const char *text, size_t len) {
     ec_column_mode mode = ec_view_column_mode(v);
     if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED)
         return ec_view_column_replace(v, text, len);
-    if (len == 1 && text[0] == v->indent_close && ec__type_close(v, text[0])) return true;
+    if (!ec_view_word_count(v) && len == 1 && text[0] == v->indent_close && ec__type_close(v, text[0])) return true;
     size_t nlen = len;
     char *norm = ec__normalize(v->doc, text, len, &nlen);
     if (nlen != len && !norm) return false;
@@ -760,6 +882,8 @@ bool ec_view_newline(ec_view *v) {
 
 /* remove a range and put the caret at its start */
 static bool ec__kill(ec_view *v, size_t a, size_t b) {
+    if (ec_view_word_count(v) && v->words.len && a == v->anchor && b == v->caret)
+        return ec__put_words(v, "", 0, 0);
     if (a > b) { size_t t = a; a = b; b = t; }
     if (a == b) return false;
     ec__clip_check(v);
@@ -776,6 +900,7 @@ static bool ec__kill(ec_view *v, size_t a, size_t b) {
 }
 
 bool ec_view_backspace(ec_view *v) {
+    if (ec_view_word_count(v) && !v->words.len) return ec__put_words(v, "", 0, -1);
     ec_column_mode mode = ec_view_column_mode(v);
     if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED)
         return ec_view_column_replace(v, "", 0);
@@ -791,6 +916,7 @@ bool ec_view_backspace(ec_view *v) {
 }
 
 bool ec_view_delete(ec_view *v) {
+    if (ec_view_word_count(v) && !v->words.len) return ec__put_words(v, "", 0, 1);
     ec_column_mode mode = ec_view_column_mode(v);
     if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED)
         return ec_view_column_replace(v, "", 0);
@@ -919,30 +1045,132 @@ bool ec_view_cut(ec_view *v) {
     return ec__kill(v, a, b);
 }
 
-bool ec_view_copy(ec_view *v) {
-    ec_column_mode mode = ec_view_column_mode(v);
-    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return ec_view_column_copy(v);
-    size_t a, b;
-    char *t;
-    ec_view_sel(v, &a, &b);
-    if (a == b || !v->clip.set) return false;
-    t = ec_doc_slice(v->doc, a, b);
-    if (!t) return false;
-    v->clip.set(v->clip.user, t, b - a);
-    free(t);
-    return true;
+/* Accumulate decimal digits, not binary floating point. The result fits in
+ * the status bar even when both sides of the decimal point are full. */
+enum { EC_SUM_SCALE = 64, EC_SUM_DIGITS = 2 * EC_SUM_SCALE };
+
+static bool ec__digit(char c) { return c >= '0' && c <= '9'; }
+
+/* A comma groups thousands only after one to three digits and before a
+ * group of exactly three. Other commas separate numbers. */
+static size_t ec__sum_number(const char *s, size_t n, unsigned char *digits) {
+    size_t end = 0;
+    while (end < n && ec__digit(s[end])) end++;
+    if (end && end <= 3) {
+        while (n - end >= 4 && s[end] == ',' && ec__digit(s[end + 1]) && ec__digit(s[end + 2]) &&
+               ec__digit(s[end + 3]) && (n - end == 4 || !ec__digit(s[end + 4]))) end += 4;
+    }
+    size_t whole = end, fraction = 0;
+    if (end + 1 < n && s[end] == '.' && ec__digit(s[end + 1])) {
+        end++;
+        while (end < n && ec__digit(s[end])) { fraction++; end++; }
+    }
+    int shift = 0;
+    if (end < n && (s[end] == 'e' || s[end] == 'E')) {
+        size_t i = end + 1;
+        bool negative = i < n && s[i] == '-';
+        if (i < n && (negative || s[i] == '+')) i++;
+        if (i < n && ec__digit(s[i])) {
+            while (i < n && ec__digit(s[i])) {
+                if (shift > 10000) return 0;
+                shift = shift * 10 + s[i++] - '0';
+            }
+            if (negative) shift = -shift;
+            end = i;
+        }
+    }
+    /* Little-endian base 10. Separate signs are subtracted only once. */
+    if (whole + fraction > (size_t)INT_MAX / 2) return 0;
+    int place = EC_SUM_SCALE + shift - (int)fraction;
+    for (size_t i = whole + (fraction ? fraction + 1 : 0); i > 0; i--) {
+        char c = s[i - 1];
+        if (!ec__digit(c)) continue;
+        int carry = c - '0';
+        for (int k = place; carry; k++) {
+            if (k < 0 || k >= EC_SUM_DIGITS) return 0;
+            carry += digits[k];
+            digits[k] = (unsigned char)(carry % 10);
+            carry /= 10;
+        }
+        place++;
+    }
+    return end;
 }
 
-/* What is copied, the selection of a stream selection or the text of a column one;
- * NULL when there is nothing selected. */
-static char *ec__selected(ec_view *v, size_t *len) {
+/* A rectangular selection and the ranges of Select Word All are joined by lines. */
+static char *ec__selected(ec_view *v, size_t *length) {
     ec_column_mode mode = ec_view_column_mode(v);
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return ec_view_column_text(v, length);
     size_t a, b;
-    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return ec_view_column_text(v, len);
     ec_view_sel(v, &a, &b);
     if (a == b) return NULL;
-    *len = b - a;
-    return ec_doc_slice(v->doc, a, b);
+    size_t count = ec_view_word_count(v), len = b - a;
+    if (count <= 1) {
+        *length = len;
+        return ec_doc_slice(v->doc, a, b);
+    }
+    size_t el = ec_eol_len(v->doc->eol);
+    if (len + el < len || count > (SIZE_MAX - 1) / (len + el)) return NULL;
+    char *out = malloc(count * (len + el) + 1);
+    if (!out) return NULL;
+    size_t at = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (i) { memcpy(out + at, ec_eol_bytes(v->doc->eol), el); at += el; }
+        ec_doc_copy(v->doc, v->words.start[i], v->words.start[i] + len, out + at, len + 1);
+        at += len;
+    }
+    *length = at;
+    return out;
+}
+
+ec_sum_result ec_view_sum(ec_view *v, char *result, size_t cap, size_t *count) {
+    unsigned char pos[EC_SUM_DIGITS] = { 0 }, neg[EC_SUM_DIGITS] = { 0 };
+    size_t len = 0, used = 0;
+    char *s = ec__selected(v, &len);
+    *count = 0;
+    if (cap) result[0] = 0;
+    if (!s) return EC_SUM_EMPTY;
+    for (size_t i = 0; i < len;) {
+        bool minus = s[i] == '-';
+        if (minus || s[i] == '+') i++;
+        if (i == len) break;
+        if (!ec__digit(s[i]) && !(s[i] == '.' && i + 1 < len && ec__digit(s[i + 1]))) { i++; continue; }
+        size_t consumed = ec__sum_number(s + i, len - i, minus ? neg : pos);
+        if (!consumed) { free(s); return EC_SUM_RANGE; }
+        (*count)++;
+        i += consumed;
+    }
+    free(s);
+    if (!*count) return EC_SUM_EMPTY;
+    int high = EC_SUM_DIGITS - 1, low = 0, borrow = 0;
+    while (high > 0 && pos[high] == neg[high]) high--;
+    bool negative = neg[high] > pos[high];
+    for (int k = 0; k < EC_SUM_DIGITS; k++) {
+        int diff = (negative ? neg[k] - pos[k] : pos[k] - neg[k]) - borrow;
+        borrow = diff < 0;
+        pos[k] = (unsigned char)(diff + borrow * 10);
+    }
+    if (high < EC_SUM_SCALE) high = EC_SUM_SCALE;
+    while (high > EC_SUM_SCALE && !pos[high]) high--;
+    while (low < EC_SUM_SCALE && !pos[low]) low++;
+    if (cap <= (size_t)(high - low + 1 + negative + (low < EC_SUM_SCALE))) return EC_SUM_RANGE;
+    if (negative) result[used++] = '-';
+    for (int k = high; k >= low; k--) {
+        if (k == EC_SUM_SCALE - 1) result[used++] = '.';
+        result[used++] = (char)('0' + pos[k]);
+    }
+    result[used] = 0;
+    return EC_SUM_OK;
+}
+
+bool ec_view_copy(ec_view *v) {
+    if (!v->clip.set) return false;
+    size_t len = 0;
+    char *text = ec__selected(v, &len);
+    if (!text) return false;
+    v->clip.set(v->clip.user, text, len);
+    free(text);
+    return true;
 }
 
 /* `text` goes after what the clipboard holds; it is freed here whatever happens */
@@ -982,17 +1210,81 @@ bool ec_view_cut_append(ec_view *v) {
     return ec__kill(v, a, b);
 }
 
-bool ec_view_paste(ec_view *v) {
-    char *t;
-    bool ok;
-    if (!v->clip.get) return false;
-    t = v->clip.get(v->clip.user);
-    if (!t) return false;
+/* Shift a pasted block by its common whitespace prefix, preserving nested
+ * indentation, blank lines, mixed tabs/spaces and a final line break. */
+static char *ec__indent_paste(const ec_view *v, const char *text, size_t len, size_t *used) {
+    size_t at = v->caret < v->anchor ? v->caret : v->anchor;
+    size_t ls = ec_doc_line_start(v->doc, ec_doc_line_of(v->doc, at));
+    size_t indent = ec__first_non_blank(v->doc, ls, at) - ls;
+    size_t common = 0, lines = 0;
+    const char *prefix = NULL;
+    for (size_t i = 0; i < len;) {
+        size_t start = i;
+        while (i < len && (text[i] == ' ' || text[i] == '\t')) i++;
+        if (i < len && text[i] != '\r' && text[i] != '\n') {
+            if (!prefix) { prefix = text + start; common = i - start; }
+            else {
+                size_t k = 0;
+                while (k < common && start + k < i && text[start + k] == prefix[k]) k++;
+                common = k;
+            }
+            lines++;
+        }
+        while (i < len && text[i] != '\r' && text[i] != '\n') i++;
+        int term;
+        ec_eol_at(text, len, i, &term);
+        i += (size_t)term;
+    }
+    if (indent && lines > (SIZE_MAX - len - 1) / indent) return NULL;
+    char *out = malloc(len + lines * indent + 1);
+    if (!out) return NULL;
+    size_t n = 0;
+    for (size_t i = 0; i < len;) {
+        size_t start = i;
+        while (i < len && text[i] != '\r' && text[i] != '\n') i++;
+        size_t content = start;
+        while (content < i && (text[content] == ' ' || text[content] == '\t')) content++;
+        if (content < i) {
+            if (start && indent) {
+                ec_doc_copy(v->doc, ls, ls + indent, out + n, indent + 1);
+                n += indent;
+            }
+            start += common;
+        }
+        int term;
+        ec_eol_at(text, len, i, &term);
+        i += (size_t)term;
+        memcpy(out + n, text + start, i - start);
+        n += i - start;
+    }
+    out[n] = 0;
+    *used = n;
+    return out;
+}
+
+bool ec_view_paste_text(ec_view *v, const char *text, size_t len) {
+    if (!text || !len || len == SIZE_MAX || v->doc->read_only) return false;
     ec_column_mode mode = ec_view_column_mode(v);
-    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED)
-        ok = ec_view_column_paste(v, t, strlen(t));
-    else
-        ok = ec_view_type(v, t, strlen(t));
+    if (mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return ec_view_column_paste(v, text, len);
+    char *adjusted = NULL;
+    if (v->indent_on_paste && ec_view_word_count(v) <= 1 && (memchr(text, '\r', len) || memchr(text, '\n', len))) {
+        adjusted = ec__indent_paste(v, text, len, &len);
+        if (!adjusted) return false;
+        text = adjusted;
+    }
+    ec_doc_set_selection(v->doc, v->anchor, v->caret);
+    ec_doc_break_undo(v->doc);
+    bool ok = ec_view_type(v, text, len);
+    if (ok) ec_doc_break_undo(v->doc);
+    free(adjusted);
+    return ok;
+}
+
+bool ec_view_paste(ec_view *v) {
+    if (!v->clip.get) return false;
+    char *t = v->clip.get(v->clip.user);
+    if (!t) return false;
+    bool ok = ec_view_paste_text(v, t, strlen(t));
     free(t);
     return ok;
 }
@@ -1257,6 +1549,7 @@ bool ec_view_change_case(ec_view *v, int mode) {
 bool ec_view_undo(ec_view *v) {
     ec_sel s;
     if (!ec_doc_undo(v->doc, &s)) return false;
+    ec_view_words_clear(v);
     ec_view_clip_cancel(v);
     ec_view_column_clear(v);
     v->caret = s.caret;
@@ -1270,6 +1563,7 @@ bool ec_view_undo(ec_view *v) {
 bool ec_view_redo(ec_view *v) {
     ec_sel s;
     if (!ec_doc_redo(v->doc, &s)) return false;
+    ec_view_words_clear(v);
     ec_view_clip_cancel(v);
     ec_view_column_clear(v);
     v->caret = s.caret;

@@ -3660,6 +3660,13 @@ int main(int argc, char **argv) {
     test_remote_files();
     test_open_header();
     test_copy_url();
+    test_go_to_file();
+    test_word_all_and_html();
+    test_text_utilities();
+    test_filtered_paste();
+    test_replace_captures();
+    test_line_number_commands();
+    test_navigation_history();
     test_exit();
     test_exit_without_workspace();
     test_close_request();
