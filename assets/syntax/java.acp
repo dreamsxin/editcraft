@@ -1,0 +1,15 @@
+#TITLE=EditCraft Java
+#CASE=y
+#T=psvm
+public static void main(String[] args) {
+	^!
+}
+#
+#T=sout
+System.out.println(^!);
+#
+#T=ifb
+if (^!) {
+	^!
+}
+#

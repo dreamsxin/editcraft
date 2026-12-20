@@ -44,7 +44,11 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_EDIT_COPY_URL: return doc;
     case EC_EDIT_COPY: return doc && (sel || !a->copy_on_selection_only);
     case EC_EDIT_INSERT_PAGE_BREAK: return doc && !ro;
-    case EC_EDIT_SUGGEST_DOCUMENT: case EC_EDIT_SUGGEST_OPEN_FILES: return doc && !ro;
+    case EC_EDIT_SUGGEST_CLIPTEXT: case EC_EDIT_SUGGEST_DOCUMENT: case EC_EDIT_SUGGEST_OPEN_FILES: return doc && !ro;
+    case EC_EDIT_QUICK_INSERT: return true;
+    case EC_DOC_AUTO_COMPLETION: return doc;
+    case EC_DOC_FORMAT_MULTIPLE: case EC_DOC_TYPE_MULTIPLE: case EC_EDIT_TABS_TO_SPACES_IN_FILES:
+        return a->count > 0;
     case EC_WINDOW_SPLIT: return doc && !d->hex;
     case EC_WINDOW_NEXT_PANE: case EC_WINDOW_PREV_PANE: return doc && d->split;
     case EC_VIEW_URL_HIGHLIGHTING: {                  /* as in EditPlus: not available in a document that syntax highlighting colours */
@@ -149,6 +153,7 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_EDIT_ALLOW_VIRTUAL_SPACE: return a->allow_virtual_space;
     case EC_EDIT_AUTO_INDENT_ON_PASTE: return a->indent_on_paste;
     case EC_EDIT_FIXED_COLUMN_PASTE: return a->fixed_column_paste;
+    case EC_EDIT_QUICK_INSERT: return a->quick_insert;
     case EC_EDIT_EXTEND_NUMBER_SELECTION: return a->extend_number;
     case EC_SEARCH_GO_BACK_ENABLE: return a->navigation.enabled;
     case EC_EDIT_LOCK_INSERT_MODE: return a->lock_insert;
@@ -183,6 +188,7 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_EDIT_HEX_VIEWER: return d->hex;
     case EC_WINDOW_SPLIT: return d->split;
     case EC_DOC_AUTO_INDENT: return d->view.auto_indent;
+    case EC_DOC_AUTO_COMPLETION: return d->auto_completion;
     case EC_DOC_WORD_WRAP: return d->view.wrap != EC_WRAP_OFF;
     case EC_DOC_READ_ONLY: return d->doc.read_only;
     case EC_DOC_EOL_PC: return d->doc.eol == EC_EOL_CRLF;

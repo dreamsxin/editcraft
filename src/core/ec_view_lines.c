@@ -154,7 +154,7 @@ static bool ec__apply(ec_view *v, size_t start, size_t end, const ec_buf *out, s
     return true;
 }
 
-bool ec_view_map_lines(ec_view *v, ec_view_line_op op) {
+static bool ec__map_lines(ec_view *v, ec_view_line_op op, bool all) {
     ec_doc *d = v->doc;
     size_t l1, l2, count, longest = 0, caret_line, kept = 0, new_line;
     int caret_col;
@@ -164,15 +164,15 @@ bool ec_view_map_lines(ec_view *v, ec_view_line_op op) {
     uint32_t *hashes = NULL;
     uint16_t *order = NULL;
     if (d->read_only || op < 0 || op > EC_LINES_REVERSE) return false;
-    if (ec_view_has_sel(v)) ec_view_sel_lines(v, &l1, &l2);
-    else { l1 = 0; l2 = ec_doc_line_count(d) - 1; }                 /* without a selection: the whole document */
+    if (!all && ec_view_has_sel(v)) ec_view_sel_lines(v, &l1, &l2);
+    else { l1 = 0; l2 = ec_doc_line_count(d) - 1; }
     if (reverse) {
         /* the empty line a final line break leaves is not one of the lines: the text stays ending with a break */
         if (l2 > l1 && ec_doc_line_term(d, l2) == 0 && ec_view_line_len(v, l2) == 0) l2--;
         if (l1 >= l2) return false;
     }
     count = l2 - l1 + 1;
-    if (!reverse && count > 65535) return false;     /* the duplicate search orders the lines by a 16 bit offset */
+    if (op == EC_LINES_DROP_DUPLICATES && count > 65535) return false;     /* the duplicate search orders the lines by a 16 bit offset */
     caret_line = ec_view_caret_line(v);
     caret_col = ec_view_col(v, v->caret);
     new_line = l1;
@@ -231,6 +231,9 @@ done:
     free(order);
     return ok;
 }
+
+bool ec_view_map_lines(ec_view *v, ec_view_line_op op) { return ec__map_lines(v, op, false); }
+bool ec_view_expand_all_tabs(ec_view *v) { return ec__map_lines(v, EC_LINES_TABS_TO_SPACES, true); }
 
 /* one level of indentation: a tab, or blanks up to the next tab stop */
 static size_t ec__unit(const ec_view *v, char *unit) {
@@ -335,12 +338,15 @@ bool ec_view_set_eol(ec_view *v, ec_eol eol) {
     line = ec_view_caret_line(v);
     col = (size_t)ec_view_col(v, v->caret);
     for (size_t l = 0; l < n; l++) {
-        size_t len = ec__read(v, l, &content);                            /* read first: it may grow the buffer */
+        if (!ec__reserve(&content, ec_view_line_len(v, l) + 1)) goto done;
+        size_t len = ec__read(v, l, &content);
         if (!ec__put(&out, content.p, len)) goto done;
         if (l + 1 < n && !ec__put(&out, ec_eol_bytes(eol), ec_eol_len(eol))) goto done;
     }
+    if (n == 1) { d->eol = eol; goto done; }  /* no terminators to rewrite */
     ok = ec__apply(v, 0, d->len, &out, line, (int)col);
-    d->eol = eol;
+    if (ok) ec_doc_record_eol(d, eol);
+    else if (ec_doc_line_term(d, 0) && ec_doc_detect_eol(d) == eol) d->eol = eol;
 done:
     free(content.p);
     free(out.p);

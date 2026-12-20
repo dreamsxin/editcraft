@@ -69,6 +69,9 @@ bool ec_doc_set_path(ec_doc *d, const char *path);               /* NULL makes i
 bool ec_doc_insert(ec_doc *d, size_t pos, const char *text, size_t len);
 bool ec_doc_delete(ec_doc *d, size_t pos, size_t len);
 bool ec_doc_replace(ec_doc *d, size_t pos, size_t old_len, const char *text, size_t len);
+/* Attach a new default line ending to the immediately preceding successful
+ * conversion edit. Ordinary typing does not change the default on undo. */
+void ec_doc_record_eol(ec_doc *d, ec_eol eol);
 void ec_doc_break_undo(ec_doc *d);            /* the next edit starts a new undo step */
 /* Several edits as one step: what is edited between the two calls is undone
  * together, and redone together. Calls may not nest. */

@@ -113,6 +113,7 @@ add_library(editcraft_app STATIC
     src/app/uploads.c
     src/app/browser.c
     src/app/suggest.c
+    src/app/acp.c
     src/app/hex.c
     src/app/print.c
     src/app/folding.c

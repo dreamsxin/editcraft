@@ -22,6 +22,7 @@ typedef struct {
     int step;               /* edits made inside one ec_doc_begin_step share this number, and are undone and redone together */
     ec_sel before, after;  /* the selection when the step began and when it was over */
     bool has_after;
+    ec_eol old_eol, new_eol;       /* only unequal for a format conversion */
 } ec_undo_rec;
 
 struct ec_undo {
@@ -146,6 +147,7 @@ static bool ec__undo_push(ec_doc *d, size_t pos, const char *ins, size_t n, char
     r->before = d->step_sel;         /* what a merged step began with is kept by its first record */
     r->after = d->step_sel;
     r->has_after = false;
+    r->old_eol = r->new_eol = d->eol;
     u->bytes += n + r->del_len;
     /* give away the oldest steps when the history grows too large */
     while (u->bytes > EC_UNDO_MAX_BYTES && u->count > 1) {
@@ -437,6 +439,15 @@ void ec_doc_break_undo(ec_doc *d) {
     d->step_sel = d->sel;
 }
 
+void ec_doc_record_eol(ec_doc *d, ec_eol eol) {
+    if (d->undo && d->undo->pos > 0) {
+        ec_undo_rec *r = &d->undo->recs[d->undo->pos - 1];
+        r->new_eol = eol;
+        ec_doc_break_undo(d);
+    }
+    d->eol = eol;
+}
+
 void ec_doc_set_selection(ec_doc *d, size_t anchor, size_t caret) {
     d->sel.anchor = anchor;
     d->sel.caret = caret;
@@ -472,6 +483,7 @@ static bool ec__undo_step(ec_doc *d, ec_undo *u, ec_sel *sel) {
             r->has_after = true;
         }
         if (!ec__apply(d, r->pos, r->ins_len, r->del, r->del_len, false)) break;
+        if (r->old_eol != r->new_eol) d->eol = r->old_eol;
         first = r;
         u->pos--;
     }
@@ -490,6 +502,7 @@ static bool ec__redo_step(ec_doc *d, ec_undo *u, ec_sel *sel) {
     while (u->pos < u->count && u->recs[u->pos].step == step) {
         ec_undo_rec *r = &u->recs[u->pos];
         if (!ec__apply(d, r->pos, r->del_len, r->ins, r->ins_len, false)) break;
+        if (r->old_eol != r->new_eol) d->eol = r->new_eol;
         last = r;
         u->pos++;
     }

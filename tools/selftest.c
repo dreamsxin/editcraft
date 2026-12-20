@@ -3550,6 +3550,8 @@ static void test_exit(void) {
 #include "selftest_p1m2_record.h"
 #include "selftest_p1m2_remote.h"
 #include "selftest_p1m3.h"
+#include "selftest_p1m3_acp.h"
+#include "selftest_p1m3_multi.h"
 
 int main(int argc, char **argv) {
     int fixture = tool_options_fixture(argc, argv);
@@ -3667,6 +3669,9 @@ int main(int argc, char **argv) {
     test_replace_captures();
     test_line_number_commands();
     test_navigation_history();
+    test_auto_completion();
+    test_clip_suggestions();
+    test_multi_documents();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

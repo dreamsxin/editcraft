@@ -12,14 +12,20 @@
 #include <stdint.h>
 
 struct ec_app;
+struct ec_clip_library;
 struct cui_ctx;
+
+/* Shift+F2: the current library's titles, with their bodies kept until the
+ * list closes (the library can be edited or reloaded in the meantime). */
+bool ec_suggest_clips(struct ec_app *a, const struct ec_clip_library *library);
 
 enum { EC_SUGGEST_VISIBLE = 10,    /* rows of the list that show at once */
        EC_SUGGEST_GAP = 4 };        /* between two rows: the chosen row has a background of its own, which must not touch the next row's place */
 
 typedef struct ec_suggest {
     bool open;
-    int source;                   /* 0: the document; 1: all open files */
+    int source;                   /* 0: the document; 1: all open files; 2: Cliptext */
+    char **bodies;                /* Cliptext only, indexed like words */
     uint64_t serial;              /* the document the list belongs to */
     size_t start;                 /* where the part of the word before the caret begins */
     char prefix[256];             /* that part */

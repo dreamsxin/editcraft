@@ -285,6 +285,39 @@ static void test_html(void) {
     CHECK_STR(ec_syntax_comment_prefix(&g_s), "//");
 }
 
+static void test_autocomplete_quote(void) {
+    const char *text = "\"a\\\"inside\" outside // \"comment";
+    ec_doc d;
+    ec_lex_cache cache = {0};
+    ec_lexer lx = { &g_s, NULL };
+    ec_doc_init(&d);
+    load(STX_C);
+    CHECK(!g_s.autocomplete_quote);
+    CHECK(ec_doc_set_text(&d, text, strlen(text)));
+    size_t inside = (size_t)(strstr(text, "inside") - text) + strlen("inside");
+    CHECK(!ec_syntax_can_complete(&lx, &d, &cache, inside));
+    CHECK(ec_syntax_can_complete(&lx, &d, &cache, (size_t)(strstr(text, "outside") - text)));
+    CHECK(ec_syntax_can_complete(&lx, &d, &cache, d.len)); /* quotes in a comment */
+    ec_lex_cache_free(&cache);
+    load(STX_C "#AUTOCOMPLETE_QUOTE=Y\n");
+    CHECK(g_s.autocomplete_quote && ec_syntax_can_complete(&lx, &d, &cache, inside));
+    ec_lex_cache_free(&cache);
+
+    char err[128] = "";
+    ec_syntax_free(&g_host);
+    ec_syntax_init(&g_host);
+    CHECK(PARSE(&g_host, STX_HTML "#AUTOCOMPLETE_QUOTE=y\n"));
+    load(STX_PHP "#AUTOCOMPLETE_QUOTE=n\n");
+    lx.host = &g_host;
+    text = "<b class=\"host\"> <? \"open\nscript\" ?>";
+    CHECK(ec_doc_set_text(&d, text, strlen(text)));
+    CHECK(ec_syntax_can_complete(&lx, &d, &cache, (size_t)(strstr(text, "host") - text) + strlen("host")));
+    CHECK(!ec_syntax_can_complete(&lx, &d, &cache, (size_t)(strstr(text, "script") - text) + strlen("script")));
+    CHECK(ec_syntax_can_complete(&lx, &d, &cache, d.len));
+    ec_lex_cache_free(&cache);
+    ec_doc_free(&d);
+}
+
 static void test_tokens(void) {
     load(STX_C);
     ec_lexer lx;
@@ -397,6 +430,7 @@ int main(int argc, char **argv) {
     test_rules();
     test_go_packages();
     test_html();
+    test_autocomplete_quote();
     test_tokens();
     test_cache();
     ec_syntax_free(&g_s);

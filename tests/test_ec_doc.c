@@ -642,6 +642,24 @@ static void test_compound_steps(void) {
  * the caret stood before the undo: once that step is gone the place may be past the end of the text, and undoing
  * the new step used to send the caret there. The selection is reported here as the view reports it: after an edit,
  * where the caret is then; after an undo or a redo, what it put back. */
+static void test_conversion_undo(void) {
+    ec_doc d;
+    ec_sel sel;
+    const char *before = "a\r\nb", *after = "a\nb";
+    ec_doc_init(&d);
+    CHECK(ec_doc_set_text(&d, before, strlen(before)));
+    d.eol = EC_EOL_CRLF;
+    CHECK(ec_doc_replace(&d, 0, d.len, after, strlen(after)));
+    ec_doc_record_eol(&d, EC_EOL_LF);
+    CHECK(d.eol == EC_EOL_LF && same_as(&d, after, strlen(after)));
+    CHECK(ec_doc_undo(&d, &sel) && d.eol == EC_EOL_CRLF && same_as(&d, before, strlen(before)));
+    CHECK(ec_doc_redo(&d, &sel) && d.eol == EC_EOL_LF && same_as(&d, after, strlen(after)));
+    CHECK(ec_doc_undo(&d, &sel));
+    CHECK(ec_doc_insert(&d, d.len, "!", 1) && ec_doc_undo(&d, &sel));
+    CHECK(d.eol == EC_EOL_CRLF && same_as(&d, before, strlen(before)));
+    ec_doc_free(&d);
+}
+
 static void test_undo_then_edit(void) {
     ec_doc d;
     ec_sel caret = {99, 99};
@@ -734,6 +752,7 @@ int main(void) {
     test_load_as();
     test_file_opener();
     test_undo_then_edit();
+    test_conversion_undo();
     test_encode_text();
     test_random();
     return TEST_RESULT("ec_doc");

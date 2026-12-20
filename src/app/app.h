@@ -31,6 +31,7 @@
 #include "app/usertools.h"
 #include "app/browser.h"
 #include "app/suggest.h"
+#include "app/multi.h"
 #include "app/hex.h"
 #include "app/print.h"
 #include "app/folding.h"
@@ -62,6 +63,7 @@ typedef struct ec_document {
     char function_pattern[EC_FUNCTION_PATTERN_MAX];
     bool function_pattern_override, function_partial;
     bool wrap_override, auto_indent_override;
+    bool auto_completion;       /* Document > Auto Completion, local to this tab */
     ec_lex_cache lex;           /* what the lexer remembers of each line; follows the document when the tab moves */
     bool log_watch;             /* Document > Log File Watch: the file is looked at every second and read again when it has changed (watch.c) */
     ec_filechange_document file_changes;
@@ -168,7 +170,7 @@ typedef struct ec_app {
     int untitled_no;
     uint64_t next_document_serial;
     ec_navigation navigation;
-    bool extend_number;
+    bool extend_number, quick_insert;
 
     /* what is shown, and how */
     bool show_user_toolbar;
@@ -210,6 +212,7 @@ typedef struct ec_app {
     bool fill_column;
     ec_find find;
     ec_doc_options doc_options;
+    ec_multi multi;
     ec_find_files find_files;
     ec_output output;
     ec_side side;

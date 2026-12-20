@@ -676,14 +676,13 @@ bool ec_view_type(ec_view *v, const char *text, size_t len) {
     return ok;
 }
 
-bool ec_view_insert_clip(ec_view *v, const char *body, const char *date) {
+static bool ec__expand_clip(ec_view *v, const char *body, const char *date, size_t a, size_t b,
+                            bool completion, bool quick) {
     ec_doc *doc = v->doc;
     ec_column_mode mode = ec_view_column_mode(v);
     if (!body || !*body || doc->read_only || mode == EC_COLUMN_TRACK || mode == EC_COLUMN_SELECTED) return false;
-    size_t a, b;
-    ec_view_sel(v, &a, &b);
     size_t n = strlen(body), date_len = date ? strlen(date) : 0;
-    size_t selected = b - a, length = 0, first = SIZE_MAX;
+    size_t selected = completion ? 0 : b - a, length = 0, first = SIZE_MAX;
     size_t factor = date_len > 4 ? date_len : 4;
     if (selected == SIZE_MAX || n > (SIZE_MAX - selected - 1) / factor ||
         (date_len && !ec_utf8_valid(date, date_len))) return false;
@@ -737,7 +736,7 @@ bool ec_view_insert_clip(ec_view *v, const char *body, const char *date) {
                 size_t start = length;
                 if (first == SIZE_MAX) {
                     first = length;
-                    ec_doc_copy(doc, a, b, out + length, selected + 1);
+                    if (selected) ec_doc_copy(doc, a, b, out + length, selected + 1);
                     length += selected;
                 }
                 if (fields) fields[field_index++] = (ec_clip_range){start, length};
@@ -755,13 +754,25 @@ bool ec_view_insert_clip(ec_view *v, const char *body, const char *date) {
         } else out[length++] = body[i];
     }
     if (!length) { free(out); free(fields); return false; }
-    bool reverse = v->caret < v->anchor, overtype = v->overtype;
+    if (quick && first == SIZE_MAX) {
+        for (size_t i = 1; i < length; i++) {
+            if (out[i - 1] == '(' && out[i] == ')') { first = i; break; }
+        }
+    }
+    bool reverse = v->caret < v->anchor, ok;
     ec_view_clip_cancel(v);
     ec_doc_set_selection(doc, v->anchor, v->caret);
     ec_doc_break_undo(doc);
-    v->overtype = false;
-    bool ok = ec__put(v, out, length, true);
-    v->overtype = overtype;
+    if (completion) {
+        /* Keep the pre-completion caret as the start of this undo step. */
+        ok = ec_doc_replace(doc, a, b - a, out, length);
+        if (ok) ec_view_select(v, a + length, a + length);
+    } else {
+        bool overtype = v->overtype;
+        v->overtype = false;
+        ok = ec__put(v, out, length, true);
+        v->overtype = overtype;
+    }
     free(out);
     if (!ok) { free(fields); return false; }
     size_t end = v->caret, base = end - length;
@@ -781,6 +792,18 @@ bool ec_view_insert_clip(ec_view *v, const char *body, const char *date) {
         v->clip_seq = doc->edit_seq;
     }
     return true;
+}
+
+bool ec_view_insert_clip(ec_view *v, const char *body, const char *date) {
+    size_t a, b;
+    ec_view_sel(v, &a, &b);
+    return ec__expand_clip(v, body, date, a, b, false, false);
+}
+
+bool ec_view_complete_clip(ec_view *v, size_t start, size_t end, const char *body, const char *date, bool quick) {
+    if (start > end || end > v->doc->len || ec_view_virtual_cells(v) || ec_view_word_count(v) ||
+        ec_view_column_mode(v) != EC_COLUMN_NONE) return false;
+    return ec__expand_clip(v, body, date, start, end, true, quick);
 }
 
 /* The indentation a new line gets (Tab/Indent): `from` is the line whose

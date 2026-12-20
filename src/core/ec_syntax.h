@@ -52,7 +52,7 @@ typedef struct ec_syntax {
     char *title;
     char *delimiters;                /* space and tab are always delimiters too */
     char quote1, quote2;
-    bool continue_quote, closing_quote;
+    bool continue_quote, closing_quote, autocomplete_quote;
     char *line_comment[2];
     bool line_comment_bol[2];        /* the string began with ^!: only at the start of the line */
     char *block_on[2], *block_off[2];
@@ -110,6 +110,9 @@ void ec_lex_cache_free(ec_lex_cache *c);
 /* The state at the start of `line`. After an edit only the edited line and
  * the ones after it are lexed again. false when out of memory. */
 bool ec_lex_state_at(const ec_lexer *lx, const ec_doc *doc, ec_lex_cache *c, size_t line, ec_lex_state *state);
+/* At the caret, an open quotation requires #AUTOCOMPLETE_QUOTE=y in the
+ * syntax active there. The stored state of subsequent lines is not affected. */
+bool ec_syntax_can_complete(const ec_lexer *lx, const ec_doc *doc, ec_lex_cache *cache, size_t caret);
 
 #ifdef __cplusplus
 }

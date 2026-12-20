@@ -1,5 +1,6 @@
 /* File type associations, persistent Settings & Syntax profiles, and STX/ACP resources. */
 #include "app/filetype.h"
+#include "app/acp.h"
 #include "app/host.h"
 #include "app/workspace.h"
 
@@ -12,8 +13,8 @@
 /* The indexes are persisted. Append new built-ins without renumbering these. */
 static const ec_file_type ec_builtin_types[EC_FILE_TYPE_BUILTIN_MAX] = {
     { "Text",         NULL,         NULL,   "txt;log;me;nfo", NULL, NULL },
-    { "C/C++",        "cpp",        NULL,   "c;h;cpp;hpp;cc;cxx;hxx;hh;ino", "//", NULL },
-    { "Java",         "java",       NULL,   "java", "//", NULL },
+    { "C/C++",        "cpp",        NULL,   "c;h;cpp;hpp;cc;cxx;hxx;hh;ino", "//", "cpp" },
+    { "Java",         "java",       NULL,   "java", "//", "java" },
     { "JavaScript",   "javascript", NULL,   "js;mjs;cjs;jsx;ts;tsx;json", "//", NULL },
     { "Python",       "python",     NULL,   "py;pyw;pyi", "#", NULL },
     { "HTML",         "html",       NULL,   "html;htm;shtml;xhtml", NULL, NULL },
@@ -787,6 +788,7 @@ static void ec_keep_runtime_markers(const ec_type_profiles *profiles) {
 }
 
 static void ec_resources_clear(void) {
+    ec_acp_refresh();
     for (size_t i = 0; i < ec_nresources; i++) {
         free(ec_resources[i].name);
         free(ec_resources[i].text);

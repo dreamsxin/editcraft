@@ -1230,6 +1230,60 @@ static void test_cliptext(void) {
     CHECK(!ec_view_insert_clip(&g_v, "x", NULL) && is_text("a\r\nb"));
 }
 
+static void test_completion(void) {
+    const char *source = "pre log suffix\r\n";
+    size_t start = where(source, "log"), end = where(source, " suffix");
+    open_doc(source);
+    at(end);
+    g_v.overtype = true;
+    CHECK(ec_view_complete_clip(&g_v, start, end, "call(^!)\n^!;", NULL, true));
+    CHECK(is_text("pre call()\r\n; suffix\r\n") && sel_is(strlen("pre call("), strlen("pre call(")) && g_v.overtype);
+    CHECK(ec_view_undo(&g_v) && is_text(source) && sel_is(end, end));
+    CHECK(ec_view_redo(&g_v) && is_text("pre call()\r\n; suffix\r\n") && g_v.caret == strlen("pre call("));
+    CHECK(ec_view_undo(&g_v) && ec_view_type(&g_v, "!", 1) && ec_view_undo(&g_v) && is_text(source));
+    CHECK(ec_view_complete_clip(&g_v, start, end, "call() ^!then ^!", NULL, true));
+    CHECK(g_v.caret == strlen("pre call() ") && !ec_view_has_sel(&g_v));
+    CHECK(ec_view_type(&g_v, "A", 1) && ec_view_clip_step(&g_v, false));
+    CHECK(g_v.caret == strlen("pre call() Athen "));
+    open_doc("func");
+    at(g_doc.len);
+    CHECK(ec_view_complete_clip(&g_v, 0, g_doc.len, "printf();", NULL, false));
+    CHECK(is_text("printf();") && g_v.caret == g_doc.len);
+    CHECK(ec_view_undo(&g_v) && ec_view_complete_clip(&g_v, 0, g_doc.len, "printf();", NULL, true));
+    CHECK(g_v.caret == strlen("printf("));
+    CHECK(!ec_view_complete_clip(&g_v, g_doc.len, 0, "x", NULL, false));
+    open_doc("stamp");
+    at(g_doc.len);
+    CHECK(ec_view_complete_clip(&g_v, 0, g_doc.len, "^# ^^ ^@ ^%4E2D", "date", false));
+    CHECK(is_text("# ^ date 中"));
+    g_doc.read_only = true;
+    CHECK(!ec_view_complete_clip(&g_v, 0, g_doc.len, "x", NULL, false));
+
+    const char *tabbed = "a\tb\n\tc";
+    open_doc(tabbed);
+    ec_view_select(&g_v, where(tabbed, "b"), 0);
+    CHECK(ec_view_expand_all_tabs(&g_v) && is_text("a   b\n    c"));
+    CHECK(ec_view_undo(&g_v) && is_text(tabbed) && g_v.anchor == where(tabbed, "b") && !g_v.caret);
+    CHECK(ec_view_set_eol(&g_v, EC_EOL_CR) && g_doc.eol == EC_EOL_CR);
+    CHECK(ec_view_undo(&g_v) && is_text(tabbed) && g_doc.eol == EC_EOL_LF);
+    CHECK(ec_view_redo(&g_v) && is_text("a\tb\r\tc") && g_doc.eol == EC_EOL_CR);
+    CHECK(ec_view_undo(&g_v) && ec_view_type(&g_v, "!", 1) && ec_view_undo(&g_v) && is_text(tabbed));
+    /* Tabs to Spaces in Files should not inherit the duplicate table's 16-bit limit. */
+    size_t lines = (size_t)UINT16_MAX + 1;
+    char *many = malloc(lines + 2);
+    CHECK(many != NULL);
+    if (many) {
+        memset(many, '\n', lines);
+        many[lines] = '\t';
+        many[lines + 1] = 0;
+        open_doc(many);
+        CHECK(ec_view_map_lines(&g_v, EC_LINES_TABS_TO_SPACES));
+        CHECK(g_doc.len == lines + (size_t)g_v.tab_size && ec_doc_char(&g_doc, lines) == ' ');
+        CHECK(ec_view_undo(&g_v) && is_text(many));
+        free(many);
+    }
+}
+
 static void test_clip_hotspots(void) {
     open_doc("prefix\r\n");
     at(g_doc.len);
@@ -2163,6 +2217,7 @@ int main(void) {
     test_matching();
     test_cliptext();
     test_clip_hotspots();
+    test_completion();
     test_word_wrap();
     test_folding();
     test_indent_brackets();

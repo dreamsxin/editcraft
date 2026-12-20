@@ -402,3 +402,28 @@ bool ec_lex_state_at(const ec_lexer *lx, const ec_doc *d, ec_lex_cache *c, size_
     *state = c->states[line];
     return true;
 }
+
+bool ec_syntax_can_complete(const ec_lexer *lx, const ec_doc *doc, ec_lex_cache *cache, size_t caret) {
+    if (!lx || !lx->syn) return true;
+    if (caret > doc->len) return false;
+    if (lx->syn->autocomplete_quote && (!lx->host || lx->host->autocomplete_quote)) return true;
+    size_t line = ec_doc_line_of(doc, caret), start = ec_doc_line_start(doc, line), n;
+    ec_lex_state state;
+    if (!ec_lex_state_at(lx, doc, cache, line, &state)) return false;
+    char *prefix = ec_doc_slice(doc, start, caret);
+    if (!prefix) return false;
+    /* Treat the caret as a temporary end of line. Carry even a single-line
+     * quotation across this boundary so the lexer reports that it is open. */
+    ec_syntax syn = *lx->syn, host;
+    ec_lexer probe = { &syn, NULL };
+    syn.continue_quote = true;
+    if (lx->host) {
+        host = *lx->host;
+        host.continue_quote = true;
+        probe.host = &host;
+    }
+    ec_syntax_line(&probe, prefix, caret - start, &state, NULL, 0, &n);
+    free(prefix);
+    const ec_syntax *active = state.script ? lx->syn : lx->host;
+    return !state.quote || !active || active->autocomplete_quote;
+}

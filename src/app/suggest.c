@@ -1,5 +1,6 @@
 /* ec_suggest: see the header. */
 #include "app/app.h"
+#include "app/acp.h"
 #include "app/suggest.h"
 
 #include <ctype.h>
@@ -78,21 +79,23 @@ static int ec__compare(const void *left, const void *right) {
 /* does `word` begin with the part before the caret, whatever the case? */
 static bool ec__begins(const char *word, const char *prefix, size_t n) {
     for (size_t i = 0; i < n; i++)
-        if (tolower((unsigned char)word[i]) != tolower((unsigned char)prefix[i])) return false;
+        if (!word[i] || tolower((unsigned char)word[i]) != tolower((unsigned char)prefix[i])) return false;
     return true;
 }
 
-/* the words that begin with the part, the part itself left out; those that
- * begin with it as written come first */
+/* Ordinary suggestions omit the word itself. A matching clip title, however,
+ * still has a body to insert, so put complete title matches first. */
 static void ec__filter(ec_suggest *s) {
     size_t n = strlen(s->prefix);
     s->shown_count = 0;
-    for (int pass = 0; pass < 2; pass++)
+    for (int pass = s->bodies ? 0 : 2; pass < 4; pass++)
         for (int i = 0; i < s->count; i++) {
             const char *w = s->words[i];
-            if (!ec__begins(w, s->prefix, n) || (memcmp(w, s->prefix, n) == 0) != (pass == 0)) continue;
-            if (strlen(w) == n && memcmp(w, s->prefix, n) == 0) continue;
-            s->shown[s->shown_count++] = i;
+            if (!ec__begins(w, s->prefix, n)) continue;
+            bool same_case = memcmp(w, s->prefix, n) == 0;
+            if (!s->bodies && !w[n] && same_case) continue;
+            int rank = (s->bodies && !w[n] ? 0 : 2) + (same_case ? 0 : 1);
+            if (rank == pass) s->shown[s->shown_count++] = i;
         }
     s->selected = 0;
     s->hover_armed = false;                           /* what was typed chose the first row: the pointer chooses again when it moves */
@@ -100,7 +103,12 @@ static void ec__filter(ec_suggest *s) {
 
 void ec_suggest_close(ec_app *a) {
     ec_suggest *s = &a->suggest;
-    for (int i = 0; i < s->count; i++) free(s->words[i]);
+    for (int i = 0; i < s->count; i++) {
+        free(s->words[i]);
+        if (s->bodies) free(s->bodies[i]);
+    }
+    free(s->bodies);
+    s->bodies = NULL;
     free(s->words);
     free(s->shown);
     s->words = NULL;
@@ -179,16 +187,95 @@ void ec_suggest_command(ec_app *a, int all_files) {
         ec_app_statusf(a, "%d word%s.  Up and Down choose one, Enter or Tab puts it in, Esc closes the list.", s->shown_count, s->shown_count == 1 ? "" : "s");
 }
 
+/* A title can contain spaces. If the user already typed "Markdown li",
+ * match the whole phrase, not just the last word. A blank prefix offers all
+ * titles. Never take a suffix of a longer word for a match. */
+static bool ec__clip_prefix(ec_suggest *s, const ec_view *v, const ec_clip_library *library) {
+    size_t caret = v->caret, start = ec_doc_line_start(v->doc, ec_view_caret_line(v));
+    char part[sizeof s->prefix];
+    if (caret - start >= sizeof part) start = caret - (sizeof part - 1);
+    ec_doc_copy(v->doc, start, caret, part, sizeof part);
+    size_t word = caret;
+    while (word > start && ec__word_char((unsigned char)part[word - start - 1])) word--;
+    if (word == start && word && ec__word_char((unsigned char)ec_doc_char(v->doc, word - 1))) return false;
+    s->start = word;
+    for (size_t pos = start; pos < word; pos++) {
+        if (pos && ec__word_char((unsigned char)part[pos - start]) &&
+            ec__word_char((unsigned char)ec_doc_char(v->doc, pos - 1))) continue;
+        for (size_t i = 0; i < library->count; i++) {
+            if (ec__begins(library->entries[i].name, part + (pos - start), caret - pos)) {
+                s->start = pos;
+                break;
+            }
+        }
+        if (s->start == pos) break;
+    }
+    memcpy(s->prefix, part + (s->start - start), caret - s->start + 1);
+    return true;
+}
+
+bool ec_suggest_clips(ec_app *a, const ec_clip_library *library) {
+    ec_suggest *s = &a->suggest;
+    ec_document *d = a->active >= 0 && a->active < a->count ? &a->docs[a->active] : NULL;
+    ec_suggest_close(a);
+    if (!d || !library || !library->count) {
+        ec_app_statusf(a, "The current Cliptext library has no clips to suggest.");
+        return false;
+    }
+    if (!ec__clip_prefix(s, &d->view, library)) {
+        ec_app_statusf(a, "The word before the caret is too long to be completed.");
+        return false;
+    }
+    /* Keep a snapshot: a change of library must not invalidate an open list. */
+    s->words = calloc(library->count, sizeof *s->words);
+    s->bodies = calloc(library->count, sizeof *s->bodies);
+    s->shown = calloc(library->count, sizeof *s->shown);
+    if (!s->words || !s->bodies || !s->shown) goto oom;
+    for (size_t i = 0; i < library->count; i++) {
+        s->words[i] = strdup(library->entries[i].name);
+        s->bodies[i] = strdup(library->entries[i].body);
+        s->count++;
+        if (!s->words[i] || !s->bodies[i]) goto oom;
+    }
+    s->source = 2;
+    s->serial = d->serial;
+    ec__filter(s);
+    if (!s->shown_count) {
+        ec_app_statusf(a, "No clip title begins with \"%s\".", s->prefix);
+        ec_suggest_close(a);
+        return false;
+    }
+    s->open = true;
+    a->editor_focus_request = true;
+    ec_app_statusf(a, "%d clip%s.  Up and Down choose one, Enter or Tab inserts it, Esc closes the list.",
+                   s->shown_count, s->shown_count == 1 ? "" : "s");
+    return true;
+
+oom:
+    ec_suggest_close(a);
+    ec_app_statusf(a, "Out of memory.");
+    return false;
+}
+
 /* the word chosen replaces the part of the word before the caret */
 static void ec__take(ec_app *a) {
     ec_suggest *s = &a->suggest;
     ec_document *d = a->active >= 0 && a->active < a->count && a->docs[a->active].serial == s->serial ? &a->docs[a->active] : NULL;
     const char *word = d && s->selected >= 0 && s->selected < s->shown_count ? s->words[s->shown[s->selected]] : NULL;
     if (!word) { ec_suggest_close(a); return; }
-    ec_view_select(&d->view, s->start, d->view.caret);   /* the part of the word before the caret: nothing is selected when there is none */
-    ec_view_type(&d->view, word, strlen(word));
-    ec_view_ensure_visible(&d->view);
-    ec_app_statusf(a, "\"%s\" put in for \"%s\".", word, s->prefix);
+    if (s->bodies) {
+        char part[sizeof s->prefix];
+        size_t n = ec_doc_copy(&d->doc, s->start, d->view.caret, part, sizeof part);
+        if (n < sizeof part && ec__begins(word, part, n) &&
+            ec_acp_apply(a, d, s->start, s->bodies[s->shown[s->selected]]))
+            ec_app_statusf(a, "Inserted clip \"%s\".", word);
+        else ec_app_statusf(a, "Could not insert the selected clip.");
+    } else {
+        ec_view_select(&d->view, s->start, d->view.caret);   /* the part of the word before the caret: nothing is selected when there is none */
+        ec_view_type(&d->view, word, strlen(word));
+        ec_view_ensure_visible(&d->view);
+        ec_app_statusf(a, "\"%s\" put in for \"%s\".", word, s->prefix);
+    }
     ec_suggest_close(a);
     a->editor_focus_request = true;
 }
@@ -220,8 +307,11 @@ void ec_suggest_frame(ec_app *a) {
     if (!d || (!a->editor_focused && !a->editor_focus_request && !s->held)) { ec_suggest_close(a); return; }
     caret = d->view.caret;
     if (caret < s->start || caret - s->start >= sizeof s->prefix) { ec_suggest_close(a); return; }
-    for (size_t i = s->start; i < caret; i++)         /* something that is not part of a word was put in: the word is ended */
-        if (!ec__word_char((unsigned char)ec_doc_char(&d->doc, i))) { ec_suggest_close(a); return; }
+    for (size_t i = s->start; i < caret; i++) {
+        unsigned char c = (unsigned char)ec_doc_char(&d->doc, i);
+        /* Spaces and punctuation can still be part of a clip title. */
+        if (s->bodies ? c < ' ' : !ec__word_char(c)) { ec_suggest_close(a); return; }
+    }
     part = ec_doc_slice(&d->doc, s->start, caret);
     if (!part) { ec_suggest_close(a); return; }
     n = strlen(part);
@@ -231,7 +321,7 @@ void ec_suggest_frame(ec_app *a) {
         ec__filter(s);
         if (!s->shown_count) {
             free(part);
-            ec_app_statusf(a, "No word begins with \"%s\".", s->prefix);
+            ec_app_statusf(a, s->bodies ? "No clip title begins with \"%s\"." : "No word begins with \"%s\".", s->prefix);
             ec_suggest_close(a);
             return;
         }

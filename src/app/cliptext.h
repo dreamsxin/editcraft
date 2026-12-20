@@ -38,6 +38,8 @@ typedef struct ec_cliptext {
 
 bool ec_cliptext_register(ec_cliptext *clips, const char *path);
 void ec_cliptext_free(ec_cliptext *clips);
+/* Restore the active library on first use, even when the side panel is hidden. */
+const ec_clip_library *ec_cliptext_current(ec_cliptext *clips);
 void ec_cliptext_pending(struct ec_app *a);
 void ec_cliptext_panel(cui_ctx *ui, struct ec_app *a);
 void ec_cliptext_dialogs(cui_ctx *ui, struct ec_app *a);

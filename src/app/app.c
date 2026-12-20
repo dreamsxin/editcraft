@@ -1,6 +1,7 @@
 /* ec_app: the application. See app.h. */
 #include "app/app.h"
 #include "app/host.h"
+#include "app/acp.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -115,7 +116,7 @@ void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 /* the dialogs a command opens (step 1 of a frame), by the flags they set */
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
-    return a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
+    return a->multi.open || a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
         || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open || a->print.dialog
         || a->winlist.open || a->datetime.open || a->help.open || a->directories.open || a->cliptext.dialog || ec_uploads_dialog_open(a) ||
         a->ask == EC_ASK_RELOAD_WORKSPACE || ec_user_tools_dialog_open(a) || ec_filechanges_dialog_open(a) || ec_record_dialog_open(a);
@@ -324,6 +325,7 @@ int ec_app_new(ec_app *a) {
     if (index == a->count) {
         memset(d, 0, sizeof *d);
         ec_doc_init(&d->doc);
+        d->auto_completion = true;
         ec_view_start(a, &d->view, &d->doc);
         d->serial = ++a->next_document_serial;
         d->file_type = -1;                        /* no name yet: no type chosen for it */
@@ -370,6 +372,7 @@ static bool ec_attach(ec_app *a, ec_doc *doc) {
     }
     memset(d, 0, sizeof *d);
     d->doc = *doc;
+    d->auto_completion = true;
     d->serial = ++a->next_document_serial;
     d->file_type = -1;                            /* no type yet, so that the one it takes brings its settings */
     ec_view_start(a, &d->view, &d->doc);
@@ -1303,6 +1306,11 @@ bool ec_app_run(ec_app *a, int cmd) {
         done = v && ec_view_type(v, "\f", 1);
         if (done) ec_status(a, "Page break inserted.");
         break;
+    case EC_EDIT_SUGGEST_CLIPTEXT: done = d && ec_acp_suggest_cliptext(a, d); break;
+    case EC_EDIT_QUICK_INSERT:
+        a->quick_insert = !a->quick_insert;
+        ec_app_statusf(a, "Quick Insert %s.", a->quick_insert ? "on" : "off");
+        break;
     case EC_EDIT_SUGGEST_DOCUMENT: ec_suggest_command(a, 0); break;
     case EC_EDIT_HEX_VIEWER: ec_hex_toggle(a); break;
     case EC_EDIT_SUGGEST_OPEN_FILES: ec_suggest_command(a, 1); break;
@@ -1502,6 +1510,11 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
 
     /* ---- Document ---- */
+    case EC_DOC_AUTO_COMPLETION:
+        if (!d) return false;
+        d->auto_completion = !d->auto_completion;
+        ec_app_statusf(a, "Auto Completion %s.", d->auto_completion ? "on" : "off");
+        break;
     case EC_DOC_AUTO_INDENT: if (v) { d->auto_indent_override = true; v->auto_indent = !v->auto_indent; ec_app_statusf(a, "Auto indent %s", v->auto_indent ? "on" : "off"); } break;
     case EC_DOC_WORD_WRAP:                           /* off, or back to the method Word Wrap Options last asked for */
         if (v) {
@@ -1552,6 +1565,9 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_DOC_ENC_UTF16BE: if (d) ec_app_set_encoding(a, d, EC_ENC_UTF16BE); break;
     case EC_DOC_ENC_SYSTEM: if (d) ec_app_set_encoding(a, d, EC_ENC_SYSTEM); break;
     case EC_DOC_ENCODING_CONVERT: if (d) ec_encoding_open(a, d, false); break;
+    case EC_DOC_FORMAT_MULTIPLE: case EC_DOC_TYPE_MULTIPLE: case EC_EDIT_TABS_TO_SPACES_IN_FILES:
+        if (a->count) ec_multi_open(a, cmd); else done = false;
+        break;
     case EC_DOC_ENCODING_CONVERT_MULTIPLE: if (d) ec_encoding_multi_open(a); else done = false; break;
     case EC_DOC_RELOAD_AS: if (d && d->doc.path) ec_encoding_open(a, d, true); else done = false; break;
     case EC_DOC_READ_ONLY:
@@ -1662,7 +1678,9 @@ static bool ec_route(cui_ctx *ui, const cui_input_event *ev, ec_app *a) {
     if (ev->kind == CUI_INPUT_TEXT) {
         ec_document *d = ec_current(a);
         if (!d || d->doc.read_only || side_input || output_input || !ec_editor_takes_keys(a) || d->hex || a->split_placing.on || a->print.preview) return false;   /* a menu, a dialog or a text field has the keyboard; or the Hex Viewer shows the document; or the pages of it do */
-        return ec_queue_add(EV_TEXT, 0, 0, 0, ev->text);
+        /* The text event has no modifier field of its own. Sample now, not
+         * when the queue runs after Shift or the Windows key was released. */
+        return ec_queue_add(EV_TEXT, 0, cui_key_mods(ui), 0, ev->text);
     }
     if (ev->kind != CUI_INPUT_KEY || key <= 0 || key >= CUI_KEY_COUNT) return false;
     if (!ev->down) { if (ec_consumed[key]) { ec_consumed[key] = false; return true; } return false; }
@@ -1769,7 +1787,12 @@ static void ec_run_queue(ec_app *a) {
             else if (e->key == CUI_KEY_ESCAPE && a->find.open) a->find.open = false;   /* the Find panel's own Escape */
             else if (d && !(e->key == CUI_KEY_INSERT && a->lock_insert)) ec_editor_key(&d->view, e->mods, e->key);   /* Lock Insert Mode: the Insert key does nothing */
         }
-        else if (d && e->kind == EV_TEXT && e->text) ec_view_type(&d->view, e->text, strlen(e->text));
+        else if (d && e->kind == EV_TEXT && e->text) {
+            bool space = e->text[0] == ' ' && !e->text[1];
+            bool suppress = (e->mods & (CUI_MOD_SHIFT | CUI_MOD_SUPER | CUI_MOD_CTRL | CUI_MOD_ALT)) != 0;
+            if (!space || !d->auto_completion || !ec_acp_expand_space(a, d, suppress))
+                ec_view_type(&d->view, e->text, strlen(e->text));
+        }
         ec_nav_track(a, e->kind == EV_KEY && !(e->mods & CUI_MOD_CTRL) &&
                         e->key != CUI_KEY_PAGE_UP && e->key != CUI_KEY_PAGE_DOWN);
         free(e->text);
@@ -1955,6 +1978,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     if (dark != a->prefs.colors.dark || follow != a->prefs.colors.follow_system)
         ec_colors_apply_theme(ui, NULL, &a->prefs.colors);
     ec_doc_options_pending(a);
+    ec_multi_pending(a);
     ec_print_pending(a, ui);                       /* the next pages of a job go to the printer; Printer Setup that was asked for */
     ec_fonts_pending(a, ui);
     ec_winlist_pending(a);
@@ -2038,6 +2062,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_fill_dialog(ui, a);
     ec_functions_dialog(ui, a);
     ec_doc_options_dialogs(ui, a);
+    if (a->multi.open) ec_multi_dialog(ui, a);
     if (a->fonts.open) ec_font_dialog(ui, a);
     if (a->print.dialog) ec_print_dialog(ui, a);
     if (a->winlist.open) ec_winlist_dialog(ui, a);
@@ -2104,6 +2129,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     ec_user_tools_init(a);
     ec_find_init();                                 /* the regular expression engine of the interface library */
     ec_commands_init();
+    ec_acp_init(a);
     ec_workspace_init(a);
     ec_side_init(&a->side);
     ec_functions_init(&a->functions);
@@ -2127,6 +2153,7 @@ void ec_app_free(ec_app *a) {
     ec_uploads_free(a);
     ec_browser_free(a);
     ec_suggest_free(a);
+    ec_acp_free(a);
     ec_hex_free(a);
     ec_print_app_free(a);
     ec_record_free(a);

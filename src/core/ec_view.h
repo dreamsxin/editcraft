@@ -295,6 +295,7 @@ typedef enum ec_view_line_op {
     EC_LINES_DROP_BLANK, EC_LINES_DROP_DUPLICATES, EC_LINES_REVERSE
 } ec_view_line_op;
 bool ec_view_map_lines(ec_view *v, ec_view_line_op op);
+bool ec_view_expand_all_tabs(ec_view *v);    /* ignore selection for the range, keep it for Undo */
 bool ec_view_indent(ec_view *v, int levels);      /* the selected lines, or the caret's; below 0 takes a level away */
 bool ec_view_join_lines_spaces(ec_view *v);
 bool ec_view_join_lines(ec_view *v);              /* the selected lines become one; the caret's line and the next without a selection */

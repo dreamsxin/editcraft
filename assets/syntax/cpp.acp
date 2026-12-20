@@ -1,0 +1,19 @@
+#TITLE=EditCraft C and C++
+#CASE=y
+#T=fnmain
+int main(void) {
+	^!
+	return 0;
+}
+#
+#T=ifb
+if (^!) {
+	^!
+}
+#
+#T=incsys
+^#include <^!>
+#
+#T=prf
+printf();
+#

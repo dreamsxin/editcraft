@@ -183,6 +183,7 @@ static bool ec__statement(ec_syntax *s, const char *line, size_t n, size_t *grou
     else if (ec__name_is(name, name_n, "QUOTATION2")) ok = ec__one(vbuf, vn, &s->quote2);
     else if (ec__name_is(name, name_n, "CONTINUE_QUOTE")) s->continue_quote = ec__yes(vbuf, vn);
     else if (ec__name_is(name, name_n, "CHECK_CLOSINGQUOTE")) s->closing_quote = ec__yes(vbuf, vn);
+    else if (ec__name_is(name, name_n, "AUTOCOMPLETE_QUOTE")) s->autocomplete_quote = ec__yes(vbuf, vn);
     else if (ec__name_is(name, name_n, "LINECOMMENT") || ec__name_is(name, name_n, "LINECOMMENT2")) {
         int k = name_n > 11 ? 1 : 0;
         bool bol = vn >= 2 && vbuf[0] == '^' && vbuf[1] == '!';

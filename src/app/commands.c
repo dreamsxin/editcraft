@@ -128,7 +128,7 @@
     X(EC_EDIT_ALIGN_CENTER, "Align Center", E, NULL, 1) \
     X(EC_EDIT_ALIGN_RIGHT, "Align Right", E, NULL, 1) \
     X(EC_EDIT_ALIGN_EQUAL_SIGNS, "Align Equal Signs", E, NULL, 1) \
-    X(EC_EDIT_TABS_TO_SPACES_IN_FILES, "Tabs to Spaces in Files", E, NULL, 0) \
+    X(EC_EDIT_TABS_TO_SPACES_IN_FILES, "Tabs to Spaces in Files", E, NULL, 1) \
     X(EC_EDIT_UPPER, "Upper Case", E, "Ctrl+U", 1) \
     X(EC_EDIT_LOWER, "Lower Case", E, "Ctrl+L", 1) \
     X(EC_EDIT_INVERT_CASE, "Invert Case", E, "Ctrl+K", 1) \
@@ -139,7 +139,7 @@
     X(EC_EDIT_URL_DECODE, "URL Decode", E, NULL, 1) \
     X(EC_EDIT_SUGGEST_DOCUMENT, "Suggest from Document", E, "F2", 1) \
     X(EC_EDIT_SUGGEST_OPEN_FILES, "Suggest from All Open Files", E, "Ctrl+F2", 1) \
-    X(EC_EDIT_SUGGEST_CLIPTEXT, "Suggest from Cliptext", E, "Shift+F2", 0) \
+    X(EC_EDIT_SUGGEST_CLIPTEXT, "Suggest from Cliptext", E, "Shift+F2", 1) \
     X(EC_EDIT_SUGGEST_TAGS, "Suggest From Tag File", E, "Alt+F2", 0) \
     X(EC_EDIT_SUGGEST_CTAGS, "Suggest from ctags", E, NULL, 0) \
     X(EC_EDIT_INSERT_FILE, "Insert File", E, NULL, 1) \
@@ -167,7 +167,7 @@
     X(EC_EDIT_CHAR_CODE, "Char Code", E, NULL, 1) \
     X(EC_EDIT_LOCK_INSERT_MODE, "Lock Insert Mode", E, NULL, 1) \
     X(EC_EDIT_ALLOW_DRAG_DROP, "Allow Drag & Drop", E, NULL, 1) \
-    X(EC_EDIT_QUICK_INSERT, "Enable Quick Insert", E, NULL, 0) \
+    X(EC_EDIT_QUICK_INSERT, "Enable Quick Insert", E, NULL, 1) \
     X(EC_EDIT_EXTEND_NUMBER_SELECTION, "Extend Number Selection", E, NULL, 1) \
     X(EC_EDIT_CHARACTER_COUNT, "Character Count", E, NULL, 1) \
     X(EC_EDIT_ALLOW_VIRTUAL_SPACE, "Allow Virtual Space", E, NULL, 1) \
@@ -254,7 +254,7 @@
     /* Document */ \
     X(EC_DOC_WORD_WRAP, "Word-wrap", V, "Ctrl+Shift+W", 1) \
     X(EC_DOC_AUTO_INDENT, "Auto Indent", V, NULL, 1) \
-    X(EC_DOC_AUTO_COMPLETION, "Auto Completion", V, NULL, 0) \
+    X(EC_DOC_AUTO_COMPLETION, "Auto Completion", V, NULL, 1) \
     X(EC_DOC_WORD_WRAP_OPTIONS, "Word-warp Options", V, NULL, 1) \
     X(EC_DOC_TAB_INDENT, "Tab/Indent", V, NULL, 1) \
     X(EC_DOC_FUNCTION_PATTERN, "Function Pattern", V, NULL, 1) \
@@ -263,10 +263,10 @@
     X(EC_DOC_COLUMN_MARKER_NEXT, "Next Column Marker", V, NULL, 1) \
     X(EC_DOC_COLUMN_MARKER_PREV, "Prev Column Marker", V, NULL, 1) \
     X(EC_DOC_FORMAT_CHANGE, "Change File Format", V, NULL, 1) \
-    X(EC_DOC_FORMAT_MULTIPLE, "File Format Multiple", V, NULL, 0) \
+    X(EC_DOC_FORMAT_MULTIPLE, "File Format Multiple", V, NULL, 1) \
     X(EC_DOC_TYPE_CHANGE, "Change File Type", V, NULL, 1) \
     X(EC_DOC_TYPE_REFRESH, "Refresh STX/ACP", V, NULL, 1) \
-    X(EC_DOC_TYPE_MULTIPLE, "File Type Multiple", V, NULL, 0) \
+    X(EC_DOC_TYPE_MULTIPLE, "File Type Multiple", V, NULL, 1) \
     X(EC_DOC_ENCODING_CONVERT, "Convert Encoding", V, NULL, 1) \
     X(EC_DOC_ENCODING_CONVERT_MULTIPLE, "Convert Encoding Multiple", V, NULL, 1) \
     X(EC_DOC_MONITOR_CLIPBOARD, "Monitor Clipboard", V, NULL, 1) \

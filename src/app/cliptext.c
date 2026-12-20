@@ -486,6 +486,20 @@ static void ec_cliptext_open_selection(ec_app *a) {
     free(body);
 }
 
+const ec_clip_library *ec_cliptext_current(ec_cliptext *clips) {
+    if (!clips->initialized) {
+        clips->active = clips->switch_to = CLIP_EXAMPLES;
+        int saved = ec_cliptext_find(clips, clips->restore_path);
+        if (!ec_cliptext_switch(clips, saved) && saved != CLIP_EXAMPLES) {
+            ec_cliptext_switch(clips, CLIP_EXAMPLES);
+            if (clips->library.title)
+                snprintf(clips->error, sizeof clips->error, "Could not restore the previous library.");
+        }
+        clips->initialized = true;
+    }
+    return &clips->library;
+}
+
 void ec_cliptext_pending(ec_app *a) {
     ec_cliptext *clips = &a->cliptext;
     int action = clips->action;
@@ -498,16 +512,7 @@ void ec_cliptext_pending(ec_app *a) {
         clips->dialog = 0;
         return;
     }
-    if (!clips->initialized) {
-        clips->active = clips->switch_to = CLIP_EXAMPLES;
-        int saved = ec_cliptext_find(clips, clips->restore_path);
-        if (!ec_cliptext_switch(clips, saved) && saved != CLIP_EXAMPLES) {
-            ec_cliptext_switch(clips, CLIP_EXAMPLES);
-            if (clips->library.title)
-                snprintf(clips->error, sizeof clips->error, "Could not restore the previous library.");
-        }
-        clips->initialized = true;
-    }
+    ec_cliptext_current(clips);
     switch (action) {
     case CLIP_LOAD:
         ec_cliptext_open_library(a, clips->path);

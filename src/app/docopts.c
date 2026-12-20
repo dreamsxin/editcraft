@@ -548,6 +548,130 @@ static void ec_encoding_multi_dialog(cui_ctx *ui, ec_app *a) {
     else ec_app_statusf(a, "%d document%s will be saved as %s", changed, changed == 1 ? "" : "s", ec_enc_name(enc));
 }
 
+/* ----------------------------------- Batch changes to the open documents ---- */
+
+/* The rows are a snapshot, not tab indexes. A moved document keeps its tick;
+ * one closed or replaced before the next frame is no longer a target. */
+static ec_document *ec__multi_doc(ec_app *a, int row) {
+    uint64_t serial = a->multi.serial[row];
+    if (row < a->count && a->docs[row].serial == serial) return &a->docs[row];
+    for (int i = 0; i < a->count; i++) if (a->docs[i].serial == serial) return &a->docs[i];
+    return NULL;
+}
+
+static bool ec__multi_allowed(const ec_multi *m, const ec_document *d) {
+    return d && (!d->doc.read_only || m->cmd == EC_DOC_TYPE_MULTIPLE);
+}
+
+void ec_multi_open(ec_app *a, int cmd) {
+    ec_multi *m = &a->multi;
+    if (m->open || m->pending || a->active < 0 || a->active >= a->count) return;
+    const ec_document *d = &a->docs[a->active];
+    m->cmd = cmd;
+    m->choice = cmd == EC_DOC_FORMAT_MULTIPLE ? (int)d->doc.eol : d->file_type < 0 ? 0 : d->file_type;
+    m->count = a->count < EC_MULTI_MAX ? a->count : EC_MULTI_MAX;
+    for (int i = 0; i < m->count; i++) {
+        m->serial[i] = a->docs[i].serial;
+        m->checked[i] = ec__multi_allowed(m, &a->docs[i]);
+    }
+    a->doc_options.generation++;
+    m->open = true;
+}
+
+void ec_multi_pending(ec_app *a) {
+    ec_multi *m = &a->multi;
+    int picked = 0, changed = 0, skipped = 0;
+    if (!m->pending) return;
+    m->pending = false;
+    for (int i = 0; i < m->count; i++) {
+        if (!m->checked[i]) continue;
+        picked++;
+        ec_document *d = ec__multi_doc(a, i);
+        if (!ec__multi_allowed(m, d)) { skipped++; continue; }
+        if (m->cmd == EC_DOC_TYPE_MULTIPLE) {
+            if (d->file_type != m->choice) {
+                ec_app_set_file_type(a, d, m->choice);
+                if (d->file_type == m->choice) changed++;
+            }
+            continue;
+        }
+        ec_view *v = &d->view;
+        if (m->cmd == EC_DOC_FORMAT_MULTIPLE) {
+            /* Even a document already labelled PC can have mixed line breaks. */
+            ec_eol before = d->doc.eol;
+            if (!ec_view_set_eol(v, (ec_eol)m->choice)) {
+                if (before != d->doc.eol) changed++;   /* no break yet: just the default for new lines */
+                continue;
+            }
+        } else {
+            if (!ec_view_expand_all_tabs(v)) continue;
+        }
+        ec_view_column_clear(v);
+        ec_view_select(v, v->caret, v->caret);
+        ec_view_ensure_visible(v);
+        changed++;
+    }
+    if (!picked) ec_app_statusf(a, "No document was ticked.");
+    else ec_app_statusf(a, "%s: %d of %d updated, %d skipped.", ec_command_info(m->cmd)->label, changed, picked, skipped);
+}
+
+void ec_multi_dialog(cui_ctx *ui, ec_app *a) {
+    ec_multi *m = &a->multi;
+    bool submit = false;
+    if (!m->open) return;
+    bool format = m->cmd == EC_DOC_FORMAT_MULTIPLE, type = m->cmd == EC_DOC_TYPE_MULTIPLE;
+    const char *note = type ? "Change the file type of the ticked documents without changing their text."
+                     : format ? "Change all line breaks in the ticked documents. Files are not saved."
+                     : "Expand all tabs in each ticked document using its own tab size. Files are not saved.";
+    size_t n;
+    const ec_file_type *types = ec_file_types(&n);
+    a->dialog_open = true;
+    cui_dialog(ui, ec_command_info(m->cmd)->label, &m->open, .description = note, .width = 480) {
+        cui_push_id_int(ui, (int)a->doc_options.generation);
+        if (a->count > EC_MULTI_MAX) cui_label(ui, "Only the first 256 documents are listed.");
+        cui_scroll_begin(ui, &(cui_scroll_opts){ .id = "documents", .width = CUI_FILL, .gap = 2,
+                                                 .height = { CUI_SIZE_FIXED, (float)(m->count < 10 ? m->count * 26 : 260) } });
+        for (int i = 0; i < m->count; i++) {
+            const ec_document *d = ec__multi_doc(a, i);
+            if (!d) continue;
+            const char *name = d->doc.name ? d->doc.name : "Untitled";
+            char label[EC_PATH_MAX + EC_FILE_TYPE_NAME_MAX + 32], tabs[32];
+            if (d->doc.path) for (int j = 0; j < a->count; j++) {
+                const ec_doc *other = &a->docs[j].doc;
+                if (other != &d->doc && other->name && !strcmp(other->name, name)) { name = d->doc.path; break; }
+            }
+            snprintf(tabs, sizeof tabs, "Tab size %d", d->view.tab_size);
+            const char *detail = format ? ec_eol_name(d->doc.eol) : !type ? tabs
+                               : d->file_type >= 0 && (size_t)d->file_type < n ? types[d->file_type].name : "Text";
+            snprintf(label, sizeof label, "%s%s (%s)%s", name, d->doc.modified ? " *" : "", detail, d->doc.read_only ? " [read only]" : "");
+            cui_checkbox(ui, label, &m->checked[i], .disabled = !ec__multi_allowed(m, d));
+        }
+        cui_scroll_end(ui);
+        if (format) {
+            cui_row(ui, .gap = 16) {
+                cui_radio(ui, "PC (Windows)", &m->choice, EC_EOL_CRLF);
+                cui_radio(ui, "UNIX", &m->choice, EC_EOL_LF);
+                cui_radio(ui, "Mac", &m->choice, EC_EOL_CR);
+            }
+        } else if (type) {
+            const char *names[EC_FILE_TYPE_MAX];
+            for (size_t i = 0; i < n; i++) names[i] = types[i].name;
+            cui_select(ui, "file type", names, (int)n, &m->choice, .label = "File type", .width = CUI_FILL);
+        }
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "None")) for (int i = 0; i < m->count; i++) m->checked[i] = false;
+            if (cui_button(ui, "All")) for (int i = 0; i < m->count; i++) m->checked[i] = ec__multi_allowed(m, ec__multi_doc(a, i));
+            if (cui_button(ui, "Cancel")) m->open = false;
+            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) submit = true;
+        }
+        cui_pop_id(ui);
+    }
+    if (!m->open || !submit) return;
+    m->open = false;
+    m->pending = true;
+    cui_request_wakeup(ui, 0);
+}
+
 /* ----------------------------------------------------------------- Rename ---- */
 
 void ec_rename_open(ec_app *a, ec_document *d) {
