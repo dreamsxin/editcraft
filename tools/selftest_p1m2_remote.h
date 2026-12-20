@@ -11,11 +11,13 @@ static const char remote_slow[] = "ftp://127.0.0.1:2121/slow/";
 static const char remote_hello[] = "ftp://127.0.0.1:2121/site/hello%20remote.txt";
 static const char remote_pushed[] = "ftp://127.0.0.1:2121/site/pushed.txt";
 static const char remote_slow_file[] = "ftp://127.0.0.1:2121/site/slow.txt";
+static const char remote_delayed[] = "ftp://127.0.0.1:2121/site/delayed.txt";
+static const unsigned char remote_wide[] = { 0xff, 0xfe, 'A', 0, 0xe9, 0, 0xe5, 0x65, '\n', 0 };
 static const char remote_renamed[] = "ftp://127.0.0.1:2121/site/renamed.txt";
 
 /* the invocations that are a listing, a download, or the upload of a Save (the upload of a batch is the business of uploads_fixture) */
 static bool remote_fixture_wants(const char *const *argv, int argc) {
-    static const char *const saved[] = { remote_hello, remote_pushed, remote_slow_file, remote_renamed };
+    static const char *const saved[] = { remote_hello, remote_pushed, remote_slow_file, remote_renamed, remote_delayed };
     if (argc < 17 || strcmp(argv[13], "--url") == 0) return argc >= 17;   /* a listing */
     if (argc >= 19 && strcmp(argv[13], "--output") == 0) return true;      /* a download */
     if (argc < 19 || strcmp(argv[13], "--upload-file") != 0) return false; /* the upload of a batch is uploads_fixture's */
@@ -69,13 +71,25 @@ static int remote_fixture(int argc, char **argv) {
             return fclose(file) == 0 ? 0 : 23;
         }
         /* the upload of a Save: the snapshot holds what was saved */
-        text = strcmp(url, remote_pushed) == 0 ? "pushed text\n" : strcmp(url, remote_slow_file) == 0 ? "slow text\n" : "edited remote bytes\n";
+        text = strcmp(url, remote_slow_file) == 0 ? "slow text\n" : "edited remote bytes\n";
         file = ec_host_open_read(argv[14]);
         if (!file) return 95;
         char bytes[128];
         size_t len = fread(bytes, 1, sizeof bytes, file);
         fclose(file);
+        if (strcmp(url, remote_pushed) == 0)
+            return len == sizeof remote_wide && memcmp(bytes, remote_wide, len) == 0 ? 0 : 96;
+        if (strcmp(url, remote_delayed) == 0) {
+            if (len == sizeof "!slow text\n" - 1 && memcmp(bytes, "!slow text\n", len) == 0) return 0;
+            if (len != sizeof "slow text\n" - 1 || memcmp(bytes, "slow text\n", len)) return 96;
+            for (int i = 0; i < 1000; i++) {
+                if (ec_host_remove("fixture-finish")) return 0;
+                EC_TEST_PAUSE_MS(10);
+            }
+            return 28;
+        }
         if (len != strlen(text) || memcmp(bytes, text, len) != 0) return 96;
+        if (strcmp(url, remote_slow_file) == 0 && ec_host_remove("fixture-reject")) return 25;
         if (strcmp(url, remote_slow_file) != 0) return 0;
     }
     /* one that takes its time: says so by a file, then holds the transfer open */
@@ -221,9 +235,9 @@ static void test_remote_files(void) {
     /* File > Save writes the copy, and uploads it */
     type("edited ");
     key(CUI_KEY_S, CUI_MOD_CTRL);
-    CHECK(!d->doc.modified && ec_uploads_remote_busy(&app) && status_has("Saving hello remote.txt to"));
+    CHECK(d->doc.modified == ec_uploads_remote_busy(&app));
     remote_quiet();
-    CHECK(!ec_uploads_remote_busy(&app) && strcmp(app.status, "Saved hello remote.txt to ftp://127.0.0.1:2121/site/hello%20remote.txt.") == 0);
+    CHECK(!d->doc.modified && !ec_uploads_remote_busy(&app) && strcmp(app.status, "Saved hello remote.txt to ftp://127.0.0.1:2121/site/hello%20remote.txt.") == 0);
     got = slurp(d->doc.path, &len);
     CHECK(got && strcmp(got, "edited remote bytes\n") == 0);
     free(got);
@@ -248,9 +262,10 @@ static void test_remote_files(void) {
     run(2);
 
     /* Save As Remote: the document shown takes the local copy, and is uploaded */
-    static const char pushed[] = "pushed text\n", later[] = "slow text\n";
+    static const char pushed[] = "A\xC3\xA9\xE6\x97\xA5\n", later[] = "slow text\n";
     if (!ec_app_open_text(&app, "local.txt", pushed, sizeof pushed - 1)) { CHECK(false); goto cleanup; }
     second = shown();
+    second->doc.enc = EC_ENC_UTF16LE;              /* also checked byte-for-byte by the upload child */
     run_keyed(EC_FILE_FTP_SAVE_AS_REMOTE);
     CHECK(r->open && r->saving);
     run(3);
@@ -259,11 +274,11 @@ static void test_remote_files(void) {
     remote_control("remote name", 0, "pushed.txt");
     remote_control("Save", 0, NULL);
     CHECK(!r->open && second->remote && strcmp(second->remote->name, "pushed.txt") == 0 && strcmp(second->doc.name, "pushed.txt") == 0);
-    CHECK(second->remote && second->doc.path && strcmp(second->doc.path, second->remote->copy) == 0 && !second->doc.modified);
+    CHECK(second->remote && second->doc.path && strcmp(second->doc.path, second->remote->copy) == 0);
     remote_quiet();
-    CHECK(strcmp(app.status, "Saved pushed.txt to ftp://127.0.0.1:2121/site/pushed.txt.") == 0);
+    CHECK(!second->doc.modified && strcmp(app.status, "Saved pushed.txt to ftp://127.0.0.1:2121/site/pushed.txt.") == 0);
     got = slurp(second->doc.path, &len);
-    CHECK(got && strcmp(got, "pushed text\n") == 0);
+    CHECK(got && len == sizeof remote_wide && memcmp(got, remote_wide, len) == 0);
     free(got);
     got = NULL;
 
@@ -279,10 +294,64 @@ static void test_remote_files(void) {
         EC_TEST_PAUSE_MS(10);
         run(1);
     }
+    quit_called = false;
+    count = app.count;
+    key(CUI_KEY_S, CUI_MOD_CTRL);                   /* no overlapping writes to the same destination */
+    CHECK(third->doc.modified && status_has("Upload in progress"));
+    key(CUI_KEY_F4, CUI_MOD_CTRL);
+    CHECK(app.count == count && app.ask == EC_ASK_NONE && shown() == third && ec_host_exists(third->doc.path));
+    run_keyed(EC_FILE_EXIT);
+    CHECK(!quit_called && app.ask == EC_ASK_NONE && !app.exit_discard_dirty && status_has("Upload in progress"));
+    run_keyed(EC_FILE_EXIT_WITHOUT_WORKSPACE);
+    CHECK(!quit_called && !app.skip_session && app.ask == EC_ASK_NONE);
+    run_keyed(EC_FILE_SAVE_EXIT);
+    CHECK(!quit_called && ec_uploads_remote_busy(&app) && status_has("Upload in progress"));
     run_keyed(EC_FILE_FTP_DISCONNECT);
     CHECK(status_has("Disconnected: the transfers going on are stopped."));
     remote_quiet();
     CHECK(!ec_uploads_remote_busy(&app) && status_has("slow.txt was saved on this computer, but not on the server: canceled."));
+
+    CHECK(third->doc.modified && ec_host_exists(third->doc.path));
+
+    /* Save from the close prompt must not throw away the tab, even on server rejection. */
+    char *reject = ec_path_join(r->folder, "fixture-reject");
+    CHECK(reject != NULL);
+    if (!reject) goto cleanup;
+    test_fixture(reject, "reject");
+    key(CUI_KEY_F4, CUI_MOD_CTRL);
+    CHECK(app.ask == EC_ASK_CLOSE);
+    run(3);
+    plain_click("EditCraft", "Save");
+    run(2);
+    remote_quiet();
+    CHECK(app.ask == EC_ASK_NONE && app.count == count && shown() == third && third->doc.modified);
+    CHECK(status_has("server rejected the upload") && !ec_host_exists(reject));
+    ec_host_remove(reject);
+    free(reject);
+
+    /* A launch failure leaves the buffer eligible for recovery, too. */
+    snprintf(third->remote->account.curl_path, sizeof third->remote->account.curl_path, "%s", "missing-curl-for-test.exe");
+    key(CUI_KEY_S, CUI_MOD_CTRL);
+    CHECK(third->doc.modified && !ec_uploads_remote_busy(&app) && status_has("not on the server"));
+    snprintf(third->remote->account.curl_path, sizeof third->remote->account.curl_path, "%s", program);
+
+    /* Even a successful upload cannot mark a later edit as saved. */
+    run_keyed(EC_FILE_FTP_SAVE_AS_REMOTE);
+    remote_control("remote name", 0, "delayed.txt");
+    remote_control("Save", 0, NULL);
+    CHECK(!r->open && third->doc.modified && ec_uploads_remote_busy(&app));
+    type("!");
+    CHECK(text_is("!slow text\n"));
+    char *finish = ec_path_join(r->folder, "fixture-finish");
+    CHECK(finish != NULL);
+    if (!finish) goto cleanup;
+    test_fixture(finish, "go");
+    remote_quiet();
+    CHECK(third->doc.modified && status_has("Later changes are still unsaved"));
+    free(finish);
+    key(CUI_KEY_S, CUI_MOD_CTRL);
+    remote_quiet();
+    CHECK(!third->doc.modified && status_has("Saved delayed.txt to"));
 
     /* File > Save As to a file of the disk: the document is the server's no longer, and its copy goes */
     snprintf(picked, sizeof picked, "%s%csaved-remote.txt", config, EC_SEP);

@@ -9,6 +9,10 @@ int main(int argc, char **argv) {
     char buf[32768];
     FILE *file;
     size_t n;
+    if (args && args[1] && !args[2] && strcmp(args[1], "--version") == 0) {
+        puts("EditCraft " EC_VERSION_STRING);
+        return 0;
+    }
     if (!args || !args[1] || strcmp(args[1], "inspect") != 0 || !args[2] || args[3]) {
         fputs("Usage: editcraft-cli inspect <snapshot.json>\n", stderr);
         return 2;

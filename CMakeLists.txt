@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(editcraft VERSION 0.1.0 LANGUAGES C)
+set(EC_BETA_NUMBER 1)
+set(EC_VERSION_STRING "${PROJECT_VERSION}-beta.${EC_BETA_NUMBER}")
 
 # ---------------------------------------------------------------------------
 # Options
@@ -113,6 +115,7 @@ add_library(editcraft_app STATIC
     src/app/print.c
     src/app/folding.c
     src/app/record.c)
+target_compile_definitions(editcraft_app PUBLIC EC_VERSION_STRING="${EC_VERSION_STRING}")
 target_include_directories(editcraft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_app PUBLIC editcraft_core cui::cui PRIVATE ec_warnings)
 
@@ -133,6 +136,17 @@ ec_copy_assets(editcraft)
 add_executable(editcraft_cli src/app/cli.c)
 set_target_properties(editcraft_cli PROPERTIES OUTPUT_NAME editcraft-cli)
 target_link_libraries(editcraft_cli PRIVATE editcraft_app ec_warnings)
+if(WIN32)
+    enable_language(RC)
+    foreach(target IN ITEMS editcraft editcraft_cli)
+        get_target_property(EC_EXE_NAME ${target} OUTPUT_NAME)
+        if(NOT EC_EXE_NAME)
+            set(EC_EXE_NAME ${target})
+        endif()
+        configure_file(src/platform/version.rc.in ${target}_version.rc @ONLY)
+        target_sources(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/${target}_version.rc")
+    endforeach()
+endif()
 endif()
 
 # ---------------------------------------------------------------------------

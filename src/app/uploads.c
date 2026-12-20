@@ -769,25 +769,20 @@ static void ec_remote_drop_download(ec_remote_state *r) {
     r->target = r->target_folder = NULL;
 }
 
-/* the document takes the remote file: `copy` (the local copy, the document's from now on) is consumed */
-static bool ec_remote_attach(ec_app *a, ec_document *d, char *copy) {
+/* Takes ownership of the path even when the allocation fails. */
+static ec_remote *ec_remote_create(ec_app *a, char *copy) {
     ec_remote *info = (ec_remote *)calloc(1, sizeof *info);
-    if (!info) { free(copy); return false; }
+    if (!info) { free(copy); return NULL; }
     info->account = a->uploads.account;
     snprintf(info->directory, sizeof info->directory, "%s", a->uploads.remote.directory);
     snprintf(info->name, sizeof info->name, "%s", a->uploads.remote.name);
     info->copy = copy;
-    ec_remote_release(a, d);                        /* remote already: the file it was gives way */
-    d->remote = info;
-    return true;
+    return info;
 }
 
-void ec_remote_release(ec_app *a, ec_document *d) {
-    ec_remote *info = d->remote;
+static void ec_remote_free(ec_remote *info) {
     char *folder;
-    (void)a;
     if (!info) return;
-    d->remote = NULL;
     if (info->copy) {
         folder = ec_path_parent(info->copy);        /* the folder was made for this copy alone */
         ec_host_remove(info->copy);
@@ -797,6 +792,12 @@ void ec_remote_release(ec_app *a, ec_document *d) {
     free(info->copy);
     ec_upload_wipe(info->account.password, sizeof info->account.password);
     free(info);
+}
+
+void ec_remote_release(ec_app *a, ec_document *d) {
+    (void)a;
+    ec_remote_free(d->remote);
+    d->remote = NULL;
 }
 
 static void ec_remote_download(ec_app *a) {
@@ -879,7 +880,8 @@ static void ec_remote_downloaded(ec_app *a, unsigned long code, bool cancel, cha
         return;
     }
     d = &a->docs[a->active];
-    ec_remote_attach(a, d, r->target);              /* the copy is the document's now (out of memory: a document of the disk, on it) */
+    ec_remote_free(d->remote);
+    d->remote = ec_remote_create(a, r->target);
     r->target = NULL;
     free(r->target_folder);
     r->target_folder = NULL;
@@ -897,20 +899,34 @@ static void ec_remote_become(ec_app *a, ec_document *d) {
     ec_remote_state *r = &u->remote;
     char *sub = NULL, *copy = NULL;
     if (r->child) return;
+    if (ec_remote_save_pending(a, d)) { r->error = "Wait for the current save to finish."; return; }
     if (!ec_remote_named(r->name)) { r->error = "Give the name the file has on the server."; return; }
+    int opened = ec_remote_opened(a, r->directory, r->name);
+    if (opened >= 0 && &a->docs[opened] != d) { r->error = "That file is open in another tab."; return; }
     r->error = ec_remote_checked(u);
     if (r->error) return;
     sub = ec_remote_copy_folder(a, r->copies + 1);
     copy = sub ? ec_path_join(sub, r->name) : NULL;
-    if (!copy) r->error = sub ? "Out of memory." : "The folder for the local copy could not be made.";
-    else if (!ec_remote_attach(a, d, copy)) r->error = "Out of memory.";
-    else if (ec_app_save_to(a, (int)(d - a->docs), d->remote->copy)) {
-        r->copies++;
-        r->error = NULL;
-        if (r->close_after) r->open = false;
+    ec_remote *next = copy ? ec_remote_create(a, copy) : NULL;
+    if (!next) {
+        r->error = sub ? "Out of memory." : "The folder for the local copy could not be made.";
+        if (sub) ec_host_remove_dir(sub);
     } else {
-        ec_remote_release(a, d);
-        r->error = "The document could not be written as its local copy.";
+        ec_remote *previous = d->remote;
+        d->remote = next;
+        bool started = ec_app_save_to(a, (int)(d - a->docs), next->copy);
+        /* A launch failure after writing the new copy leaves a retryable tab.
+         * A local write failure must instead preserve the old path and account. */
+        if (d->doc.path && strcmp(d->doc.path, next->copy) == 0) {
+            ec_remote_free(previous);
+            r->copies++;
+            r->error = started ? NULL : "Upload could not start. Retry Save or save a local file.";
+            if (started && r->close_after) r->open = false;
+        } else {
+            d->remote = previous;
+            ec_remote_free(next);
+            r->error = "The document could not be written as its local copy.";
+        }
     }
     free(sub);
 }
@@ -948,9 +964,16 @@ static void ec_remote_pending(cui_ctx *ui, ec_app *a) {
         if (!ec_tool_host_poll(save->child, NULL, NULL, &code)) { cui_request_wakeup(ui, 0.05f); continue; }
         ec_tool_host_free(save->child);
         save->child = NULL;
-        if (code) ec_app_statusf(a, "%s was saved on this computer, but not on the server: %s.", save->name,
-                                 save->stopping ? "canceled" : ec_remote_reason(code, text, sizeof text));
-        else ec_app_statusf(a, "Saved %s to %s.", save->name, save->url);
+        ec_document *d = ec_upload_document(a, save->serial);
+        if (code || save->stopping) {
+            if (d && d->remote) d->doc.modified = true;
+            ec_app_statusf(a, "%s was saved on this computer, but not on the server: %s.", save->name,
+                           save->stopping ? "canceled" : ec_remote_reason(code, text, sizeof text));
+        } else if (d && d->remote && d->doc.edit_seq == save->edit_seq &&
+                   (int)d->doc.enc == save->encoding && (int)d->doc.eol == save->eol) {
+            d->doc.modified = false;
+            ec_app_statusf(a, "Saved %s to %s.", save->name, save->url);
+        } else ec_app_statusf(a, "Uploaded %s. Later changes are still unsaved.", save->name);
         ec_host_remove(save->snapshot);
         free(save->snapshot);
         free(save->url);
@@ -1058,6 +1081,7 @@ void ec_uploads_open_remote(ec_app *a, bool saving) {
     ec_remote_state *r = &u->remote;
     ec_document *d = a->active >= 0 && a->active < a->count ? &a->docs[a->active] : NULL;
     if (r->open || u->open || u->settings_open || u->running) return;
+    if (saving && d && ec_remote_save_pending(a, d)) return;
     if (saving && !d) { ec_app_statusf(a, "There is no document to save on the server."); return; }
     r->saving = saving;
     r->generation++;
@@ -1095,30 +1119,37 @@ bool ec_uploads_remote_busy(const ec_app *a) {
     return false;
 }
 
-void ec_uploads_save_remote(ec_app *a, ec_document *d) {
+bool ec_remote_save_pending(ec_app *a, const ec_document *d) {
+    for (int i = 0; i < EC_REMOTE_JOBS_MAX; i++) {
+        const ec_remote_save *save = &a->uploads.remote.saves[i];
+        if (save->child && (!d || d->serial == save->serial)) {
+            ec_app_statusf(a, "Upload in progress. Wait or use FTP > Disconnect, then try again. File: %s", save->name);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ec_uploads_save_remote(ec_app *a, ec_document *d, const char *text, size_t len) {
     ec_uploads *u = &a->uploads;
     ec_remote_state *r = &u->remote;
     const ec_remote *info = d->remote;
     ec_remote_save *save = NULL;
     const char *error;
-    char *text = NULL, *program = NULL, *url = NULL, *snapshot = NULL, number[32];
-    size_t len = 0;
-    FILE *file;
+    char *name = NULL, *program = NULL, *url = NULL, *snapshot = NULL, number[32];
     int slot;
-    if (!info || !info->copy || !d->doc.path || strcmp(d->doc.path, info->copy) != 0) return;
+    if (!info || !info->copy || !d->doc.path) return false;
     for (slot = 0; slot < EC_REMOTE_JOBS_MAX; slot++) if (!r->saves[slot].child) { save = &r->saves[slot]; break; }
-    if (!save) { ec_app_statusf(a, "%s was saved on this computer. Too many uploads go on to start another: save again when one has ended.", info->name); return; }
+    if (!save) { ec_app_statusf(a, "%s was saved on this computer. Too many uploads go on to start another: save again when one has ended.", info->name); return false; }
     error = ec_upload_validate(&info->account);
-    if (error) { ec_app_statusf(a, "%s was saved on this computer, not on the server: %s", info->name, error); return; }
-    if (!ec_remote_folder(a)) { ec_app_statusf(a, "%s was saved on this computer, not on the server.", info->name); return; }
+    if (error) { ec_app_statusf(a, "%s was saved on this computer, not on the server: %s", info->name, error); return false; }
+    if (!ec_remote_folder(a)) { ec_app_statusf(a, "%s was saved on this computer, not on the server.", info->name); return false; }
     snprintf(number, sizeof number, "save-%d.tmp", slot);
     snapshot = ec_path_join(r->folder, number);
-    text = ec_saved_text(d, &len);
+    name = ec_path_join("", info->name);
     program = ec_remote_program(&info->account);
     url = ec_upload_url(&info->account, info->directory, info->name);
-    file = snapshot ? ec_host_open_write(snapshot) : NULL;
-    bool ok = text && program && url && file && fwrite(text, 1, len, file) == len;
-    if (file && fclose(file) != 0) ok = false;
+    bool ok = name && program && url && snapshot && ec_doc_save_copy(&d->doc, text, len, snapshot, NULL, 0);
     if (ok) {                                       /* the copy may change while the upload goes on: what was saved is uploaded */
         const char *argv[] = { program, "--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=ftp",
                                "--connect-timeout", "15", "--max-time", "300", "--ftp-skip-pasv-ip", "--upload-file", snapshot,
@@ -1129,14 +1160,18 @@ void ec_uploads_save_remote(ec_app *a, ec_document *d) {
     if (ok) {
         save->snapshot = snapshot;
         save->url = url;
-        save->name = ec_path_join("", info->name);
+        save->name = name;
+        save->serial = d->serial;
+        save->edit_seq = d->doc.edit_seq;
+        save->encoding = (int)d->doc.enc;
+        save->eol = (int)d->doc.eol;
         save->stopping = false;
         ec_app_statusf(a, "Saving %s to %s...", info->name, url);
     } else {
         if (snapshot) ec_host_remove(snapshot);
         ec_app_statusf(a, "%s was saved on this computer, not on the server: %s", info->name, program ? "the upload could not be started" : "curl was not found. Set its path in the FTP settings.");
     }
-    free(text);
     free(program);
-    if (!ok) { free(snapshot); free(url); }
+    if (!ok) { free(snapshot); free(url); free(name); }
+    return ok;
 }

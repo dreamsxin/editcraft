@@ -192,6 +192,7 @@ static bool ec_replace_from_snapshot(ec_app *a, const ec_workspace_snapshot *sna
         if (i == snapshot->active) active = count;
         positions[count++] = entry;
     }
+    if (ec_remote_save_pending(a, NULL)) goto done;
     if (!ec_app_replace_workspace(a, docs, count)) {
         ec_app_statusf(a, "Could not make room for the saved workspace.");
         goto done;

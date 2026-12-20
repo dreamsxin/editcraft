@@ -1,0 +1,49 @@
+name: EditCraft Windows Beta 1
+on:
+  push:
+    tags: ['v0.1.0-beta.1']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'dreamsxin/editcraft'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure x64 with the static runtime
+        run: cmake -S . -B build-beta -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+      - name: Build
+        run: cmake --build build-beta --config Release --parallel 4
+      - name: Test
+        run: ctest --test-dir build-beta -C Release --no-tests=error --timeout 120 --output-on-failure
+      - name: Package and check the extracted files
+        run: python -I tools/package_win32.py build-beta
+      - name: Publish Windows portable prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.Substring(1)
+          $zip = "build-beta/EditCraft-$version-windows-x64-portable.zip"
+          $digest = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ((Get-Content "$zip.sha256" -Raw).Split(' ')[0] -ne $digest) { throw 'ZIP checksum mismatch' }
+          $notes = @"
+          EditCraft 的首个 Windows x64 便携测试版。下载 Assets 中的 portable.zip，完整解压到可写目录，保留 assets 和 config，运行 editcraft.exe。请先使用文件副本测试。
+
+          支持多文档编辑、查找替换、语法高亮、代码折叠、分栏、打印预览、键击录制与 FTP 远端编辑。远端保存请等待上传完成后再关闭。上传期间新增的修改需要再次保存。
+
+          本版未签名。FTP 依赖 curl，尚不支持 SFTP。请先使用测试服务器。录制文件采用 EditCraft 自有格式。真实打印和全新 Windows 环境仍待验证。
+
+          SHA-256  $digest
+          "@
+          gh release create $tag $zip "$zip.sha256" --repo $env:GITHUB_REPOSITORY --verify-tag --prerelease --latest=false --title "EditCraft $tag · Windows x64" --notes $notes
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release view $tag --repo $env:GITHUB_REPOSITORY --json url,isDraft,isPrerelease,assets

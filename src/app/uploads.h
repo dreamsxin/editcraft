@@ -51,6 +51,8 @@ typedef struct ec_remote_save {
     struct ec_tool_process *child;
     char *snapshot;                  /* the text as it was saved, uploaded in place of the copy that may change meanwhile */
     char *url, *name;
+    uint64_t serial, edit_seq;       /* the tab may move or be edited before curl finishes */
+    int encoding, eol;
     bool stopping;
 } ec_remote_save;
 
@@ -109,9 +111,10 @@ void ec_uploads_open_remote(struct ec_app *a, bool saving);
  * open between transfers: each is a curl process of its own. */
 void ec_uploads_disconnect(struct ec_app *a);
 bool ec_uploads_remote_busy(const struct ec_app *a);          /* a listing, a download or the upload of a Save is going on */
-/* The local copy of a remote document was written (File > Save, Save As
- * Remote): it is uploaded now, in the background. */
-void ec_uploads_save_remote(struct ec_app *a, struct ec_document *d);
+/* A NULL document checks all tabs. Destructive operations must wait for the result. */
+bool ec_remote_save_pending(struct ec_app *a, const struct ec_document *d);
+/* Queue the exact text passed to the local save, in the document's encoding. */
+bool ec_uploads_save_remote(struct ec_app *a, struct ec_document *d, const char *text, size_t len);
 /* The document is a remote one no longer (Save As to a file of the disk, or
  * it closes): its copy goes, and the password with it. */
 void ec_remote_release(struct ec_app *a, struct ec_document *d);

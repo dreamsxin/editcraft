@@ -408,24 +408,30 @@ bool ec_app_save_to(ec_app *a, int index, const char *path) {
     ec_document *d = ec_doc_at(a, index);
     char err[200];
     size_t len;
-    if (!d) return false;
+    if (!d || ec_remote_save_pending(a, d)) return false;
     char *text = ec_saved_text(d, &len);
     if (!text) { ec_status(a, "Out of memory."); return false; }
     bool ok = ec_doc_save_text(&d->doc, text, len, path, err, sizeof err);
-    free(text);
     if (!ok) {
+        free(text);
         d->doc.modified = true;
         ec_status(a, err[0] ? err : "The document name could not be saved.");
         return false;
     }
     ec_filechanges_document_stamp(d);
     ec_document_stamp(d);
-    bool remote = d->remote && d->remote->copy && d->doc.path && ec_host_filechange_same_path(d->doc.path, d->remote->copy);
+    bool remote = d->remote && d->remote->copy && d->doc.path &&
+                  (strcmp(d->doc.path, d->remote->copy) == 0 || ec_host_filechange_same_path(d->doc.path, d->remote->copy));
     if (d->remote && !remote) ec_remote_release(a, d); /* Save As to a file of the disk: the document is the server's no longer */
     if (!d->remote) ec_app_set_recent(a, d->doc.path);
     ec_app_statusf(a, "Saved %s", d->doc.name);
-    if (remote) ec_uploads_save_remote(a, d);         /* a file of the server: the copy was written, and goes up */
-    return true;
+    if (remote) {
+        /* Saving the private copy is not confirmation from the server. */
+        d->doc.modified = true;
+        ok = ec_uploads_save_remote(a, d, text, len);
+    }
+    free(text);
+    return ok;
 }
 
 static bool ec_save_document(ec_app *a, int index, bool ask_name, bool can_prompt) {
@@ -476,6 +482,7 @@ bool ec_app_rename(ec_app *a, int index, const char *name, char *err, size_t cap
     size_t folder;
     if (err && cap) err[0] = 0;
     if (!d) return false;
+    if (ec_remote_save_pending(a, d)) { snprintf(err, cap, "Wait for the upload to finish before renaming."); return false; }
     while (*name == ' ' || *name == '\t') name++;
     if (!d->doc.path) { snprintf(err, cap, "The document has no file yet: save it first."); return false; }
     if (!*name) { snprintf(err, cap, "Give the new name of the file."); return false; }
@@ -526,6 +533,7 @@ bool ec_app_delete_file(ec_app *a, int index) {
     if (!d || !d->doc.path) { ec_status(a, "The document has no file: there is nothing to delete."); return false; }
     snprintf(path, sizeof path, "%s", d->doc.path);
     snprintf(name, sizeof name, "%s", d->doc.name ? d->doc.name : d->doc.path);
+    if (ec_remote_save_pending(a, d)) return false;
     bool remote = d->remote != NULL;                /* read before the document closes */
     if (!ec_host_remove(path)) { ec_status(a, "The file could not be deleted. Another program may have it open, or it is read-only."); return false; }
     a->ask_target = index;
@@ -544,7 +552,7 @@ bool ec_reload_file(ec_app *a, int index, ec_enc enc) {
     ec_doc doc;
     char err[200];
     size_t caret, anchor;
-    if (!d || !d->doc.path) return false;
+    if (!d || !d->doc.path || ec_remote_save_pending(a, d)) return false;
     memset(&doc, 0, sizeof doc);
     ec_doc_init(&doc);
     ec_filechange_sample baseline = ec_host_filechange_probe(d->doc.path, false);
@@ -563,6 +571,7 @@ bool ec_reload_file(ec_app *a, int index, ec_enc enc) {
         if (d->other.anchor > doc.len) d->other.anchor = doc.len;
         if (d->other.virtual_pos > doc.len) d->other.virtual_pos = d->other.caret, d->other.virtual_cells = 0;
     }
+    if (d->remote && d->doc.modified) doc.modified = true;  /* reloading a private copy cannot confirm an upload */
     ec_doc_free(&d->doc);
     ec_lex_cache_free(&d->lex);                      /* the text is new: nothing of it is known */
     d->doc = doc;
@@ -609,7 +618,7 @@ static void ec_close_now(ec_app *a, int index) {
 }
 
 bool ec_app_replace_workspace(ec_app *a, ec_doc *docs, int count) {
-    if (count < 0 || !ec_room_for(a, count)) return false;
+    if (count < 0 || ec_remote_save_pending(a, NULL) || !ec_room_for(a, count)) return false;
     while (a->count) ec_close_now(a, a->count - 1);
     for (int i = 0; i < count; i++) {
         ec_attach(a, &docs[i]);                     /* all slots are reserved and all paths are distinct */
@@ -624,6 +633,13 @@ bool ec_app_replace_workspace(ec_app *a, ec_doc *docs, int count) {
 /* Keep the tabs until the session has been written. A cancellation leaves
  * the tabs and the original active document in place. */
 static void ec_exit_continue(ec_app *a, int from) {
+    if (ec_remote_save_pending(a, NULL)) {
+        a->ask = EC_ASK_NONE;
+        a->ask_doc = -1;
+        a->skip_session = false;
+        a->active = a->exit_active;
+        return;
+    }
     for (int i = from; i < a->count; i++) {
         ec_filechanges_preserve_missing(a, i);
         if (!a->docs[i].doc.modified) continue;
@@ -653,6 +669,11 @@ static void ec_close_scope(ec_app *a, int scope) {
         if (target < 0) {                           /* nothing left to close */
             a->ask = EC_ASK_NONE;
             a->discard = -1;
+            return;
+        }
+        if (ec_remote_save_pending(a, &a->docs[target])) {
+            a->ask = EC_ASK_NONE;
+            a->ask_doc = a->discard = -1;
             return;
         }
         if (a->discard != target) ec_filechanges_preserve_missing(a, target);
@@ -997,7 +1018,10 @@ bool ec_app_run(ec_app *a, int cmd) {
         a->recent_count = 0;
         break;
     case EC_FILE_RECENT_MORE: ec_recent_open(a); break;
-    case EC_FILE_SAVE_EXIT: if (ec_save_all(a)) ec_app_quit(a); break;
+    case EC_FILE_SAVE_EXIT:
+        if (ec_remote_save_pending(a, NULL)) break;
+        if (ec_save_all(a) && !ec_remote_save_pending(a, NULL)) ec_app_quit(a);
+        break;
     case EC_FILE_EXIT: case EC_FILE_EXIT_WITHOUT_WORKSPACE:
         if (a->ask == EC_ASK_NONE) {
             a->skip_session = cmd == EC_FILE_EXIT_WITHOUT_WORKSPACE;
@@ -1589,6 +1613,7 @@ static void ec_ask_dialog(cui_ctx *ui, ec_app *a) {
     if (answer) {
         if (a->ask == EC_ASK_RELOAD_WORKSPACE) cui_request_wakeup(ui, 0);
         ec_app_answer(a, answer);
+        if (answer == 1) cui_request_wakeup(ui, 0);   /* a remote save can start after this frame's poll */
     }
 }
 
@@ -1620,7 +1645,7 @@ static void ec_fill_dialog(cui_ctx *ui, ec_app *a) {
 static void ec_about_dialog(cui_ctx *ui, ec_app *a) {
     a->dialog_open = true;
     cui_dialog(ui, "About EditCraft", &a->about_open,
-               .description = "EditCraft 0.1: a text editor with the commands of EditPlus, on the CUI interface library.") {
+               .description = "EditCraft " EC_VERSION_STRING "  |  A text editor built with CUI.") {
         cui_dialog_footer(ui) { if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) a->about_open = false; }
     }
 }
