@@ -548,6 +548,41 @@ static void test_markers(void) {
     ec_doc_free(&d);
 }
 
+/* Folds (code folding) sit on lines as the markers do: they follow their lines
+ * through edits and undo, and they are a set of their own. */
+static void test_folds(void) {
+    ec_doc d;
+    size_t out[4];
+    ec_doc_init(&d);
+    CHECK(ec_doc_set_text(&d, "a\nb\nc\nd\ne", 9) && ec_doc_fold_count(&d) == 0);
+    CHECK(!ec_doc_fold_has(&d, 1));
+    CHECK(ec_doc_fold_toggle(&d, 1) && ec_doc_fold_has(&d, 1) && ec_doc_fold_count(&d) == 1);
+    CHECK(!ec_doc_fold_toggle(&d, 1) && !ec_doc_fold_has(&d, 1));
+    CHECK(ec_doc_fold_set(&d, 1, true) && ec_doc_fold_set(&d, 3, true) && ec_doc_fold_set(&d, 3, true));
+    CHECK(ec_doc_fold_count(&d) == 2);               /* setting one that is set changes nothing */
+    CHECK(ec_doc_folds_get(&d, out, 4) == 2 && out[0] == 1 && out[1] == 3);
+    CHECK(ec_doc_folds_get(&d, out, 1) == 1 && out[0] == 1);
+    ec_doc_marker_set(&d, 0, true);
+    CHECK(ec_doc_fold_count(&d) == 2 && ec_doc_marker_count(&d) == 1 && !ec_doc_fold_has(&d, 0) && !ec_doc_marker_has(&d, 1));
+    /* a line before them shifts them all */
+    CHECK(ec_doc_insert(&d, 0, "x\n", 2));
+    CHECK(ec_doc_fold_count(&d) == 2 && ec_doc_fold_has(&d, 2) && ec_doc_fold_has(&d, 4) && !ec_doc_fold_has(&d, 1));
+    CHECK(ec_doc_undo(&d, NULL) && ec_doc_fold_count(&d) == 2 && ec_doc_fold_has(&d, 1) && ec_doc_fold_has(&d, 3));
+    /* the line a fold sits on is erased: its fold goes with it onto the line
+     * before (deleting line "a" leaves "b","d","e" at lines 0, 2, 3), the others follow */
+    CHECK(ec_doc_delete(&d, 0, 2) && ec_doc_fold_count(&d) == 2);
+    CHECK(ec_doc_fold_has(&d, 0) && ec_doc_fold_has(&d, 2) && !ec_doc_fold_has(&d, 1));
+    CHECK(ec_doc_undo(&d, NULL) && ec_doc_fold_has(&d, 1) && ec_doc_fold_count(&d) == 2);
+    /* an edit inside a folded line keeps the fold on it */
+    CHECK(ec_doc_insert(&d, 0, "A", 1) && ec_doc_fold_has(&d, 1) && ec_doc_fold_count(&d) == 2);
+    CHECK(ec_doc_fold_set(&d, 1, false) && !ec_doc_fold_has(&d, 1) && ec_doc_fold_count(&d) == 1 && ec_doc_fold_has(&d, 3));
+    ec_doc_folds_clear(&d);
+    CHECK(ec_doc_fold_count(&d) == 0 && !ec_doc_fold_has(&d, 3) && ec_doc_marker_count(&d) == 1);
+    CHECK(ec_doc_fold_set(&d, 2, true) && ec_doc_fold_count(&d) == 1);
+    CHECK(ec_doc_set_text(&d, "new", 3) && ec_doc_fold_count(&d) == 0);   /* new text: nothing of the old folds is left */
+    ec_doc_free(&d);
+}
+
 /* Several edits made as one step: undone together, redone together, with the
  * selections the step began and ended with. */
 static void test_compound_steps(void) {
@@ -633,6 +668,57 @@ static void test_undo_then_edit(void) {
     ec_doc_free(&d);
 }
 
+/* the bytes are the first `count` of `want` (a literal's, with BYTES) */
+static bool bytes_are(const unsigned char *bytes, size_t n, const void *want, size_t count) {
+    return bytes && n == count && memcmp(bytes, want, count) == 0;
+}
+#define BYTES(literal) (literal), sizeof(literal) - 1
+
+/* The bytes of a document's file, as Save would write them (Edit > Hex Viewer
+ * shows them): the text in the file's encoding, the byte order mark included. */
+static void test_encode_text(void) {
+    /* "a", 中 (U+4E2D), a line break of CR and LF; the UTF-16 files begin with their byte order mark, as the loader looks for */
+    static const char utf8[] = "a\xE4\xB8\xAD\r\n", utf16le[] = "\xFF\xFE" "a\x00" "\x2D\x4E" "\r\x00" "\n\x00", utf16be[] = "\xFE\xFF" "\x00" "a" "\x4E\x2D" "\x00" "\r" "\x00" "\n";
+    ec_doc d;
+    unsigned char *bytes;
+    size_t n = 99;
+    ec_doc_init(&d);
+    d.enc = EC_ENC_UTF8;
+    bytes = ec_doc_encode_text(&d, utf8, sizeof utf8 - 1, &n);
+    CHECK(bytes_are(bytes, n, BYTES(utf8)));
+    free(bytes);
+    d.enc = EC_ENC_UTF8_BOM;
+    bytes = ec_doc_encode_text(&d, utf8, sizeof utf8 - 1, &n);
+    CHECK(bytes && n == sizeof utf8 + 2 && memcmp(bytes, "\xEF\xBB\xBF", 3) == 0 && memcmp(bytes + 3, utf8, sizeof utf8 - 1) == 0);
+    free(bytes);
+    d.enc = EC_ENC_UTF16LE;
+    bytes = ec_doc_encode_text(&d, utf8, sizeof utf8 - 1, &n);
+    CHECK(bytes_are(bytes, n, BYTES(utf16le)));
+    free(bytes);
+    d.enc = EC_ENC_UTF16BE;
+    bytes = ec_doc_encode_text(&d, utf8, sizeof utf8 - 1, &n);
+    CHECK(bytes_are(bytes, n, BYTES(utf16be)));
+    free(bytes);
+    ec_io_set_system_codec(NULL, NULL);               /* as where the system has no converter */
+    d.enc = EC_ENC_SYSTEM;
+    bytes = ec_doc_encode_text(&d, "ab\n", 3, &n);
+    CHECK(bytes_are(bytes, n, BYTES("ab\n")));        /* what is the same in every code page can be written */
+    free(bytes);
+    n = 99;
+    bytes = ec_doc_encode_text(&d, utf8, sizeof utf8 - 1, &n);   /* the rest cannot */
+    CHECK(bytes == NULL);
+    free(bytes);
+    d.enc = EC_ENC_UTF8;                              /* nothing to write is no bytes, with a mark or without */
+    bytes = ec_doc_encode_text(&d, "", 0, &n);
+    CHECK(bytes && n == 0);
+    free(bytes);
+    d.enc = EC_ENC_UTF8_BOM;
+    bytes = ec_doc_encode_text(&d, "", 0, &n);
+    CHECK(bytes_are(bytes, n, BYTES("\xEF\xBB\xBF")));
+    free(bytes);
+    ec_doc_free(&d);
+}
+
 int main(void) {
     ec_test_start();
     test_lines_and_eol();
@@ -643,10 +729,12 @@ int main(void) {
     test_compound_steps();
     test_attributes();
     test_markers();
+    test_folds();
     test_files();
     test_load_as();
     test_file_opener();
     test_undo_then_edit();
+    test_encode_text();
     test_random();
     return TEST_RESULT("ec_doc");
 }

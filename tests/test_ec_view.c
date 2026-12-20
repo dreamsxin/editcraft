@@ -1706,6 +1706,264 @@ static void test_clipboard_more(void) {
     CHECK(is_text("one\r\ntwo\r\nthree\r\nfour\r\n"));              /* the markers do not come back with undo: they follow the text */
 }
 
+/* Copy and Cut with nothing selected (the whole line), drag and drop of a
+ * selection, and the word at a position */
+static void test_line_clipboard_and_drop(void) {
+    static const char text[] = "one two\nthree four\nfive";
+    static const char words[] = "foo bar, baz\nqux";
+    size_t a, b;
+
+    /* Copy: the line and its break; the last line gets the document's break */
+    open_doc("one\r\ntwo\r\nthree");
+    at(where("one\r\ntwo\r\nthree", "tw"));
+    CHECK(ec_view_copy_line(&g_v) && strcmp(g_clip, "two\r\n") == 0 && is_text("one\r\ntwo\r\nthree"));
+    at(0);
+    g_clip[0] = 0;
+    CHECK(ec_view_copy_line(&g_v) && strcmp(g_clip, "one\r\n") == 0);
+    at(g_doc.len);
+    CHECK(ec_view_copy_line(&g_v) && strcmp(g_clip, "three\r\n") == 0);
+    /* Cut: the line goes as Delete Line takes it; the last line takes the break before it */
+    at(where("one\r\ntwo\r\nthree", "tw"));
+    CHECK(ec_view_cut_line(&g_v) && strcmp(g_clip, "two\r\n") == 0 && is_text("one\r\nthree"));
+    CHECK(ec_view_undo(&g_v) && is_text("one\r\ntwo\r\nthree"));
+    at(g_doc.len);
+    CHECK(ec_view_cut_line(&g_v) && strcmp(g_clip, "three\r\n") == 0 && is_text("one\r\ntwo"));
+    CHECK(ec_view_undo(&g_v) && is_text("one\r\ntwo\r\nthree"));
+    /* the empty line a document that ends with a line break has: nothing to copy or take */
+    open_doc("a\nb\n");
+    at(g_doc.len);
+    CHECK(!ec_view_copy_line(&g_v) && !ec_view_cut_line(&g_v) && is_text("a\nb\n") && g_clip[0] == 0);
+    open_doc("");
+    CHECK(!ec_view_copy_line(&g_v) && !ec_view_cut_line(&g_v));
+    open_doc("a\nb");
+    at(0);
+    g_doc.read_only = true;
+    CHECK(!ec_view_cut_line(&g_v) && is_text("a\nb") && ec_view_copy_line(&g_v) && strcmp(g_clip, "a\n") == 0);
+    g_doc.read_only = false;
+    g_v.clip.set = NULL;
+    CHECK(!ec_view_copy_line(&g_v) && !ec_view_cut_line(&g_v) && is_text("a\nb"));
+    g_v.clip.set = clip_set;
+
+    /* Drag and drop: what is dropped is the selection afterwards */
+    open_doc(text);                                   /* one two / three four / five */
+    ec_view_select(&g_v, where(text, "two"), where(text, "two") + 3);
+    CHECK(!ec_view_drop_selection(&g_v, where(text, "wo"), false));                /* dropped onto itself */
+    CHECK(!ec_view_drop_selection(&g_v, where(text, "two"), false));               /* or onto one of its edges */
+    CHECK(!ec_view_drop_selection(&g_v, where(text, "two") + 3, false));
+    CHECK(!ec_doc_can_undo(&g_doc));
+    CHECK(ec_view_drop_selection(&g_v, where(text, "four"), false) && is_text("one \nthree twofour\nfive"));
+    CHECK(sel_is(where("one \nthree twofour\nfive", "two"), where("one \nthree twofour\nfive", "two") + 3));
+    CHECK(ec_view_undo(&g_v) && is_text(text) && sel_is(where(text, "two"), where(text, "two") + 3));   /* one step, the selection with it */
+    CHECK(ec_view_redo(&g_v) && is_text("one \nthree twofour\nfive"));
+    CHECK(sel_is(where("one \nthree twofour\nfive", "two"), where("one \nthree twofour\nfive", "two") + 3));
+    open_doc(text);
+    ec_view_select(&g_v, where(text, "four"), where(text, "four") + 4);
+    CHECK(ec_view_drop_selection(&g_v, where(text, "two"), false) && is_text("one fourtwo\nthree \nfive"));
+    CHECK(sel_is(where("one fourtwo\nthree \nfive", "four"), where("one fourtwo\nthree \nfive", "four") + 4));
+    CHECK(ec_view_undo(&g_v) && is_text(text) && sel_is(where(text, "four"), where(text, "four") + 4));
+    /* a copy, and the original stays */
+    ec_view_select(&g_v, where(text, "five"), where(text, "five") + 4);
+    CHECK(ec_view_drop_selection(&g_v, where(text, "two"), true) && is_text("one fivetwo\nthree four\nfive"));
+    CHECK(sel_is(where("one fivetwo\nthree four\nfive", "five"), where("one fivetwo\nthree four\nfive", "five") + 4));
+    CHECK(ec_view_undo(&g_v) && is_text(text));
+    /* several lines, dropped past their own end */
+    ec_view_select(&g_v, where(text, "two\nth"), where(text, "three") + 5);
+    CHECK(ec_view_drop_selection(&g_v, g_doc.len, false) && is_text("one  four\nfivetwo\nthree"));
+    CHECK(sel_is(where("one  four\nfivetwo\nthree", "two"), g_doc.len));
+    CHECK(ec_view_undo(&g_v) && is_text(text));
+    /* what is typed over the dropped text is a step of its own, and undoing it leaves the dropped text selected */
+    ec_view_select(&g_v, where(text, "two"), where(text, "two") + 3);
+    CHECK(ec_view_drop_selection(&g_v, where(text, "four"), false) && is_text("one \nthree twofour\nfive"));
+    CHECK(ec_view_type(&g_v, "X", 1) && is_text("one \nthree Xfour\nfive"));
+    CHECK(ec_view_undo(&g_v) && is_text("one \nthree twofour\nfive") && sel_is(where("one \nthree twofour\nfive", "two"), where("one \nthree twofour\nfive", "two") + 3));
+    /* nothing selected, a column selection, a read-only document */
+    open_doc(text);
+    at(0);
+    CHECK(!ec_view_drop_selection(&g_v, 3, false) && is_text(text) && !ec_doc_can_undo(&g_doc));
+    select_column(0, 1, 1, 3);
+    CHECK(!ec_view_drop_selection(&g_v, where(text, "five"), false) && is_text(text));
+    ec_view_column_clear(&g_v);
+    ec_view_select(&g_v, where(text, "two"), where(text, "two") + 3);
+    g_doc.read_only = true;
+    CHECK(!ec_view_drop_selection(&g_v, where(text, "four"), false) && is_text(text));
+    g_doc.read_only = false;
+    /* a position past the end is the end */
+    CHECK(ec_view_drop_selection(&g_v, (size_t)-1, false) && is_text("one \nthree four\nfivetwo"));
+
+    /* the word at a position: as Select Word would take it, without selecting */
+    open_doc(words);
+    CHECK(ec_view_word_at(&g_v, where(words, "bar") + 1, &a, &b) && a == where(words, "bar") && b == a + 3 && !ec_view_has_sel(&g_v));
+    CHECK(ec_view_word_at(&g_v, where(words, "bar"), &a, &b) && b == a + 3);          /* at its start */
+    CHECK(ec_view_word_at(&g_v, where(words, "bar") + 3, &a, &b) && b == a + 3);      /* at its end, before the comma */
+    CHECK(!ec_view_word_at(&g_v, where(words, " baz"), &a, &b));                       /* on a blank */
+    open_doc(",, x");                                                                 /* a run of punctuation is no word */
+    CHECK(!ec_view_word_at(&g_v, 1, &a, &b));
+    open_doc(words);
+    CHECK(ec_view_word_at(&g_v, where(words, "\n"), &a, &b) && a == where(words, "baz") && b == where(words, "\n"));   /* the end of a line is the end of its last word */
+    CHECK(ec_view_word_at(&g_v, g_doc.len, &a, &b) && a == where(words, "qux") && b == g_doc.len);
+    open_doc("");
+    CHECK(!ec_view_word_at(&g_v, 0, &a, &b));
+}
+
+/* the line the first `part` of `text` is on: counted from the line breaks before it */
+static size_t line_of(const char *text, const char *part) {
+    const char *p = strstr(text, part), *s;
+    size_t line = 0;
+    CHECK(p != NULL);
+    if (!p) return 0;
+    for (s = text; s < p; s++) line += *s == '\n';
+    return line;
+}
+
+/* View > Code Folding: the blocks by the indentation, the lines a fold hides,
+ * and the caret, the scrolling and the rows passing over them */
+static void test_folding(void) {
+    static const char code[] =
+        "def a():\n"          /* a block of its own: down to the blank line after y */
+        "    if x:\n"        /* a block inside it: pass, the blank line and return */
+        "        pass\n"
+        "\n"
+        "        return\n"
+        "    y = 1\n"
+        "\n"
+        "def b():\n"          /* a block of one line */
+        "    pass\n"
+        "z = 0\n";
+    size_t a = line_of(code, "def a():"), iff = line_of(code, "    if x:"), pass = line_of(code, "        pass"), blank = line_of(code, "\n\n") + 1,   /* the line break pair ends the line before the blank one */
+           ret = line_of(code, "        return"), y = line_of(code, "    y = 1"), gap = y + 1, b = line_of(code, "def b():"), z = line_of(code, "z = 0"), n, l2, r2, shown;
+    const ec_fold_map *m;
+    open_doc(code);
+    n = ec_doc_line_count(&g_doc);
+    g_v.tab_size = 4;
+
+    /* the hierarchy is that of the indentation */
+    CHECK(ec_fold_indent(&g_doc, a, 4) == 0 && ec_fold_indent(&g_doc, iff, 4) == 4 && ec_fold_indent(&g_doc, pass, 4) == 8 && ec_fold_indent(&g_doc, blank, 4) == 0);
+    CHECK(ec_fold_blank(&g_doc, blank) && !ec_fold_blank(&g_doc, a));
+    CHECK(ec_fold_point(&g_doc, a, 4) && ec_fold_point(&g_doc, iff, 4) && ec_fold_point(&g_doc, b, 4));
+    CHECK(!ec_fold_point(&g_doc, pass, 4) && !ec_fold_point(&g_doc, blank, 4) && !ec_fold_point(&g_doc, y, 4) && !ec_fold_point(&g_doc, z, 4) && !ec_fold_point(&g_doc, n - 1, 4));
+    CHECK(ec_fold_end(&g_doc, a, 4) == gap && ec_fold_end(&g_doc, iff, 4) == ret && ec_fold_end(&g_doc, b, 4) == b + 1);
+    CHECK(ec_fold_end(&g_doc, pass, 4) == pass && ec_fold_end(&g_doc, z, 4) == z && ec_fold_end(&g_doc, blank, 4) == blank);
+    CHECK(ec_fold_parent(&g_doc, pass, 4) == iff && ec_fold_parent(&g_doc, iff, 4) == a && ec_fold_parent(&g_doc, blank, 4) == iff && ec_fold_parent(&g_doc, gap, 4) == a);
+    CHECK(ec_fold_parent(&g_doc, y, 4) == a && ec_fold_parent(&g_doc, b + 1, 4) == b);
+    CHECK(ec_fold_parent(&g_doc, a, 4) == EC_FOLD_NONE && ec_fold_parent(&g_doc, b, 4) == EC_FOLD_NONE && ec_fold_parent(&g_doc, z, 4) == EC_FOLD_NONE);
+
+    /* tabs count to the next stop of the tab width */
+    open_doc("\tif x:\n\t\tpass\n\tz\n");
+    g_v.tab_size = 4;
+    CHECK(ec_fold_indent(&g_doc, 0, 4) == 4 && ec_fold_indent(&g_doc, 1, 4) == 8 && ec_fold_indent(&g_doc, 1, 8) == 16);
+    CHECK(ec_fold_point(&g_doc, 0, 4) && ec_fold_end(&g_doc, 0, 4) == 1 && ec_fold_parent(&g_doc, 1, 4) == 0 && ec_fold_parent(&g_doc, 2, 4) == EC_FOLD_NONE);
+
+    /* a fold hides the lines of its block, while View > Use Code Folding is on */
+    open_doc(code);
+    g_v.tab_size = 4;
+    CHECK(ec_doc_fold_set(&g_doc, a, true) && ec_doc_fold_has(&g_doc, a));
+    m = ec_fold_view(&g_v);
+    CHECK(!ec_fold_hidden(m, &g_doc, a + 1) && ec_fold_count(m, &g_doc) == n);   /* off: the fold hides nothing */
+    ec_view_folding(&g_v, true);
+    m = ec_fold_view(&g_v);
+    CHECK(!ec_fold_hidden(m, &g_doc, a) && ec_fold_hidden(m, &g_doc, a + 1) && ec_fold_hidden(m, &g_doc, gap));
+    CHECK(!ec_fold_hidden(m, &g_doc, b) && !ec_fold_hidden(m, &g_doc, z) && !ec_fold_hidden(m, &g_doc, n - 1));
+    CHECK(ec_fold_next(m, &g_doc, a) == b && ec_fold_prev(m, &g_doc, b) == a && ec_fold_next(m, &g_doc, z) == z + 1 && ec_fold_next(m, &g_doc, n - 1) == n);
+    CHECK(ec_fold_prev(m, &g_doc, a) == n && ec_fold_prev(m, &g_doc, z + 1) == z);
+    shown = ec_fold_count(m, &g_doc);
+    CHECK(shown == n - (gap - a) && ec_fold_index(m, &g_doc, a) == 0 && ec_fold_index(m, &g_doc, b) == 1 && ec_fold_index(m, &g_doc, blank) == 1);
+    CHECK(ec_fold_line_at(m, &g_doc, 0) == a && ec_fold_line_at(m, &g_doc, 1) == b && ec_fold_line_at(m, &g_doc, shown - 1) == n - 1 && ec_fold_line_at(m, &g_doc, shown) == n);
+
+    /* the caret passes over the lines that are hidden */
+    at((size_t)(strstr(code, "def a():") - code));
+    ec_view_down(&g_v, false);
+    CHECK(ec_view_caret_line(&g_v) == b);               /* over the whole block of def a */
+    ec_view_down(&g_v, false);
+    CHECK(ec_view_caret_line(&g_v) == b + 1);
+    ec_view_down(&g_v, false);
+    CHECK(ec_view_caret_line(&g_v) == z);
+    ec_view_up(&g_v, false);
+    CHECK(ec_view_caret_line(&g_v) == b + 1);
+    ec_view_up(&g_v, false);
+    CHECK(ec_view_caret_line(&g_v) == b);
+    ec_view_up(&g_v, false);
+    CHECK(ec_view_caret_line(&g_v) == a);
+    ec_view_rows_move(&g_v, a, 0, 1, &l2, &r2);
+    CHECK(l2 == b && r2 == 0);
+    ec_view_rows_move(&g_v, b, 0, -1, &l2, &r2);
+    CHECK(l2 == a && r2 == 0);
+    ec_view_rows_move(&g_v, blank, 0, 1, &l2, &r2);  /* a line that is hidden counts as the next one that is shown: one row on is the line after that */
+    CHECK(l2 == b + 1 && r2 == 0);
+    CHECK(ec_view_rows_between(&g_v, a, 0, z, 0) == 3 && ec_view_rows_between(&g_v, z, 0, a, 0) == -3 && ec_view_rows_between(&g_v, a, 0, a, 0) == 0);
+
+    /* so does the scrolling: a line that is hidden is not scrolled to, the next one that is shown is */
+    ec_view_scroll_to_line(&g_v, iff);
+    CHECK(g_v.top_line == b);
+    ec_view_scroll_to_line(&g_v, z + 5);
+    CHECK(g_v.top_line == n - 1);
+    ec_view_scroll_lines(&g_v, -1);
+    CHECK(g_v.top_line == z);
+    ec_view_scroll_to_line(&g_v, b);
+    ec_view_scroll_lines(&g_v, -1);
+    CHECK(g_v.top_line == a);
+    ec_view_scroll_lines(&g_v, 1);
+    CHECK(g_v.top_line == b);
+    g_v.top_line = blank;
+    ec_view_top_shown(&g_v);
+    CHECK(g_v.top_line == b);
+    g_v.top_line = n + 3;
+    ec_view_top_shown(&g_v);
+    CHECK(g_v.top_line == n - 1);
+
+    /* a block inside a block: the outer one opened, the one inside stays closed */
+    CHECK(ec_doc_fold_set(&g_doc, iff, true) && ec_doc_fold_set(&g_doc, a, false));
+    m = ec_fold_view(&g_v);
+    CHECK(!ec_fold_hidden(m, &g_doc, iff) && ec_fold_hidden(m, &g_doc, pass) && ec_fold_hidden(m, &g_doc, blank) && ec_fold_hidden(m, &g_doc, ret));
+    CHECK(!ec_fold_hidden(m, &g_doc, y) && !ec_fold_hidden(m, &g_doc, gap));
+    CHECK(ec_fold_next(m, &g_doc, iff) == y && ec_fold_prev(m, &g_doc, y) == iff && ec_fold_count(m, &g_doc) == n - (ret - pass + 1));
+    at((size_t)(strstr(code, "    y = 1") - code));
+    ec_view_up(&g_v, false);
+    CHECK(ec_view_caret_line(&g_v) == iff);
+    /* where a fold hides the line of the caret, the folds around it open; on a line nothing hides, nothing happens */
+    CHECK(ec_doc_fold_set(&g_doc, a, true));
+    ec_fold_reveal(&g_doc, ret, 4);
+    m = ec_fold_view(&g_v);
+    CHECK(!ec_doc_fold_has(&g_doc, iff) && !ec_doc_fold_has(&g_doc, a) && !ec_fold_hidden(m, &g_doc, ret));
+    CHECK(ec_doc_fold_set(&g_doc, b, true));
+    ec_fold_reveal(&g_doc, z, 4);
+    CHECK(ec_doc_fold_has(&g_doc, b) && ec_doc_fold_count(&g_doc) == 1);
+
+    /* a fold on a line that begins no block hides nothing */
+    ec_doc_folds_clear(&g_doc);
+    CHECK(ec_doc_fold_set(&g_doc, z, true));
+    m = ec_fold_view(&g_v);
+    CHECK(ec_fold_count(m, &g_doc) == n && !ec_fold_hidden(m, &g_doc, z + 1) && ec_fold_next(m, &g_doc, a) == a + 1 && ec_fold_index(m, &g_doc, z) == z);
+
+    /* the folds sit on their lines through edits and undo */
+    ec_doc_folds_clear(&g_doc);
+    CHECK(ec_doc_fold_set(&g_doc, a, true) && ec_doc_insert(&g_doc, 0, "# head\n", 7));
+    m = ec_fold_view(&g_v);
+    CHECK(!ec_doc_fold_has(&g_doc, a) && ec_doc_fold_has(&g_doc, a + 1));
+    CHECK(ec_fold_hidden(m, &g_doc, a + 2) && !ec_fold_hidden(m, &g_doc, a + 1) && !ec_fold_hidden(m, &g_doc, b + 1) && ec_fold_next(m, &g_doc, a + 1) == b + 1);
+    CHECK(ec_doc_undo(&g_doc, NULL));
+    m = ec_fold_view(&g_v);
+    CHECK(ec_doc_fold_has(&g_doc, a) && ec_fold_hidden(m, &g_doc, a + 1) && ec_fold_next(m, &g_doc, a) == b);
+
+    /* Use Code Folding off again: every line is shown, and the folds stay where they are */
+    ec_view_folding(&g_v, false);
+    m = ec_fold_view(&g_v);
+    CHECK(!ec_fold_hidden(m, &g_doc, a + 1) && ec_fold_next(m, &g_doc, a) == a + 1 && ec_fold_count(m, &g_doc) == n && ec_doc_fold_count(&g_doc) == 1);
+    at((size_t)(strstr(code, "def a():") - code));
+    ec_view_down(&g_v, false);
+    CHECK(ec_view_caret_line(&g_v) == iff);
+
+    /* the tab width is part of what a block is: here the second line is under the first only while a tab is one cell */
+    open_doc("\tx\n  b\n");
+    g_v.tab_size = 1;
+    ec_view_folding(&g_v, true);
+    CHECK(ec_fold_point(&g_doc, 0, 1) && ec_doc_fold_set(&g_doc, 0, true));
+    m = ec_fold_view(&g_v);
+    CHECK(ec_fold_hidden(m, &g_doc, 1) && ec_fold_hidden(m, &g_doc, 2) && ec_fold_count(m, &g_doc) == 1);   /* the block, and the empty line the text ends with, which is blank: it goes with the block */
+    g_v.tab_size = 4;
+    m = ec_fold_view(&g_v);
+    CHECK(!ec_fold_point(&g_doc, 0, 4) && !ec_fold_hidden(m, &g_doc, 1) && ec_fold_count(m, &g_doc) == 3);
+}
+
 int main(void) {
     ec_test_start();
     test_columns();
@@ -1725,10 +1983,12 @@ int main(void) {
     test_cliptext();
     test_clip_hotspots();
     test_word_wrap();
+    test_folding();
     test_indent_brackets();
     test_sort();
     test_sticky_selection();
     test_clipboard_more();
+    test_line_clipboard_and_drop();
     ec_view_clip_cancel(&g_v);
     ec_view_rows_free(&g_v);
     ec_doc_free(&g_doc);

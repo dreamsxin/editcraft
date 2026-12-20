@@ -206,15 +206,17 @@ void ec_app_font_restore(ec_app *a, cui_ctx *ui) {
 
 /* ----------------------------------------------------------- the dialog ---- */
 
-void ec_set_font_open(ec_app *a) {
+void ec_set_font_open(ec_app *a, bool printer) {
     ec_fonts *f = &a->fonts;
     int sel = 0;
+    const char *in_use = printer ? a->printer_font_file : a->font_file;   /* the font the choice begins with: the editor's, or the printer's own */
     ec_fonts_list(a);
-    for (int i = 0; i < f->count; i++)                       /* the font the editor draws with is the one chosen */
-        if (a->font_file[0] && strcmp(f->items[i].path, a->font_file) == 0) sel = i + 1;
+    for (int i = 0; i < f->count; i++)                       /* the font the pages are set in is the one chosen */
+        if (in_use[0] && strcmp(f->items[i].path, in_use) == 0) sel = i + 1;
+    f->printer = printer;
     f->filter[0] = 0;
     f->sel = sel;
-    snprintf(f->size, sizeof f->size, "%d", (int)(a->font_size + 0.5f));
+    snprintf(f->size, sizeof f->size, "%d", (int)((printer ? a->printer_font_size : a->font_size) + 0.5f));
     f->preview_row = -1;
     f->rest = 0;
     f->error[0] = f->note[0] = 0;
@@ -264,10 +266,12 @@ void ec_font_dialog(cui_ctx *ui, ec_app *a) {
     long size = 0;
     char want[64];
     a->dialog_open = true;
-    if (!ec__size(f->size, &size)) size = (long)(a->font_size + 0.5f);
+    if (!ec__size(f->size, &size)) size = (long)((f->printer ? a->printer_font_size : a->font_size) + 0.5f);
     list_h = fmaxf(fminf(cui_viewport_size(ui).y - 540.0f, 200.0f), 96.0f);
-    cui_dialog(ui, "Set Font", &f->open,
-               .description = "Only the fonts whose characters take one width are listed: the editor draws on a fixed grid.", .width = 540) {
+    cui_dialog(ui, f->printer ? "Set Printer Font" : "Set Font", &f->open,
+               .description = f->printer ? "The font the pages are set in while View > Printer Font > Mirror Screen Font is off. Choosing one here turns that off."
+                                         : "Only the fonts whose characters take one width are listed: the editor draws on a fixed grid.",
+               .width = 540) {
         cui_push_id_int(ui, (int)f->generation);
         int flags = cui_input(ui, "filter", f->filter, sizeof f->filter,
                               .label = "Font", .placeholder = "Type part of a name", .autofocus = true, .select_all = true, .width = CUI_FILL);
@@ -367,6 +371,15 @@ void ec_font_dialog(cui_ctx *ui, ec_app *a) {
             return;
         }
         f->open = false;
+        if (f->printer) {                               /* the printer's own font: it is not drawn with here, only named for the pages */
+            snprintf(a->printer_font_file, sizeof a->printer_font_file, "%s", file);
+            a->printer_font_size = (float)size;
+            a->prefs.print.mirror = false;              /* the font asked for is the one the pages are set in */
+            if (font == CUI_FONT_MONO) ec_app_statusf(a, "Printer font: the default font, %d pt. Mirror Screen Font is off.", (int)size);
+            else if (*style) ec_app_statusf(a, "Printer font %s %s, %d pt. Mirror Screen Font is off.", family, style, (int)size);
+            else ec_app_statusf(a, "Printer font %s, %d pt. Mirror Screen Font is off.", family, (int)size);
+            return;
+        }
         ec__use(a, font, file, (int)size);
         if (font == CUI_FONT_MONO) ec_app_statusf(a, "Default font, %d pt", (int)size);
         else {

@@ -157,10 +157,76 @@ static void ec_tab_dialog(cui_ctx *ui, ec_app *a) {
     }
 }
 
+/* ------------------------------------------------------- Set Column Marker ---- */
+
+/* The markers are the file type's, as Tab/Indent is (docs/附录 A §5: Marker
+ * 1 - 20, Show markers). The layout is ours: four fields to a row. */
+void ec_markers_open(ec_app *a, ec_document *d) {
+    ec_doc_options *o = &a->doc_options;
+    bool show;
+    const int *columns = ec_file_type_column_markers(d->file_type, &show);
+    o->marker_type = d->file_type < 0 ? 0 : d->file_type;
+    o->marker_show = show;
+    for (int i = 0; i < EC_TYPE_MARKER_MAX; i++) snprintf(o->marker_col[i], sizeof o->marker_col[i], "%d", columns[i]);
+    o->error[0] = 0;
+    o->generation++;
+    o->markers_open = true;
+}
+
+static void ec_markers_dialog(cui_ctx *ui, ec_app *a) {
+    ec_doc_options *o = &a->doc_options;
+    bool submit = false;
+    a->dialog_open = true;
+    cui_dialog(ui, "Set Column Marker", &o->markers_open, .width = 440) {
+        cui_push_id_int(ui, (int)o->generation);   /* the controls are new each time it opens: the field that takes the keyboard at once does so again */
+        for (int row = 0; row < EC_TYPE_MARKER_MAX; row += 4) {
+            cui_row(ui, .gap = 8) {
+                for (int i = row; i < row + 4; i++) {
+                    char label[24];
+                    int flags;
+                    snprintf(label, sizeof label, "Marker %d", i + 1);
+                    flags = cui_input(ui, label, o->marker_col[i], sizeof o->marker_col[i],
+                                      .label = label, .autofocus = i == 0, .select_all = i == 0, .width = CUI_FILL);
+                    if (flags & CUI_CHANGED) o->error[0] = 0;
+                    if (flags & CUI_SUBMITTED) submit = true;
+                }
+            }
+        }
+        if (o->error[0]) cui_text(ui, o->error, .color = CUI_COLOR_DANGER);   /* under the grid: a field of it is too narrow for the reason */
+        cui_checkbox(ui, "Show markers", &o->marker_show);
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "Cancel")) o->markers_open = false;
+            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) submit = true;
+        }
+        cui_pop_id(ui);
+    }
+    if (!o->markers_open || !submit) return;
+    {
+        int columns[EC_TYPE_MARKER_MAX], count = 0;
+        size_t n;
+        const ec_file_type *types = ec_file_types(&n);
+        const char *name = o->marker_type >= 0 && (size_t)o->marker_type < n ? types[o->marker_type].name : "Text";
+        for (int i = 0; i < EC_TYPE_MARKER_MAX; i++) {
+            long col = 0;
+            if (!ec__number(o->marker_col[i], 0, EC_TYPE_COLUMN_MAX, &col)) {   /* nothing is 0 */
+                snprintf(o->error, sizeof o->error, "Marker %d: a column number from 1 to %d, or nothing.", i + 1, EC_TYPE_COLUMN_MAX);
+                return;
+            }
+            columns[i] = (int)col;
+            if (col) count++;
+        }
+        o->markers_open = false;
+        if (ec_file_type_set_column_markers(o->marker_type, columns, o->marker_show))
+            ec_app_statusf(a, "%d column marker%s for the %s type%s.", count, count == 1 ? "" : "s", name, o->marker_show ? "" : ", hidden");
+    }
+}
+
 /* ---------------------------------------------------------- Go To dialogs ---- */
 
+/* Search > Go To > Go to Line/Offset; in the Hex Viewer the number is an offset in the bytes */
 void ec_go_line_open(ec_app *a) {
     ec_doc_options *o = &a->doc_options;
+    o->go_offset = ec_hex_on(a);
     o->go_line[0] = 0;
     o->error[0] = 0;
     o->generation++;
@@ -184,20 +250,34 @@ static void ec__show_line(ec_view *v, size_t line) {
     else ec_view_scroll_to_line(v, line);
 }
 
+/* a byte offset: digits, or 0x and hexadecimal digits (the Hex Viewer's Go to) */
+static bool ec__offset(const char *text, unsigned long long *out) {
+    char *end;
+    int base = 10;
+    while (*text == ' ' || *text == '\t') text++;
+    if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) { base = 16; text += 2; }
+    if (!*text || *text == '-' || *text == '+') return false;
+    *out = strtoull(text, &end, base);
+    if (end == text) return false;
+    while (*end == ' ' || *end == '\t') end++;
+    return !*end;
+}
+
 static void ec_go_line_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
     ec_doc_options *o = &a->doc_options;
-    bool submit = false;
+    bool submit = false, offset = o->go_offset;
     const char *text = o->go_line;
     char note[160];
     long n = 0;
+    unsigned long long at = 0;
     size_t line = 0;
     bool relative = false;
     a->dialog_open = true;
-    cui_dialog(ui, "Go to Line/Offset", &o->go_line_open, .width = 380) {
+    cui_dialog(ui, offset ? "Go to Offset" : "Go to Line/Offset", &o->go_line_open, .width = 380) {
         cui_push_id_int(ui, (int)o->generation);   /* the controls are new each time it opens: the field that takes the keyboard at once does so again */
         int flags = cui_input(ui, "go to line", o->go_line, sizeof o->go_line,
-                              .label = "Line number (+n or -n to go n lines on)", .error = o->error[0] ? o->error : NULL,
-                              .autofocus = true, .width = CUI_FILL);
+                              .label = offset ? "Byte offset (a number, or 0x and hexadecimal digits)" : "Line number (+n or -n to go n lines on)",
+                              .error = o->error[0] ? o->error : NULL, .autofocus = true, .width = CUI_FILL);
         if (flags & CUI_CHANGED) o->error[0] = 0;
         submit = (flags & CUI_SUBMITTED) != 0;
         cui_dialog_footer(ui) {
@@ -207,6 +287,15 @@ static void ec_go_line_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
         cui_pop_id(ui);
     }
     if (!o->go_line_open || !submit || !d) return;
+    if (offset) {                                     /* the Hex Viewer: where the cursor goes in the bytes */
+        if (!ec__offset(o->go_line, &at)) {
+            snprintf(o->error, sizeof o->error, "The offset is a number of bytes: digits, or 0x and hexadecimal digits.");
+            return;
+        }
+        o->go_line_open = false;
+        ec_hex_goto(a, at);
+        return;
+    }
     while (*text == ' ' || *text == '\t') text++;
     relative = *text == '+' || *text == '-';
     if (!ec__number(o->go_line, relative ? -(long)ec_doc_line_count(&d->doc) : 1, (long)ec_doc_line_count(&d->doc), &n)) {
@@ -358,15 +447,14 @@ static void ec_format_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
 
 /* ------------------------------------------------------ Encoding dialog ---- */
 
-static const ec_enc ec__encodings[] = { EC_ENC_UTF8, EC_ENC_UTF8_BOM, EC_ENC_UTF16LE, EC_ENC_UTF16BE, EC_ENC_SYSTEM };
-enum { EC_ENCODING_COUNT = (int)(sizeof ec__encodings / sizeof ec__encodings[0]) };
+const ec_enc ec_encoding_choices[] = { EC_ENC_UTF8, EC_ENC_UTF8_BOM, EC_ENC_UTF16LE, EC_ENC_UTF16BE, EC_ENC_SYSTEM };   /* app.h counts them */
 
 /* The Encoding dialog (docs/附录 A §5.16), for Reload As and for Convert Encoding */
 void ec_encoding_open(ec_app *a, ec_document *d, bool reload) {
     ec_doc_options *o = &a->doc_options;
     o->encoding_reload = reload;
     o->encoding_index = 0;
-    if (d) for (int i = 0; i < EC_ENCODING_COUNT; i++) if (ec__encodings[i] == d->doc.enc) o->encoding_index = i;
+    if (d) for (int i = 0; i < EC_ENCODING_CHOICES; i++) if (ec_encoding_choices[i] == d->doc.enc) o->encoding_index = i;
     o->generation++;
     o->encoding_open = true;
 }
@@ -374,15 +462,15 @@ void ec_encoding_open(ec_app *a, ec_document *d, bool reload) {
 static void ec_encoding_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
     ec_doc_options *o = &a->doc_options;
     bool reload = o->encoding_reload, submit = false;
-    const char *names[EC_ENCODING_COUNT];
-    for (int i = 0; i < EC_ENCODING_COUNT; i++) names[i] = ec_enc_name(ec__encodings[i]);
+    const char *names[EC_ENCODING_CHOICES];
+    for (int i = 0; i < EC_ENCODING_CHOICES; i++) names[i] = ec_enc_name(ec_encoding_choices[i]);
     a->dialog_open = true;
     cui_dialog(ui, reload ? "Reload As" : "Convert Encoding", &o->encoding_open,
                .description = reload ? "The document is read again from its file, as this encoding. Changes that were not saved are lost."
                                      : "From now on the document is saved in this encoding. Its text does not change.",
                .width = 420) {
         cui_push_id_int(ui, (int)o->generation);
-        cui_select(ui, "encoding", names, EC_ENCODING_COUNT, &o->encoding_index, .label = "Encoding", .width = CUI_FILL);
+        cui_select(ui, "encoding", names, EC_ENCODING_CHOICES, &o->encoding_index, .label = "Encoding", .width = CUI_FILL);
         cui_dialog_footer(ui) {
             if (cui_button(ui, "Cancel")) o->encoding_open = false;
             if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) submit = true;
@@ -391,8 +479,8 @@ static void ec_encoding_dialog(cui_ctx *ui, ec_app *a, ec_document *d) {
     }
     if (!o->encoding_open || !submit || !d) return;
     o->encoding_open = false;
-    if (reload) ec_reload_file(a, a->active, ec__encodings[o->encoding_index]);
-    else ec_app_set_encoding(a, d, ec__encodings[o->encoding_index]);
+    if (reload) ec_reload_file(a, a->active, ec_encoding_choices[o->encoding_index]);
+    else ec_app_set_encoding(a, d, ec_encoding_choices[o->encoding_index]);
 }
 
 /* Convert Encoding Multiple: the open documents are listed, ticked; the ticked
@@ -404,7 +492,7 @@ void ec_encoding_multi_open(ec_app *a) {
     o->multi_count = a->count < EC_ENCODING_MULTI_MAX ? a->count : EC_ENCODING_MULTI_MAX;
     for (int i = 0; i < o->multi_count; i++) o->multi_checked[i] = true;
     o->encoding_index = 0;
-    if (d) for (int i = 0; i < EC_ENCODING_COUNT; i++) if (ec__encodings[i] == d->doc.enc) o->encoding_index = i;
+    if (d) for (int i = 0; i < EC_ENCODING_CHOICES; i++) if (ec_encoding_choices[i] == d->doc.enc) o->encoding_index = i;
     o->generation++;
     o->multi_open = true;
 }
@@ -412,11 +500,11 @@ void ec_encoding_multi_open(ec_app *a) {
 static void ec_encoding_multi_dialog(cui_ctx *ui, ec_app *a) {
     ec_doc_options *o = &a->doc_options;
     bool submit = false;
-    const char *names[EC_ENCODING_COUNT];
+    const char *names[EC_ENCODING_CHOICES];
     char label[EC_PATH_MAX + 48];
     ec_enc enc;
     int changed = 0, ticked = 0;
-    for (int i = 0; i < EC_ENCODING_COUNT; i++) names[i] = ec_enc_name(ec__encodings[i]);
+    for (int i = 0; i < EC_ENCODING_CHOICES; i++) names[i] = ec_enc_name(ec_encoding_choices[i]);
     a->dialog_open = true;
     cui_dialog(ui, "Convert Encoding Multiple", &o->multi_open,
                .description = "The ticked documents are saved in this encoding from now on. Their text does not change.",
@@ -435,7 +523,7 @@ static void ec_encoding_multi_dialog(cui_ctx *ui, ec_app *a) {
             }
             cui_scroll_end(ui);
         } else cui_label(ui, "No document is open.");
-        cui_select(ui, "encoding", names, EC_ENCODING_COUNT, &o->encoding_index, .label = "Encoding", .width = CUI_FILL);
+        cui_select(ui, "encoding", names, EC_ENCODING_CHOICES, &o->encoding_index, .label = "Encoding", .width = CUI_FILL);
         cui_dialog_footer(ui) {
             if (o->multi_count > 0 && cui_button(ui, "None")) for (int i = 0; i < o->multi_count; i++) o->multi_checked[i] = false;
             if (o->multi_count > 0 && cui_button(ui, "All")) for (int i = 0; i < o->multi_count; i++) o->multi_checked[i] = true;
@@ -446,7 +534,7 @@ static void ec_encoding_multi_dialog(cui_ctx *ui, ec_app *a) {
     }
     if (!o->multi_open || !submit) return;
     o->multi_open = false;
-    enc = ec__encodings[o->encoding_index];
+    enc = ec_encoding_choices[o->encoding_index];
     for (int i = 0; i < o->multi_count; i++) {      /* as Convert Encoding does for one document */
         if (!o->multi_checked[i]) continue;
         ticked++;
@@ -578,6 +666,7 @@ void ec_doc_options_dialogs(cui_ctx *ui, ec_app *a) {
     ec_document *d = a->active >= 0 && a->active < a->count ? &a->docs[a->active] : NULL;
     if (a->doc_options.wrap_open) ec_wrap_dialog(ui, a, d);
     if (a->doc_options.tab_open) ec_tab_dialog(ui, a);
+    if (a->doc_options.markers_open) ec_markers_dialog(ui, a);
     if (a->doc_options.go_line_open) ec_go_line_dialog(ui, a, d);
     if (a->doc_options.go_column_open) ec_go_column_dialog(ui, a, d);
     if (a->doc_options.sort_open) ec_sort_dialog(ui, a);

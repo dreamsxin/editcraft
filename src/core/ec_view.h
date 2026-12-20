@@ -8,6 +8,7 @@
 
 #include "core/ec_doc.h"
 #include "core/ec_syntax.h"
+#include "core/ec_fold.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -89,6 +90,7 @@ typedef struct ec_view {
     int wrap_cells;            /* the cells a row holds (EC_WRAP_WINDOW); the widget sets it from its width */
     size_t top_row;            /* the row of the top line that is shown first */
     ec_wrap_rows rows;         /* the line laid out last */
+    ec_fold_map folds;         /* code folding: the lines of the document that are shown (ec_fold.c); freed with the rows */
     /* With word wrap a place can be the end of one row and the start of the
      * next. The caret at such a place is shown at the end of the row that
      * ends there, unless it was put there for the row that begins there (a
@@ -201,12 +203,24 @@ bool ec_view_redo(ec_view *v);
  * that ends at the start of a line does not include it */
 void ec_view_sel_lines(const ec_view *v, size_t *l1, size_t *l2);
 
+/* ---- code folding (ec_fold.c) ----
+ * The lines a collapsed fold hides are not shown: the caret does not move
+ * through them, and scrolling, the rows and the pages pass over them. */
+void ec_view_folding(ec_view *v, bool use);              /* View > Use Code Folding: whether the folds of the document hide lines here */
+void ec_view_top_shown(ec_view *v);                      /* the top line is within the document, and one that is shown */
+
 /* ---- word wrap (ec_view_wrap.c) ----
  * Without word wrap every line is one row that begins at its first byte and
  * column 0, so each of these comes to what its name says of a line. */
 void ec_view_set_wrap(ec_view *v, ec_wrap wrap);
 int ec_view_wrap_limit(const ec_view *v);              /* the cells a row holds; 0 without word wrap */
 size_t ec_view_row_count(const ec_view *v, size_t line);
+/* The text [a,b), which is without line breaks, as rows of at most `limit`
+ * cells with tabs stopping at every `tab`: the way Word Wrap lays a line out,
+ * for a width of the caller's own (printing lays its pages out with it). The
+ * rows are as a view's: `indent` is the column of the text a row begins at.
+ * False when they could not be made: `rows` is empty then. */
+bool ec_view_layout_rows(const ec_doc *d, size_t a, size_t b, int limit, int tab, ec_wrap_rows *rows);
 size_t ec_view_row_of(const ec_view *v, size_t pos);   /* the row of its line a position is shown on: where a row ends and the next begins, the row that ends */
 size_t ec_view_caret_row(const ec_view *v);            /* the row the caret is shown on */
 size_t ec_view_row_at(const ec_view *v, size_t line, int col);   /* the row the line's column `col` is on; one that begins there */
@@ -301,6 +315,26 @@ bool ec_view_copy_marked_lines(ec_view *v);
 bool ec_view_cut_marked_lines(ec_view *v);
 /* Set Marker Dup Lines: a marker on every line whose text appears twice. */
 bool ec_view_mark_duplicates(ec_view *v);
+
+/* Copy and Cut with nothing selected, as EditPlus has them (the option Copy on
+ * Selection Only is off): the current line, its line break included. Cut
+ * takes the line away as Delete Line does. false when there is no clipboard,
+ * when the document is read only (Cut), or when the line is the empty one a
+ * document that ends with a line break has (Cut: nothing to take). */
+bool ec_view_copy_line(ec_view *v);
+bool ec_view_cut_line(ec_view *v);
+
+/* Drag and drop (Edit > Others > Allow Drag & Drop): the stream selection, or
+ * a copy of it, goes to `pos`, and what was dropped is the selection
+ * afterwards. Nothing happens when `pos` is inside the selection or on one of
+ * its edges, when it is a column selection, or when the document is read
+ * only. One undo step. */
+bool ec_view_drop_selection(ec_view *v, size_t pos, bool copy);
+
+/* The word at `pos`, as Select Word would select it, without selecting
+ * anything: a run of letters, digits, the underscore and non-ASCII characters.
+ * false on blanks, on a line break, on punctuation and in an empty document. */
+bool ec_view_word_at(const ec_view *v, size_t pos, size_t *a, size_t *b);
 
 /* ---- text transforms (ec_view_text.c) ----
  * The selection, or the whole document without one, as one undo step.

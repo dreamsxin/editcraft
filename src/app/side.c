@@ -10,7 +10,7 @@
 enum { SIDE_NONE, SIDE_PATH, SIDE_UP, SIDE_REFRESH, SIDE_LOCATE, SIDE_FIND, SIDE_HIDE };
 
 static void ec_side_entries_free(ec_side *s) {
-    for (int i = 0; i < s->count; i++) free(s->entries[i].name);
+    for (int i = 0; i < s->count; i++) { free(s->entries[i].name); free(s->entries[i].label); }
     free(s->entries);
     s->entries = NULL;
     s->count = s->cap = 0;
@@ -23,11 +23,8 @@ void ec_side_init(ec_side *s) {
 
 void ec_side_free(ec_side *s) { ec_side_entries_free(s); }
 
-static bool ec_side_entry_add(const char *name, bool directory, void *user) {
-    ec_side *s = user;
-    char *copy;
-    size_t len;
-    if (!directory && !ec_name_matches(name, s->masks)) return true;
+/* the entries a list is made of: a place for one more, or false */
+static bool ec_side_entry_room(ec_side *s) {
     if (s->count == s->cap) {
         int cap = s->cap ? s->cap * 2 : 64;
         ec_side_entry *entries = realloc(s->entries, (size_t)cap * sizeof *entries);
@@ -35,11 +32,20 @@ static bool ec_side_entry_add(const char *name, bool directory, void *user) {
         s->entries = entries;
         s->cap = cap;
     }
+    return true;
+}
+
+static bool ec_side_entry_add(const char *name, bool directory, void *user) {
+    ec_side *s = user;
+    char *copy;
+    size_t len;
+    if (!directory && !ec_name_matches(name, s->masks)) return true;
+    if (!ec_side_entry_room(s)) return false;
     len = strlen(name) + 1;
     copy = malloc(len);
     if (!copy) { snprintf(s->note, sizeof s->note, "Some entries could not be listed."); return false; }
     memcpy(copy, name, len);
-    s->entries[s->count++] = (ec_side_entry){ copy, directory };
+    s->entries[s->count++] = (ec_side_entry){ copy, NULL, directory };
     return true;
 }
 
@@ -66,6 +72,7 @@ static bool ec_side_load(ec_side *s, const char *requested) {
         snprintf(s->folder, sizeof s->folder, "%s", path);
         snprintf(s->path, sizeof s->path, "%s", path);
         snprintf(s->note, sizeof s->note, "%s", incoming.note);
+        s->drives = false;
         ec_row_list_reset(&s->list);
         s->list.selected = s->count ? 0 : -1;
         s->reset_scroll = true;
@@ -101,8 +108,42 @@ static void ec_side_focus(ec_side *s) {
     else s->focus_path = true;
 }
 
+static void ec_side_show_drives(ec_side *s) {
+    ec_host_drive drives[EC_HOST_DRIVES_MAX];
+    size_t n = ec_host_drives(drives, EC_HOST_DRIVES_MAX);
+    ec_side_entries_free(s);
+    for (size_t i = 0; i < n; i++) {
+        char *name = (char *)malloc(16), *label = drives[i].label[0] ? (char *)malloc(96) : NULL;
+        if (!name || (drives[i].label[0] && !label) || !ec_side_entry_room(s)) { free(name); free(label); break; }
+        memcpy(name, drives[i].root, 16);            /* "C:\": what taking the entry opens */
+        if (label) snprintf(label, 96, "%s  (%s)", drives[i].root, drives[i].label);
+        s->entries[s->count++] = (ec_side_entry){ name, label, true };
+    }
+    s->drives = true;
+    ec_row_list_reset(&s->list);
+    s->list.selected = s->count ? 0 : -1;
+    s->reset_scroll = true;
+    s->activate = -1;
+    if (s->count) { s->note[0] = 0; ec_side_focus(s); }
+    else snprintf(s->note, sizeof s->note, "No disk drive can be opened.");
+}
+
 void ec_side_command(ec_app *a, int command) {
     ec_side *s = &a->side;
+    if (command == EC_VIEW_GO_DRIVE_LIST) {           /* the drive list replaces the folder's entries; it does not toggle the window */
+        s->page = EC_SIDE_DIRECTORY;
+        s->show = true;
+        ec_side_show_drives(s);
+        return;
+    }
+    if (command == EC_VIEW_GO_CUSTOM_FILTER) {        /* the Directory Window's File type field takes the keyboard, its text selected */
+        s->page = EC_SIDE_DIRECTORY;
+        s->show = true;
+        if (!s->folder[0]) ec_side_locate(a);
+        s->focus_filter = true;
+        s->filter_generation++;
+        return;
+    }
     if (command == EC_VIEW_GO_CLIPTEXT_LIST) s->page = EC_SIDE_CLIPTEXT;
     else if (command != EC_VIEW_GO_SIDE_PANEL && command != EC_SEARCH_GO_FUNCTION_LIST) {
         int page = command == EC_VIEW_FUNCTION_LIST ? EC_SIDE_FUNCTIONS :
@@ -147,7 +188,7 @@ void ec_side_pending(ec_app *a) {
     if (action != SIDE_NONE || !s->show || s->page != EC_SIDE_DIRECTORY || activate < 0 || activate >= s->count) return;
     {
         bool directory = s->entries[activate].directory;
-        char *child = ec_path_join(s->folder, s->entries[activate].name);
+        char *child = s->drives ? strdup(s->entries[activate].name) : ec_path_join(s->folder, s->entries[activate].name);   /* a drive's entry is its root */
         if (!child) return;
         if (directory) {
             if (ec_side_load(s, child)) ec_side_focus(s);
@@ -166,13 +207,21 @@ bool ec_side_has_input(cui_ctx *ui, const ec_app *a) {
     return a->side.page == EC_SIDE_DIRECTORY && ec_row_list_has_input(ui, &a->side.list);
 }
 
+cui_id ec_side_filter_id(cui_ctx *ui, const ec_app *a) {
+    cui_id id;
+    cui_push_id_int(ui, (int)a->side.filter_generation);
+    id = cui_make_id(ui, "directory filter");
+    cui_pop_id(ui);
+    return id;
+}
+
 void ec_side_key(ec_app *a, int key) {
     if (a->side.page == EC_SIDE_FUNCTIONS) { ec_functions_key(a, key); return; }
     if (a->side.page == EC_SIDE_CLIPTEXT) { ec_cliptext_key(a, key); return; }
     if (a->side.page != EC_SIDE_DIRECTORY) return;
     ec_side *s = &a->side;
     if (key == CUI_KEY_ENTER) s->activate = s->list.selected;
-    else if (key == CUI_KEY_BACKSPACE) s->action = SIDE_UP;
+    else if (key == CUI_KEY_BACKSPACE) s->action = s->drives ? SIDE_REFRESH : SIDE_UP;   /* out of the drive list is back to the folder */
     else if (key == CUI_KEY_ESCAPE) {
         s->list.owner = 0;
         a->editor_focus_request = true;
@@ -249,7 +298,8 @@ void ec_side_panel(cui_ctx *ui, ec_app *a) {
         } else {
             float height = cui_get_rect(ui, cui_make_id(ui, "directory entries")).h;
             int first, last, path_flags, mask_flags;
-            cui_row(ui, .gap = 4, .align = CUI_ALIGN_CENTER) {
+            if (s->drives) cui_text(ui, "Disk drives", .color = CUI_COLOR_TEXT_MUTED);   /* Go to Drive List: the entries are the drives until one is taken */
+            else cui_row(ui, .gap = 4, .align = CUI_ALIGN_CENTER) {
                 if (cui_button(ui, "Up", .size = CUI_SIZE_SM)) s->action = SIDE_UP;
                 if (cui_button(ui, "Refresh", .size = CUI_SIZE_SM)) s->action = SIDE_REFRESH;
                 if (cui_button(ui, "Locate File", .size = CUI_SIZE_SM)) s->action = SIDE_LOCATE;
@@ -258,8 +308,11 @@ void ec_side_panel(cui_ctx *ui, ec_app *a) {
             path_flags = cui_input(ui, "directory path", s->path, sizeof s->path, .label = "Folder",
                          .size = CUI_SIZE_SM, .autofocus = s->focus_path, .width = CUI_FILL);
             if (path_flags & CUI_SUBMITTED) s->action = SIDE_PATH;
+            /* CUI applies autofocus when an input's state is first created: Go to Custom Filter counts, so that the field is a new one then */
+            cui_push_id_int(ui, (int)s->filter_generation);
             mask_flags = cui_input(ui, "directory filter", s->masks, sizeof s->masks, .label = "File type",
-                         .placeholder = "*.*", .size = CUI_SIZE_SM, .width = CUI_FILL);
+                         .placeholder = "*.*", .size = CUI_SIZE_SM, .autofocus = s->focus_filter, .select_all = s->focus_filter, .width = CUI_FILL);
+            cui_pop_id(ui);
             if (mask_flags & CUI_SUBMITTED) s->action = SIDE_REFRESH;
             if (s->note[0]) cui_text(ui, s->note, .color = CUI_COLOR_TEXT_MUTED);
             else if (!s->count) cui_text(ui, "No matching entries.", .color = CUI_COLOR_TEXT_MUTED);
@@ -268,12 +321,13 @@ void ec_side_panel(cui_ctx *ui, ec_app *a) {
             cui_virtual_list_begin(ui, "directory entries", s->count, EC_LIST_ROW, CUI_FILL, &first, &last);
             for (int i = first; i < last; i++) {
                 char label[EC_PATH_MAX];
-                snprintf(label, sizeof label, "%s%s", s->entries[i].name, s->entries[i].directory ? "/" : "");
+                snprintf(label, sizeof label, "%s%s", s->entries[i].label ? s->entries[i].label : s->entries[i].name,
+                         !s->drives && s->entries[i].directory ? "/" : "");
                 if (ec_row_list_item(ui, &s->list, i, label, NULL)) s->activate = i;
                 if (cui_last_hovered(ui)) cui_tooltip(ui, label);
             }
             cui_virtual_list_end(ui);
-            s->focus_path = false;
+            s->focus_path = s->focus_filter = false;
         }
     }
 }

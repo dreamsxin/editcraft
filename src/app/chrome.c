@@ -20,18 +20,32 @@ static bool ec_can_run(ec_app *a, int cmd) {
     int left, right;
     bool doc = d != NULL, ro = doc && d->doc.read_only;
     bool sel = doc && (ec_view_has_sel(&d->view) || ec_view_column_range(&d->view, &first, &left, &last, &right));
-    if (!info->ready || (doc && ec_app_column_blocks(&d->view, cmd))) return false;
+    if (!info->ready || (doc && ec_app_column_blocks(&d->view, cmd)) || ec_hex_blocks(a, cmd)) return false;
     switch (cmd) {
     case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_GO_CLIPTEXT_LIST: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
+    case EC_VIEW_GO_DRIVE_LIST: case EC_VIEW_GO_CUSTOM_FILTER:
     case EC_VIEW_FUNCTION_LIST: case EC_SEARCH_GO_FUNCTION_LIST:
     case EC_TOOLS_PREFERENCES: case EC_EDIT_FIXED_COLUMN_PASTE:
     case EC_SEARCH_FIND_IN_FILES: case EC_VIEW_OUTPUT_WINDOW: case EC_VIEW_GO_OUTPUT_WINDOW:
+    case EC_FILE_PRINT_SETUP: case EC_VIEW_PRINTER_MIRROR: case EC_VIEW_PRINTER_FONT:
         return true;
+    case EC_FILE_PRINT: case EC_FILE_PRINT_DIRECT: return doc;   /* the text is printed, in the Hex Viewer too */
+    case EC_FILE_PRINT_PREVIEW: return doc && !d->hex;
+    case EC_FILE_PRINT_ALL: return a->count > 0;
     case EC_EDIT_UNDO: return doc && !ro && ec_doc_can_undo(&d->doc);
     case EC_EDIT_REDO: return doc && !ro && ec_doc_can_redo(&d->doc);
     case EC_FILE_NEW_TEMPLATE: return a->prefs.templates.count > 0;
-    case EC_EDIT_CUT: return sel && !ro;
-    case EC_EDIT_COPY: return sel;
+    /* with nothing selected they take the current line, unless Copy on Selection Only is on */
+    case EC_EDIT_CUT: return doc && !ro && (sel || !a->copy_on_selection_only);
+    case EC_EDIT_COPY: return doc && (sel || !a->copy_on_selection_only);
+    case EC_EDIT_INSERT_PAGE_BREAK: return doc && !ro;
+    case EC_EDIT_SUGGEST_DOCUMENT: case EC_EDIT_SUGGEST_OPEN_FILES: return doc && !ro;
+    case EC_WINDOW_SPLIT: return doc && !d->hex;
+    case EC_WINDOW_NEXT_PANE: case EC_WINDOW_PREV_PANE: return doc && d->split;
+    case EC_VIEW_URL_HIGHLIGHTING: {                  /* as in EditPlus: not available in a document that syntax highlighting colours */
+        ec_lexer lx;
+        return !ec_app_lexer(a, d, &lx);
+    }
     case EC_EDIT_CUT_APPEND: return sel && !ro;
     case EC_EDIT_COPY_APPEND: return sel;
     case EC_EDIT_INSERT_FILE: return doc && !ro;
@@ -40,7 +54,9 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_EDIT_COLUMN_SELECT: case EC_EDIT_BEGIN_END_COLUMN: case EC_EDIT_BEGIN_END_SELECTION:
     case EC_SEARCH_NEXT_FUNCTION: case EC_SEARCH_PREV_FUNCTION: case EC_DOC_FUNCTION_PATTERN:
     case EC_DOC_WORD_WRAP: case EC_DOC_WORD_WRAP_OPTIONS: case EC_DOC_TAB_INDENT:
-    case EC_SEARCH_GO_LINE: case EC_SEARCH_GO_COLUMN:
+    case EC_DOC_COLUMN_MARKER_SET: case EC_DOC_COLUMN_MARKER_SHOW: case EC_DOC_COLUMN_MARKER_NEXT: case EC_DOC_COLUMN_MARKER_PREV:
+    case EC_VIEW_IN_BROWSER: case EC_VIEW_IN_BROWSER_2: case EC_VIEW_IN_BROWSER_3: case EC_VIEW_IN_BROWSER_4:
+    case EC_SEARCH_GO_LINE: case EC_SEARCH_GO_COLUMN: case EC_SEARCH_GO_URL:
         return doc;
     case EC_TOOLS_SORT: case EC_DOC_FORMAT_CHANGE:                   /* they change the text */
         return doc && !ro;
@@ -72,6 +88,8 @@ static bool ec_can_run(ec_app *a, int cmd) {
         return doc;
     case EC_FILE_FTP_UPLOAD: return doc;
     case EC_FILE_FTP_UPLOAD_ALL: return a->count > 0;
+    case EC_FILE_FTP_OPEN_REMOTE: return !a->uploads.open && !a->uploads.running && !a->uploads.settings_open;
+    case EC_FILE_FTP_SAVE_AS_REMOTE: return doc && !a->uploads.open && !a->uploads.running && !a->uploads.settings_open;
     case EC_DOC_LOG_FILE_WATCH: return doc && d->doc.path;
     case EC_DOC_RELOAD: return doc && d->doc.path && !d->doc.modified;
     case EC_FILE_SAVE_ALL: case EC_FILE_CLOSE_ALL: case EC_FILE_CLOSE_OTHERS: case EC_FILE_SAVE_EXIT:
@@ -85,6 +103,11 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_WINDOW_1: case EC_WINDOW_2: case EC_WINDOW_3: case EC_WINDOW_4: case EC_WINDOW_5:
     case EC_WINDOW_6: case EC_WINDOW_7: case EC_WINDOW_8: case EC_WINDOW_9:
         return cmd - EC_WINDOW_1 < a->count;
+    case EC_VIEW_FOLDING_COLLAPSE: case EC_VIEW_FOLDING_EXPAND: case EC_VIEW_FOLDING_TOGGLE:
+    case EC_VIEW_FOLDING_COLLAPSE_LEVEL: case EC_VIEW_FOLDING_EXPAND_LEVEL: case EC_VIEW_FOLDING_COLLAPSE_ALL: case EC_VIEW_FOLDING_EXPAND_ALL:
+        return doc;                                   /* they fold the lines of the document shown */
+    case EC_TOOLS_RECORD_EXPORT: case EC_TOOLS_RECORD_VIEW: return a->record.n > 0;   /* of what was recorded */
+    case EC_TOOLS_RECORD_PLAYBACK: case EC_TOOLS_RECORD_PLAYBACK_MULTIPLE: return doc && a->record.n > 0;
     default: return true;
     }
 }
@@ -100,6 +123,7 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_EDIT_BEGIN_END_SELECTION: return d && d->view.sticky_select;
     case EC_VIEW_TOOLBAR: return a->show_toolbar;
     case EC_VIEW_USER_TOOLBAR: return a->show_user_toolbar;
+    case EC_VIEW_BROWSER_TOOLBAR: return a->show_browser_toolbar;
     case EC_VIEW_STATUS_BAR: return a->show_status_bar;
     case EC_VIEW_CLIPTEXT_WINDOW: return a->side.show && a->side.page == EC_SIDE_CLIPTEXT;
     case EC_VIEW_DIRECTORY_WINDOW: return a->side.show && a->side.page == EC_SIDE_DIRECTORY;
@@ -110,18 +134,37 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_VIEW_RULER: return a->show_ruler;
     case EC_EDIT_ALLOW_VIRTUAL_SPACE: return a->allow_virtual_space;
     case EC_EDIT_FIXED_COLUMN_PASTE: return a->fixed_column_paste;
+    case EC_EDIT_LOCK_INSERT_MODE: return a->lock_insert;
+    case EC_EDIT_ALLOW_DRAG_DROP: return a->allow_drag_drop;
+    case EC_EDIT_COPY_ON_MOUSE_SELECT: return a->copy_on_mouse_select;
+    case EC_EDIT_PASTE_ON_RIGHT_CLICK: return a->paste_on_right_click;
+    case EC_EDIT_COPY_ON_SELECTION_ONLY: return a->copy_on_selection_only;
     case EC_VIEW_ZOOM_CTRL_WHEEL: return a->zoom_ctrl_wheel;
     case EC_VIEW_SYNTAX_HIGHLIGHTING: return a->show_syntax;
     case EC_VIEW_BRACE_HIGHLIGHTING: return a->show_brace;
+    case EC_VIEW_URL_HIGHLIGHTING: return a->show_url;
+    case EC_VIEW_WORD_HIGHLIGHTING: return a->show_word;
+    case EC_VIEW_INDENT_GUIDE: return a->show_indent_guide;
+    case EC_VIEW_FOLDING_USE: return a->folding;
+    case EC_TOOLS_RECORD: return a->record.on;
     case EC_VIEW_WS_TABS: return a->show_ws_tabs;
     case EC_VIEW_WS_SPACES: return a->show_ws_spaces;
     case EC_VIEW_WS_LINE_BREAK: return a->show_ws_break;
     case EC_VIEW_WS_ALL: return a->show_ws_tabs && a->show_ws_spaces && a->show_ws_break;
     case EC_VIEW_FULL_SCREEN: return a->full_screen_on;
+    case EC_VIEW_PRINTER_MIRROR: return a->prefs.print.mirror;
     default: break;
     }
     if (!d) return false;
     switch (cmd) {
+    case EC_FILE_PRINT_PREVIEW: return a->print.preview;
+    case EC_DOC_COLUMN_MARKER_SHOW: {                /* the file type's live setting */
+        bool show;
+        ec_file_type_column_markers(d->file_type, &show);
+        return show;
+    }
+    case EC_EDIT_HEX_VIEWER: return d->hex;
+    case EC_WINDOW_SPLIT: return d->split;
     case EC_DOC_AUTO_INDENT: return d->view.auto_indent;
     case EC_DOC_WORD_WRAP: return d->view.wrap != EC_WRAP_OFF;
     case EC_DOC_READ_ONLY: return d->doc.read_only;
@@ -271,7 +314,7 @@ void ec_user_toolbar(cui_ctx *ui, ec_app *a) {
 
 void ec_toolbar(cui_ctx *ui, ec_app *a) {
     ec_document *d = ec_shown(a);
-    bool sel = d && ec_view_has_sel(&d->view), ro = d && d->doc.read_only;
+    bool ro = d && d->doc.read_only;
     cui_toolbar(ui, "standard", .style = CUI_TOOLBAR_PLAIN) {
         if (cui_toolbar_button(ui, CUI_ICON_FILE, .tooltip = "New", .shortcut = "Ctrl+N")) ec_app_post_command(EC_FILE_NEW_TEXT);
         if (cui_toolbar_button(ui, CUI_ICON_FOLDER_OPEN, .tooltip = "Open", .shortcut = "Ctrl+O")) ec_app_post_command(EC_FILE_OPEN);
@@ -283,8 +326,8 @@ void ec_toolbar(cui_ctx *ui, ec_app *a) {
         if (cui_toolbar_button(ui, CUI_ICON_REDO_2, .tooltip = "Redo", .shortcut = "Ctrl+Y", .disabled = !ec_can_run(a, EC_EDIT_REDO)))
             ec_app_post_command(EC_EDIT_REDO);
         cui_toolbar_separator(ui);
-        if (cui_toolbar_button(ui, CUI_ICON_SCISSORS, .tooltip = "Cut", .shortcut = "Ctrl+X", .disabled = ro || !sel)) ec_app_post_command(EC_EDIT_CUT);
-        if (cui_toolbar_button(ui, CUI_ICON_COPY, .tooltip = "Copy", .shortcut = "Ctrl+C", .disabled = !sel)) ec_app_post_command(EC_EDIT_COPY);
+        if (cui_toolbar_button(ui, CUI_ICON_SCISSORS, .tooltip = "Cut", .shortcut = "Ctrl+X", .disabled = !ec_can_run(a, EC_EDIT_CUT))) ec_app_post_command(EC_EDIT_CUT);
+        if (cui_toolbar_button(ui, CUI_ICON_COPY, .tooltip = "Copy", .shortcut = "Ctrl+C", .disabled = !ec_can_run(a, EC_EDIT_COPY))) ec_app_post_command(EC_EDIT_COPY);
         if (cui_toolbar_button(ui, CUI_ICON_CLIPBOARD, .tooltip = "Paste", .shortcut = "Ctrl+V", .disabled = ro)) ec_app_post_command(EC_EDIT_PASTE);
         cui_toolbar_separator(ui);
         if (cui_toolbar_button(ui, CUI_ICON_ZOOM_IN, .tooltip = "Larger font", .shortcut = "Alt+Shift+Num +")) ec_app_post_command(EC_VIEW_FONT_LARGER);
@@ -324,6 +367,7 @@ void ec_status_bar(cui_ctx *ui, ec_app *a) {
     cui_status_bar(ui, "status") {
         cui_status_bar_text(ui, a->status);
         cui_status_bar_spacer(ui);
+        if (a->record.on) cui_status_bar_item(ui, "REC", .tone = CUI_TONE_DANGER, .tooltip = "Keystrokes are being recorded (Tools > Record > Record Keystrokes)");
         if (d) {
             uint32_t cp = 0;
             size_t bytes = d->doc.len;

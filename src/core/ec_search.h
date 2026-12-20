@@ -54,6 +54,27 @@ size_t ec_doc_count_matches(const ec_doc *d, const ec_matcher *m);
 /* A marker on every line with a match; returns how many lines were marked. */
 size_t ec_doc_mark_lines(ec_doc *d, const ec_matcher *m);
 
+/* ---- URLs and e-mail addresses (View > URL Highlighting, Go to URL) ----
+ * A URL is scheme://… (any scheme; mailto: without the slashes) or www.…, an
+ * address someone@host.domain. One ends at the first blank, control
+ * character, quote or angle bracket, then loses the punctuation that follows
+ * it. */
+/* In one line of text: the first one at or after `from`. */
+bool ec_search_url(const char *text, size_t len, size_t from, size_t *pos, size_t *n);
+/* The one `pos` is in, or at the end of. */
+bool ec_search_url_at(const char *text, size_t len, size_t pos, size_t *start, size_t *end);
+bool ec_doc_url_at(const ec_doc *d, size_t pos, size_t *start, size_t *end);
+/* The one Go to URL opens from `from`: the one it is in or at the end of,
+ * else the first one at or after it; with `wrap`, the first one of the
+ * document when there is none, as far back as `from`. */
+bool ec_doc_find_url(const ec_doc *d, size_t from, bool wrap, size_t *pos, size_t *n);
+
+/* Each word of `text`: the runs of letters, digits, underscore and of what is
+ * not ASCII, as Select Word and Whole word take a word to be. `fn` has them
+ * in order, as spans that are not ended by NUL; false from it stops there. */
+typedef bool (*ec_search_word_fn)(const char *word, size_t len, void *user);
+void ec_search_each_word(const char *text, size_t len, ec_search_word_fn fn, void *user);
+
 /* What a match is replaced by, malloc'd: \t \n and \\ are the characters;
  * in a regular expression search \0 .. \9 (and $0 .. $9) are the tagged
  * expressions, \0 the whole match. NULL when out of memory. */

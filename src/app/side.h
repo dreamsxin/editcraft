@@ -5,6 +5,7 @@
 
 typedef struct ec_side_entry {
     char *name;
+    char *label;        /* what the row shows in place of the name: a disk drive's name (Go to Drive List); NULL: the name */
     bool directory;
 } ec_side_entry;
 
@@ -16,7 +17,9 @@ typedef struct ec_side {
     ec_side_entry *entries;
     int count, cap;
     ec_row_list list;
-    bool show, focus_path, reset_scroll;
+    bool show, focus_path, focus_filter, reset_scroll;
+    bool drives;        /* View > Go to Drive List: the list shows the disk drives, in place of the folder's entries, until one is taken */
+    unsigned filter_generation;   /* Go to Custom Filter: the File type field is made a new one, so that it takes the keyboard as a new field does */
     int page;
     int action, activate;
     float float_x, float_y;
@@ -34,5 +37,7 @@ void ec_side_float(cui_ctx *ui, struct ec_app *a);
 void ec_side_pending(struct ec_app *a);
 void ec_side_key(struct ec_app *a, int key);
 bool ec_side_has_input(cui_ctx *ui, const struct ec_app *a);
+/* The id of the Directory Window's File type field. */
+cui_id ec_side_filter_id(cui_ctx *ui, const struct ec_app *a);
 
 #endif

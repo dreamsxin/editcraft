@@ -3656,7 +3656,12 @@ CUI_API const char *cui_emoji_picker_ex(cui_ctx *ui, const char *id, const cui_e
  * Ctrl+Shift+C as ASCII (other bytes as '.'), up to 4 MiB of bytes.
  *
  * With .edit set the view is editable: typing hex digits overwrites the byte
- * at the cursor, high digit first, then moves on. Edits never change the size. */
+ * at the cursor, high digit first, then moves on. Edits never change the size.
+ *
+ * With .focus set the view takes the keyboard on that frame, as a click on it
+ * would: a program that swaps the view in for another control (an editor that
+ * shows a file's bytes) hands the keyboard over with it, and the keys work at
+ * once. Set it for the frames it is wanted, as autofocus is for an input. */
 typedef struct cui_hex_range {
     size_t offset, length;
     cui_tone tone;             /* tints the range's background */
@@ -3682,6 +3687,7 @@ typedef struct cui_hex_view_opts {
     bool no_ascii;             /* hide the ASCII column */
     bool no_header;            /* hide the column header (00 01 .. 0F) */
     float size;                /* font size, default 12 */
+    bool focus;                /* the view takes the keyboard on this frame (EditCraft local change C-7) */
 } cui_hex_view_opts;
 typedef struct cui_hex_result {
     cui_hex_selection selection;   /* after this frame (the same as *sel when you pass one) */

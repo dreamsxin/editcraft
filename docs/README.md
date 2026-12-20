@@ -1,7 +1,9 @@
 # EditCraft 产品文档集
 
 > 使用 [CUI](https://github.com/yappologistic/CUI)（MIT，C99 原生界面库）完整复刻 EditPlus（ES-Computing）功能面的桌面文本/代码编辑器。
-> **当前状态（2026-12-07）**：M0、M1 已验收（02 矩阵 P0·M1 的 66 条命令全部就绪，07 §3 WP-20），P0·M2 的 31 个命令行已接入（兼容缺口见 WP-21 验收）；220 个命令 ID 就绪，Debug/Release 各七套测试全绿。微软拼音候选窗通过 Win32 实测；提供显式启用的本地只读 CLI 状态快照。10 MB Win32 Debug/Release 性能基线已记录，但启动 <200 ms 尚未稳定达标。M2 已支持自定义文件类型、基本列选区、Fill Selection 三种模式、Virtual Space、Fixed Column Paste、可按文件类型配置的 Function List、Document Template、Cliptext 多库管理、插入、多热点跳转和转义，以及自动换行、按文件类型的 Tab/Indent、Go to Line/Offset 与 Go to Column、空白符标记、行排序、Begin/End Selection、Rename/Delete File/Save Copy As、Reload As 与 Convert Encoding、Full Screen（Windows）、Cut/Copy Append、Cut/Copy Marked Lines、Insert File、Set Font、Window List、Customize Date/Time、Monitor Clipboard、Log File Watch、Workspace 导出/导入/重载、Set Directories、User Tools、Help 和 Window List 上传；关闭窗口前会询问未保存的文档；完整范围见 07 §3。见 [07 实施路线](07-实施路线.md) §6。
+> **当前状态（2026-12-20）**　M0、M1 已验收。02 §2 的 P0·M2（31/31）和 P1·M2（44/44）菜单行均已就绪，命令表中有 271/356 个 ID 可用。Windows Debug 与 Release 各通过八套测试。详见 [07 实施路线](07-实施路线.md) §3、§6 的 WP-21 和 WP-22。
+>
+> WP-22 覆盖编辑与导航、Suggest、Hex Viewer、Splitter、浏览器预览、打印、代码折叠、键击录制和 FTP 远端编辑。原版 `.mac` 不可导入，真实打印和完整的 macOS/Linux 界面仍待验证。启动时间尚未稳定达到 200 ms 以内。
 
 ## 文档导航
 
@@ -21,7 +23,7 @@
 
 - **产品名**：EditCraft（工作代号，与仓库目录一致）
 - **一句话**：把 EditPlus 的全部功能与工作流，用 CUI 在 Windows / macOS / Linux 上原生复刻，并兼容其用户文件生态。
-- **界面库**：CUI 1.4，**内嵌**于 `third_party/cui`（上游提交 `e0124ea`）+ 六项本地修改（按键扩展、多级子菜单、自绘文本输入接口、菜单滚动、输入框全选、关闭窗口前征求应用意见），全部登记并有回归测试
+- **界面库**：CUI 1.4，**内嵌**于 `third_party/cui`（上游提交 `e0124ea`）+ 七项本地修改（按键扩展、多级子菜单、自绘文本输入接口、菜单滚动、输入框全选、关闭窗口前征求应用意见、十六进制视图接管键盘），全部登记并有回归测试
 - **产品语言**：C99 + CMake；核心层（文档/视图模型）为纯 C99 不依赖界面库
 - **复刻基准**：EditPlus 6.1（2025-11-24），以附录 A/B 的事实底稿为准
 - **构建与测试**：见 [07 §5](07-实施路线.md)

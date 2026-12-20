@@ -218,41 +218,53 @@ bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap) {
     return ok;
 }
 
-/* `text` written as a file at `path`, in the document's encoding. */
-static bool ec__write(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap) {
-    ec__err(err, err_cap, "");
-    const char *bytes = text;
-    size_t n = len;
-    char *owned = NULL, *bom = NULL;
+/* `text` as the bytes of its file: in the document's encoding, with the byte
+ * order mark. `bytes` is `text` itself, `bom` or `owned`; only the last two
+ * are the caller's to free. False when the text cannot be written in this
+ * encoding on this system. */
+static bool ec__encode(const ec_doc *d, const char *text, size_t len, const char **bytes, size_t *n, char **owned, char **bom) {
+    *bytes = text;
+    *n = len;
+    *owned = NULL;
+    *bom = NULL;
     switch (d->enc) {
     case EC_ENC_UTF8_BOM:
-        bom = (char *)malloc(n + 3);
-        if (bom) { memcpy(bom, "\xEF\xBB\xBF", 3); memcpy(bom + 3, text, n); bytes = bom; n += 3; }
-        else bytes = NULL;
+        *bom = (char *)malloc(len + 3);
+        if (*bom) { memcpy(*bom, "\xEF\xBB\xBF", 3); memcpy(*bom + 3, text, len); *bytes = *bom; *n = len + 3; }
+        else *bytes = NULL;
         break;
     case EC_ENC_UTF16LE:
-        owned = ec__utf8_to_utf16(text, n, 0, &n);
-        bytes = owned;
+        *owned = ec__utf8_to_utf16(text, len, 0, n);
+        *bytes = *owned;
         break;
     case EC_ENC_UTF16BE:
-        owned = ec__utf8_to_utf16(text, n, 1, &n);
-        bytes = owned;
+        *owned = ec__utf8_to_utf16(text, len, 1, n);
+        *bytes = *owned;
         break;
     case EC_ENC_SYSTEM:
         if (ec__from_utf8) {
-            if (!ec__from_utf8(text, len, &owned, &n)) owned = NULL;
-            bytes = owned;
+            if (!ec__from_utf8(text, len, owned, n)) *owned = NULL;
+            *bytes = *owned;
         } else {
             /* without a converter only text that is the same in every code page can be written */
             for (size_t i = 0; i < len; i++) {
-                if ((unsigned char)text[i] >= 0x80) { owned = (char *)text; bytes = NULL; break; }
+                if ((unsigned char)text[i] >= 0x80) { *owned = (char *)text; *bytes = NULL; break; }
             }
         }
         break;
     default:
         break;
     }
-    bool ok = bytes != NULL;
+    return *bytes != NULL;
+}
+
+/* `text` written as a file at `path`, in the document's encoding. */
+static bool ec__write(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap) {
+    ec__err(err, err_cap, "");
+    const char *bytes;
+    size_t n;
+    char *owned, *bom;
+    bool ok = ec__encode(d, text, len, &bytes, &n, &owned, &bom);
     FILE *f = ok ? ec__open(path, "wb") : NULL;
     if (!f) {
         ok = false;
@@ -266,6 +278,23 @@ static bool ec__write(ec_doc *d, const char *text, size_t len, const char *path,
     if (owned != text) free(owned);
     free(bom);
     return ok;
+}
+
+unsigned char *ec_doc_encode_text(const ec_doc *d, const char *text, size_t len, size_t *n) {
+    const char *bytes;
+    size_t count;
+    char *owned, *bom;
+    unsigned char *copy = NULL;
+    if (ec__encode(d, text, len, &bytes, &count, &owned, &bom)) {
+        copy = (unsigned char *)malloc(count ? count : 1);
+        if (copy) {
+            if (count) memcpy(copy, bytes, count);
+            *n = count;
+        }
+    }
+    if (owned != text) free(owned);
+    free(bom);
+    return copy;
 }
 
 /* Writes `text` as the document's file, in its encoding: what ec_doc_save

@@ -19,6 +19,7 @@ typedef struct ec_fonts {
     int count, cap;
     bool listed;                    /* the system was asked for them */
     bool open;                      /* View > Screen Font > Set Font */
+    bool printer;                   /* the dialog is Set Printer Font: the font chosen is the printer's own, not the editor's */
     char filter[64];
     int sel;                        /* the row chosen in the dialog: 0 is the built-in font, else the item sel - 1 */
     char size[8];                   /* the size asked for, in points */
@@ -44,7 +45,7 @@ bool ec_app_set_font(struct ec_app *a, cui_ctx *ui, const char *file, int size);
  * CJK is known: the font the last start was left with. One that is gone gives
  * way to the built-in font. */
 void ec_app_font_restore(struct ec_app *a, cui_ctx *ui);
-void ec_set_font_open(struct ec_app *a);                /* View > Screen Font > Set Font */
+void ec_set_font_open(struct ec_app *a, bool printer); /* View > Screen Font > Set Font; with printer: View > Printer Font > Set Printer Font, and the font chosen is the one the pages are set in */
 void ec_fonts_pending(struct ec_app *a, cui_ctx *ui);   /* the start of a frame: the sample of the row chosen */
 void ec_font_dialog(cui_ctx *ui, struct ec_app *a);     /* the dialog, when it is open */
 

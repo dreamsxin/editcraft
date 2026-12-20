@@ -138,6 +138,10 @@ static void clip_advanced_reverse(void) {
     static const char block[] = "lp\r\nho";
     int original_tab = app.active;
     int original_side = app.prefs.layout.side_panel;
+    bool drag_drop = app.allow_drag_drop;
+    /* The Cliptext window's own drag: with Allow Drag & Drop off, a press on
+       the selection does not carry it, and a drag makes a new selection */
+    app.allow_drag_drop = false;
     if (!ec_app_open_text(&app, "clip-reverse-source.txt", source, sizeof source - 1)) {
         CHECK(false);
         return;
@@ -248,6 +252,7 @@ static void clip_advanced_reverse(void) {
     key(CUI_KEY_Z, CUI_MOD_CTRL);
     CHECK(ec_view_column_mode(&d->view) == EC_COLUMN_SELECTED && text_is(source) && !ec_doc_can_undo(&d->doc));
 done:
+    app.allow_drag_drop = drag_drop;
     app.prefs.layout.side_panel = original_side;
     clip_advanced_close(serial);
     ec_app_activate(&app, original_tab);

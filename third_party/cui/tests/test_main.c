@@ -7382,13 +7382,17 @@ typedef struct {
     float width;
     int bpr;
     bool own_sel;      /* pass NULL: the view keeps the selection */
+    bool focus;        /* ask for the keyboard (C-7) */
+    bool field;        /* an input under the view, to hold the keyboard instead */
+    char text[32];     /* the input's text */
 } hex_ctx;
 static void build_hex(cui_ctx *ui, void *u) {
     hex_ctx *h = u;
     cui_column(ui, .pad = 20, .width = CUI_FILL) {
         h->res = cui_hex_view(ui, "hex", h->data, h->size, h->own_sel ? NULL : &h->sel, .height = 300, .ranges = h->ranges,
-                              .range_count = h->nranges, .edit = h->edit, .bytes_per_row = h->bpr,
+                              .range_count = h->nranges, .edit = h->edit, .bytes_per_row = h->bpr, .focus = h->focus,
                               .width = h->width > 0 ? CUI_PX(h->width) : CUI_FILL);
+        if (h->field) cui_input(ui, "elsewhere", h->text, sizeof h->text, .label = "Elsewhere");
     }
 }
 /* centre of byte column `col` in visible row `vrow` (rows counted from the top of the view) */
@@ -7552,6 +7556,26 @@ static void test_hex_view(void) {
     CHECK(h.res.hovered > 0 && h.res.hovered < 16 * 6);
     run(ui, build_hex, &h, 20);
     CHECK(h.res.hovered == 16 * 6);
+
+    /* .focus: the view takes the keyboard, as a click on it would (C-7: a program
+     * that swaps the view in for another control hands the keyboard over with it) */
+    h.field = true;
+    run(ui, build_hex, &h, 2);
+    {
+        cui_rect field = rect_of(ui, cui_make_id(ui, "elsewhere"));
+        click_at(ui, build_hex, &h, field.x + field.w * 0.5f, field.y + field.h * 0.5f);
+    }
+    h.sel.start = h.sel.cursor = 0x100; h.sel.length = 0;
+    key(ui, build_hex, &h, CUI_KEY_RIGHT, 0);
+    CHECK(cui_wants_keyboard(ui) && h.sel.cursor == 0x100);   /* the input has the keyboard: the view's cursor stays */
+    h.focus = true;
+    run(ui, build_hex, &h, 2);
+    CHECK(!cui_wants_keyboard(ui));
+    h.focus = false;
+    key(ui, build_hex, &h, CUI_KEY_RIGHT, 0);
+    CHECK(h.sel.cursor == 0x101 && h.sel.length == 1);       /* the keys work at once, without a click on the view */
+    h.field = false;
+    run(ui, build_hex, &h, 2);
     cui_destroy(ui);
 
     /* virtualization: an 8 MiB buffer builds only the rows in view */

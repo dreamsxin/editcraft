@@ -1,6 +1,11 @@
+/* Open Remote and Save As Remote (selftest_p1m2_remote.h): their curl invocations have this stand-in too */
+static int remote_fixture(int argc, char **argv);
+static bool remote_fixture_wants(const char *const *argv, int argc);
+
 /* This child receives the curl invocation instead of making any connection. */
 static int uploads_fixture(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "--disable") != 0) return -1;
+    if (remote_fixture_wants(argv, argc)) return remote_fixture(argc, argv);
     static const char *const options[] = {
         "--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=ftp",
         "--connect-timeout", "15", "--max-time", "300", "--ftp-skip-pasv-ip", "--upload-file"

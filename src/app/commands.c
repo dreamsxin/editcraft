@@ -28,17 +28,17 @@
     X(EC_FILE_SAVE, "Save", G, "Ctrl+S", 1) \
     X(EC_FILE_SAVE_ALL, "Save All", G, NULL, 1) \
     X(EC_FILE_SAVE_AS, "Save As", G, NULL, 1) \
-    X(EC_FILE_PRINT, "Print", G, "Ctrl+P", 0) \
-    X(EC_FILE_PRINT_PREVIEW, "Print Preview", G, NULL, 0) \
-    X(EC_FILE_PRINT_SETUP, "Print Setup", G, NULL, 0) \
-    X(EC_FILE_PRINT_DIRECT, "Print Direct", G, NULL, 0) \
-    X(EC_FILE_PRINT_ALL, "Print All", G, NULL, 0) \
+    X(EC_FILE_PRINT, "Print", G, "Ctrl+P", 1) \
+    X(EC_FILE_PRINT_PREVIEW, "Print Preview", G, NULL, 1) \
+    X(EC_FILE_PRINT_SETUP, "Print Setup", G, NULL, 1) \
+    X(EC_FILE_PRINT_DIRECT, "Print Direct", G, NULL, 1) \
+    X(EC_FILE_PRINT_ALL, "Print All", G, NULL, 1) \
     X(EC_FILE_FTP_UPLOAD, "FTP Upload", G, "Ctrl+Shift+S", 1) \
     X(EC_FILE_FTP_UPLOAD_ALL, "Upload All", G, NULL, 1) \
-    X(EC_FILE_FTP_OPEN_REMOTE, "Open Remote", G, NULL, 0) \
-    X(EC_FILE_FTP_SAVE_AS_REMOTE, "Save As Remote", G, NULL, 0) \
+    X(EC_FILE_FTP_OPEN_REMOTE, "Open Remote", G, NULL, 1) \
+    X(EC_FILE_FTP_SAVE_AS_REMOTE, "Save As Remote", G, NULL, 1) \
     X(EC_FILE_FTP_SETTINGS, "FTP Settings", G, NULL, 1) \
-    X(EC_FILE_FTP_DISCONNECT, "Disconnect", G, NULL, 0) \
+    X(EC_FILE_FTP_DISCONNECT, "Disconnect", G, NULL, 1) \
     X(EC_FILE_SVN_UPDATE, "Update", G, NULL, 0) \
     X(EC_FILE_SVN_COMMIT, "Commit", G, NULL, 0) \
     X(EC_FILE_SVN_SHOW_LOG, "Show Log", G, NULL, 0) \
@@ -103,10 +103,10 @@
     X(EC_EDIT_UNDO_ALL, "Undo All", E, NULL, 1) \
     X(EC_EDIT_REDO_ALL, "Redo All", E, NULL, 1) \
     X(EC_EDIT_UNDO_REDO_LAST_SAVE, "Undo/Redo to Last Save", E, NULL, 0) \
-    X(EC_EDIT_COPY_ON_MOUSE_SELECT, "Copy on Mouse Select", E, NULL, 0) \
-    X(EC_EDIT_PASTE_ON_RIGHT_CLICK, "Paste on Right Click", E, NULL, 0) \
+    X(EC_EDIT_COPY_ON_MOUSE_SELECT, "Copy on Mouse Select", E, NULL, 1) \
+    X(EC_EDIT_PASTE_ON_RIGHT_CLICK, "Paste on Right Click", E, NULL, 1) \
     X(EC_EDIT_FIXED_COLUMN_PASTE, "Fixed Column Paste", E, NULL, 1) \
-    X(EC_EDIT_COPY_ON_SELECTION_ONLY, "Copy on Selection Only", E, NULL, 0) \
+    X(EC_EDIT_COPY_ON_SELECTION_ONLY, "Copy on Selection Only", E, NULL, 1) \
     X(EC_EDIT_AUTO_INDENT_ON_PASTE, "Auto Indent on Paste", E, NULL, 0) \
     X(EC_EDIT_PASTE_WITH_FILTER, "Paste with Filter", E, NULL, 0) \
     X(EC_EDIT_TRIM_TRAILING, "Trim Trailing Spaces", E, NULL, 1) \
@@ -137,13 +137,13 @@
     X(EC_EDIT_BASE64_DECODE, "Base64 Decode", E, NULL, 1) \
     X(EC_EDIT_URL_ENCODE, "URL Encode", E, NULL, 1) \
     X(EC_EDIT_URL_DECODE, "URL Decode", E, NULL, 1) \
-    X(EC_EDIT_SUGGEST_DOCUMENT, "Suggest from Document", E, "F2", 0) \
-    X(EC_EDIT_SUGGEST_OPEN_FILES, "Suggest from All Open Files", E, "Ctrl+F2", 0) \
+    X(EC_EDIT_SUGGEST_DOCUMENT, "Suggest from Document", E, "F2", 1) \
+    X(EC_EDIT_SUGGEST_OPEN_FILES, "Suggest from All Open Files", E, "Ctrl+F2", 1) \
     X(EC_EDIT_SUGGEST_CLIPTEXT, "Suggest from Cliptext", E, "Shift+F2", 0) \
     X(EC_EDIT_SUGGEST_TAGS, "Suggest From Tag File", E, "Alt+F2", 0) \
     X(EC_EDIT_SUGGEST_CTAGS, "Suggest from ctags", E, NULL, 0) \
     X(EC_EDIT_INSERT_FILE, "Insert File", E, NULL, 1) \
-    X(EC_EDIT_INSERT_PAGE_BREAK, "Insert Page Break", E, NULL, 0) \
+    X(EC_EDIT_INSERT_PAGE_BREAK, "Insert Page Break", E, NULL, 1) \
     X(EC_EDIT_DATE, "Date", E, "Ctrl+D", 1) \
     X(EC_EDIT_DATE_LONG, "Date Long", E, "Ctrl+Shift+D", 1) \
     X(EC_EDIT_TIME, "Time", E, "Ctrl+M", 1) \
@@ -165,18 +165,18 @@
     X(EC_EDIT_MOVE_DOWN, "Move Down", E, "Alt+Shift+Down", 1) \
     X(EC_EDIT_REVERSE_LINES, "Reverse Lines", E, NULL, 0) \
     X(EC_EDIT_CHAR_CODE, "Char Code", E, NULL, 1) \
-    X(EC_EDIT_LOCK_INSERT_MODE, "Lock Insert Mode", E, NULL, 0) \
-    X(EC_EDIT_ALLOW_DRAG_DROP, "Allow Drag & Drop", E, NULL, 0) \
+    X(EC_EDIT_LOCK_INSERT_MODE, "Lock Insert Mode", E, NULL, 1) \
+    X(EC_EDIT_ALLOW_DRAG_DROP, "Allow Drag & Drop", E, NULL, 1) \
     X(EC_EDIT_QUICK_INSERT, "Enable Quick Insert", E, NULL, 0) \
     X(EC_EDIT_EXTEND_NUMBER_SELECTION, "Extend Number Selection", E, NULL, 0) \
     X(EC_EDIT_CHARACTER_COUNT, "Character Count", E, NULL, 1) \
     X(EC_EDIT_ALLOW_VIRTUAL_SPACE, "Allow Virtual Space", E, NULL, 1) \
-    X(EC_EDIT_HEX_VIEWER, "Hex Viewer", E, NULL, 0) \
+    X(EC_EDIT_HEX_VIEWER, "Hex Viewer", E, NULL, 1) \
     /* View */ \
     X(EC_VIEW_TOOLBAR, "Toolbar", V, NULL, 1) \
     X(EC_VIEW_USER_TOOLBAR, "User Toolbar", V, NULL, 1) \
     X(EC_VIEW_HTML_TOOLBAR, "HTML Toolbar", V, NULL, 0) \
-    X(EC_VIEW_BROWSER_TOOLBAR, "Browser Toolbar", V, NULL, 0) \
+    X(EC_VIEW_BROWSER_TOOLBAR, "Browser Toolbar", V, NULL, 1) \
     X(EC_VIEW_STATUS_BAR, "Status Bar", V, NULL, 1) \
     X(EC_VIEW_CLIPTEXT_WINDOW, "Cliptext Window", V, "Alt+Shift+1", 1) \
     X(EC_VIEW_OUTPUT_WINDOW, "Output Window", V, "Alt+Shift+2", 1) \
@@ -186,36 +186,39 @@
     X(EC_VIEW_GO_SIDE_PANEL, "Go to Side Panel", V, "Alt+F5", 1) \
     X(EC_VIEW_GO_OUTPUT_WINDOW, "Go to Output Window", V, "Shift+F5", 1) \
     X(EC_VIEW_GO_CLIPTEXT_LIST, "Go to Cliptext List", V, NULL, 1) \
-    X(EC_VIEW_GO_DRIVE_LIST, "Go to Drive List", V, "Alt+F6", 0) \
-    X(EC_VIEW_GO_CUSTOM_FILTER, "Go to Custom Filter", V, "Alt+F7", 0) \
+    X(EC_VIEW_GO_DRIVE_LIST, "Go to Drive List", V, "Alt+F6", 1) \
+    X(EC_VIEW_GO_CUSTOM_FILTER, "Go to Custom Filter", V, "Alt+F7", 1) \
     X(EC_VIEW_FONT_LARGER, "Larger Font Size", V, "Alt+Shift+Num +", 1) \
     X(EC_VIEW_FONT_SMALLER, "Smaller Font Size", V, "Alt+Shift+Num -", 1) \
     X(EC_VIEW_ZOOM_CTRL_WHEEL, "Zoom with Ctrl+Wheel", V, NULL, 1) \
     X(EC_VIEW_SET_FONT, "Set Font", V, NULL, 1) \
-    X(EC_VIEW_PRINTER_MIRROR, "Mirror Screen Font", V, NULL, 0) \
-    X(EC_VIEW_PRINTER_FONT, "Set Printer Font", V, NULL, 0) \
-    X(EC_VIEW_URL_HIGHLIGHTING, "URL Highlighting", V, "Alt+Shift+U", 0) \
+    X(EC_VIEW_PRINTER_MIRROR, "Mirror Screen Font", V, NULL, 1) \
+    X(EC_VIEW_PRINTER_FONT, "Set Printer Font", V, NULL, 1) \
+    X(EC_VIEW_URL_HIGHLIGHTING, "URL Highlighting", V, "Alt+Shift+U", 1) \
     X(EC_VIEW_SYNTAX_HIGHLIGHTING, "Syntax Highlighting", V, "Alt+Shift+S", 1) \
-    X(EC_VIEW_WORD_HIGHLIGHTING, "Word Highlighting", V, NULL, 0) \
+    X(EC_VIEW_WORD_HIGHLIGHTING, "Word Highlighting", V, NULL, 1) \
     X(EC_VIEW_BRACE_HIGHLIGHTING, "Brace Highlighting", V, NULL, 1) \
     X(EC_VIEW_CURSOR_INDICATOR, "Cursor Indicator", V, "Alt+Shift+C", 0) \
     X(EC_VIEW_RULER, "Ruler", V, "Alt+Shift+R", 1) \
     X(EC_VIEW_LINE_NUMBER, "Line Number", V, "Ctrl+Shift+L", 1) \
-    X(EC_VIEW_INDENT_GUIDE, "Indent Guide", V, NULL, 0) \
+    X(EC_VIEW_INDENT_GUIDE, "Indent Guide", V, NULL, 1) \
     X(EC_VIEW_WS_TABS, "Tabs", V, "Alt+Shift+I", 1) \
     X(EC_VIEW_WS_SPACES, "Spaces", V, "Alt+Shift+K", 1) \
     X(EC_VIEW_WS_LINE_BREAK, "Line Break", V, "Alt+Shift+L", 1) \
     X(EC_VIEW_WS_ALL, "All", V, "Alt+Shift+O", 1) \
-    X(EC_VIEW_FOLDING_USE, "Use Code Folding", V, NULL, 0) \
-    X(EC_VIEW_FOLDING_COLLAPSE, "Collapse", V, "Ctrl+Num -", 0) \
-    X(EC_VIEW_FOLDING_EXPAND, "Expand", V, "Ctrl+Num +", 0) \
-    X(EC_VIEW_FOLDING_TOGGLE, "Toggle Folding", V, "Ctrl+Num *", 0) \
-    X(EC_VIEW_FOLDING_COLLAPSE_LEVEL, "Collapse One Level", V, "Ctrl+Shift+Num -", 0) \
-    X(EC_VIEW_FOLDING_EXPAND_LEVEL, "Expand One Level", V, "Ctrl+Shift+Num +", 0) \
-    X(EC_VIEW_FOLDING_COLLAPSE_ALL, "Collapse All", V, "Ctrl+Alt+Num -", 0) \
-    X(EC_VIEW_FOLDING_EXPAND_ALL, "Expand All", V, "Ctrl+Alt+Num +", 0) \
+    X(EC_VIEW_FOLDING_USE, "Use Code Folding", V, NULL, 1) \
+    X(EC_VIEW_FOLDING_COLLAPSE, "Collapse", V, "Ctrl+Num -", 1) \
+    X(EC_VIEW_FOLDING_EXPAND, "Expand", V, "Ctrl+Num +", 1) \
+    X(EC_VIEW_FOLDING_TOGGLE, "Toggle Folding", V, "Ctrl+Num *", 1) \
+    X(EC_VIEW_FOLDING_COLLAPSE_LEVEL, "Collapse One Level", V, "Ctrl+Shift+Num -", 1) \
+    X(EC_VIEW_FOLDING_EXPAND_LEVEL, "Expand One Level", V, "Ctrl+Shift+Num +", 1) \
+    X(EC_VIEW_FOLDING_COLLAPSE_ALL, "Collapse All", V, "Ctrl+Alt+Num -", 1) \
+    X(EC_VIEW_FOLDING_EXPAND_ALL, "Expand All", V, "Ctrl+Alt+Num +", 1) \
     X(EC_VIEW_FULL_SCREEN, "Full Screen", V, "Alt+Shift+0", 1) \
-    X(EC_VIEW_IN_BROWSER, "Browser 1", V, "Ctrl+B", 0) \
+    X(EC_VIEW_IN_BROWSER, "Browser 1", V, "Ctrl+B", 1) \
+    X(EC_VIEW_IN_BROWSER_2, "Browser 2", V, NULL, 1) \
+    X(EC_VIEW_IN_BROWSER_3, "Browser 3", V, NULL, 1) \
+    X(EC_VIEW_IN_BROWSER_4, "Browser 4", V, NULL, 1) \
     /* Search */ \
     X(EC_SEARCH_FIND, "Find", E, "Ctrl+F", 1) \
     X(EC_SEARCH_REPLACE, "Replace", E, "Ctrl+H", 1) \
@@ -227,7 +230,7 @@
     X(EC_SEARCH_WEB, "Search Web", E, "Shift+F8", 0) \
     X(EC_SEARCH_GO_LINE, "Go to Line/Offset", E, "Ctrl+G", 1) \
     X(EC_SEARCH_GO_COLUMN, "Go to Column", E, "Ctrl+Shift+G", 1) \
-    X(EC_SEARCH_GO_URL, "Go to URL", E, "F8", 0) \
+    X(EC_SEARCH_GO_URL, "Go to URL", E, "F8", 1) \
     X(EC_SEARCH_GO_BACK_ENABLE, "Enable Go Back/Forward", E, NULL, 0) \
     X(EC_SEARCH_GO_BACK, "Go Back", E, "Alt+,", 0) \
     X(EC_SEARCH_GO_FORWARD, "Go Forward", E, "Alt+.", 0) \
@@ -255,10 +258,10 @@
     X(EC_DOC_WORD_WRAP_OPTIONS, "Word-warp Options", V, NULL, 1) \
     X(EC_DOC_TAB_INDENT, "Tab/Indent", V, NULL, 1) \
     X(EC_DOC_FUNCTION_PATTERN, "Function Pattern", V, NULL, 1) \
-    X(EC_DOC_COLUMN_MARKER_SET, "Set Column Marker", V, NULL, 0) \
-    X(EC_DOC_COLUMN_MARKER_SHOW, "Show Column Marker", V, "Alt+Shift+M", 0) \
-    X(EC_DOC_COLUMN_MARKER_NEXT, "Next Column Marker", V, NULL, 0) \
-    X(EC_DOC_COLUMN_MARKER_PREV, "Prev Column Marker", V, NULL, 0) \
+    X(EC_DOC_COLUMN_MARKER_SET, "Set Column Marker", V, NULL, 1) \
+    X(EC_DOC_COLUMN_MARKER_SHOW, "Show Column Marker", V, "Alt+Shift+M", 1) \
+    X(EC_DOC_COLUMN_MARKER_NEXT, "Next Column Marker", V, NULL, 1) \
+    X(EC_DOC_COLUMN_MARKER_PREV, "Prev Column Marker", V, NULL, 1) \
     X(EC_DOC_FORMAT_CHANGE, "Change File Format", V, NULL, 1) \
     X(EC_DOC_FORMAT_MULTIPLE, "File Format Multiple", V, NULL, 0) \
     X(EC_DOC_TYPE_CHANGE, "Change File Type", V, NULL, 1) \
@@ -289,12 +292,12 @@
     X(EC_TOOLS_SPEECH_START, "Start/End Speech", G, NULL, 0) \
     X(EC_TOOLS_SPEECH_PAUSE, "Pause/Resume", G, NULL, 0) \
     X(EC_TOOLS_SPEECH_VOICE, "Select Voice", G, NULL, 0) \
-    X(EC_TOOLS_RECORD, "Record Keystrokes", G, "Ctrl+Q", 0) \
-    X(EC_TOOLS_RECORD_EXPORT, "Export Recording", G, NULL, 0) \
-    X(EC_TOOLS_RECORD_IMPORT, "Import Recording", G, NULL, 0) \
-    X(EC_TOOLS_RECORD_PLAYBACK, "Playback Recording", G, "Alt+1", 0) \
-    X(EC_TOOLS_RECORD_PLAYBACK_MULTIPLE, "Playback Multiple", G, NULL, 0) \
-    X(EC_TOOLS_RECORD_VIEW, "View Recording", G, NULL, 0) \
+    X(EC_TOOLS_RECORD, "Record Keystrokes", G, "Ctrl+Q", 1) \
+    X(EC_TOOLS_RECORD_EXPORT, "Export Recording", G, NULL, 1) \
+    X(EC_TOOLS_RECORD_IMPORT, "Import Recording", G, NULL, 1) \
+    X(EC_TOOLS_RECORD_PLAYBACK, "Playback Recording", G, "Alt+1", 1) \
+    X(EC_TOOLS_RECORD_PLAYBACK_MULTIPLE, "Playback Multiple", G, NULL, 1) \
+    X(EC_TOOLS_RECORD_VIEW, "View Recording", G, NULL, 1) \
     X(EC_TOOLS_CONFIGURE_USER_TOOLS, "Configure User Tools", G, NULL, 1) \
     X(EC_TOOLS_USER_TOOL_GROUPS, "User Tool Groups", G, NULL, 1) \
     X(EC_TOOLS_USER_GROUP_2, "User Tool Group 2", G, NULL, 1) \
@@ -350,9 +353,9 @@
     X(EC_WINDOW_ARRANGE_ICONS, "Arrange Icons", G, NULL, 0) \
     X(EC_WINDOW_MINIMIZE_ALL, "Minimize All", G, NULL, 0) \
     X(EC_WINDOW_RESTORE_ALL, "Restore All", G, NULL, 0) \
-    X(EC_WINDOW_SPLIT, "Split", G, NULL, 0) \
-    X(EC_WINDOW_NEXT_PANE, "Next Pane", G, "F6", 0) \
-    X(EC_WINDOW_PREV_PANE, "Previous Pane", G, "Shift+F6", 0) \
+    X(EC_WINDOW_SPLIT, "Split", G, NULL, 1) \
+    X(EC_WINDOW_NEXT_PANE, "Next Pane", G, "F6", 1) \
+    X(EC_WINDOW_PREV_PANE, "Previous Pane", G, "Shift+F6", 1) \
     X(EC_WINDOW_ALWAYS_ON_TOP, "Always on Top", G, NULL, 0) \
     X(EC_WINDOW_TRAY_ICON, "Minimize as Tray Icon", G, NULL, 0) \
     X(EC_WINDOW_TRANSPARENT, "Transparent", G, NULL, 0) \
@@ -401,10 +404,14 @@ typedef struct ec_binding { int mods; int cmd; } ec_binding;
 static ec_binding ec_bindings[CUI_KEY_COUNT][EC_BINDINGS_PER_KEY];
 static bool ec_bindings_ready;
 
-/* A second key for a command: EditPlus gives Undo two, and F1 opens the help
- * as it does in every Windows program. */
+/* More keys for a command: EditPlus gives Undo two, F1 opens the help as it
+ * does in every Windows program, and Playback Recording answers to Alt+1
+ * down to Alt+0. */
 static const struct { const char *key; int cmd; } ec_extra_keys[] = {
     { "Alt+Backspace", EC_EDIT_UNDO },
+    { "Alt+2", EC_TOOLS_RECORD_PLAYBACK }, { "Alt+3", EC_TOOLS_RECORD_PLAYBACK }, { "Alt+4", EC_TOOLS_RECORD_PLAYBACK },
+    { "Alt+5", EC_TOOLS_RECORD_PLAYBACK }, { "Alt+6", EC_TOOLS_RECORD_PLAYBACK }, { "Alt+7", EC_TOOLS_RECORD_PLAYBACK },
+    { "Alt+8", EC_TOOLS_RECORD_PLAYBACK }, { "Alt+9", EC_TOOLS_RECORD_PLAYBACK }, { "Alt+0", EC_TOOLS_RECORD_PLAYBACK },
 };
 
 static int ec_key_of_name(const char *name, size_t len) {
@@ -573,7 +580,9 @@ static const ec_menu_row ec_view_rows[] = {
         ITEM(EC_VIEW_FOLDING_COLLAPSE_LEVEL), ITEM(EC_VIEW_FOLDING_EXPAND_LEVEL), ITEM(EC_VIEW_FOLDING_COLLAPSE_ALL), ITEM(EC_VIEW_FOLDING_EXPAND_ALL),
     END,
     ITEM(EC_VIEW_FULL_SCREEN),
-    BEGIN("View in Browser"), ITEM(EC_VIEW_IN_BROWSER), END,
+    BEGIN("View in Browser"),
+        ITEM(EC_VIEW_IN_BROWSER), ITEM(EC_VIEW_IN_BROWSER_2), ITEM(EC_VIEW_IN_BROWSER_3), ITEM(EC_VIEW_IN_BROWSER_4),
+    END,
 };
 
 static const ec_menu_row ec_search_rows[] = {

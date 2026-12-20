@@ -5,6 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* FTP > Open Remote, Save As Remote and Disconnect (the last section of the file) */
+static void ec_remote_pending(cui_ctx *ui, ec_app *a);
+static void ec_remote_dialog(cui_ctx *ui, ec_app *a);
+static void ec_remote_stop_everything(ec_app *a, bool freeing);
+static void ec_remote_list(ec_app *a);
+
 static void ec_upload_wipe(char *text, size_t len) {
     volatile char *bytes = text;
     while (len--) *bytes++ = 0;
@@ -55,6 +61,7 @@ void ec_uploads_free(ec_app *a) {
         ec_tool_host_free(u->child);
         u->child = NULL;
     }
+    ec_remote_stop_everything(a, true);
     ec_upload_clear_list(u);
     ec_upload_wipe(u->account.password, sizeof u->account.password);
     ec_upload_wipe(u->draft.password, sizeof u->draft.password);
@@ -65,7 +72,7 @@ void ec_uploads_free(ec_app *a) {
  * and serials so closing or renaming a tab cannot silently change the batch. */
 static void ec_upload_open(ec_app *a, const uint64_t *serials, size_t count) {
     ec_uploads *u = &a->uploads;
-    if (u->running || u->open || u->settings_open) return;
+    if (u->running || u->open || u->settings_open || u->remote.open) return;
     if (!count || count > INT_MAX) { ec_app_statusf(a, "No files selected for upload."); return; }
     ec_upload_clear_list(u);
     u->files = calloc(count, sizeof *u->files);
@@ -108,7 +115,7 @@ void ec_uploads_open_selected(ec_app *a, const uint64_t *serials, size_t count) 
 
 void ec_uploads_open_settings(ec_app *a) {
     ec_uploads *u = &a->uploads;
-    if (u->settings_open || u->running || u->start) return;
+    if (u->settings_open || u->running || u->start || u->remote.child) return;
     u->draft = u->account;
     u->settings_error = NULL;
     u->settings_generation++;
@@ -116,7 +123,7 @@ void ec_uploads_open_settings(ec_app *a) {
 }
 
 bool ec_uploads_dialog_open(const ec_app *a) {
-    return a->uploads.open || a->uploads.settings_open;
+    return a->uploads.open || a->uploads.settings_open || a->uploads.remote.open;
 }
 
 static bool ec_upload_alnum(unsigned char c) {
@@ -333,6 +340,7 @@ static void ec_upload_start_child(ec_uploads *u, ec_upload_file *file) {
 
 void ec_uploads_pending(cui_ctx *ui, ec_app *a) {
     ec_uploads *u = &a->uploads;
+    ec_remote_pending(ui, a);                       /* a listing, a download, or the upload of a Save */
     if (u->start) {
         u->start = false;
         if (u->open && !u->settings_open) ec_upload_begin(a);
@@ -420,6 +428,8 @@ static void ec_ftp_settings_dialog(cui_ctx *ui, ec_uploads *u) {
                 if (!u->settings_error) {
                     u->account = *draft;
                     if (u->open) memcpy(u->directory, draft->directory, sizeof u->directory);
+                    else if (u->remote.open && !u->remote.child && !u->remote.count)   /* nothing was listed yet: the dialog follows the account's directory */
+                        memcpy(u->remote.directory, draft->directory, sizeof u->remote.directory);
                     u->error = NULL;
                     u->settings_open = false;
                 }
@@ -449,24 +459,31 @@ static bool ec_upload_button(cui_ctx *ui, ec_uploads *u, bool disabled) {
     return confirmed;
 }
 
+/* the account as the FTP dialogs name it at their top */
+static void ec_upload_summary(cui_ctx *ui, const ec_ftp_account *account) {
+    char summary[440];
+    if (!account->server[0]) {
+        cui_text(ui, "Set an FTP server in Settings.");
+        return;
+    }
+    if (account->description[0]) cui_text(ui, account->description, .nowrap = true, .width = CUI_FILL);
+    snprintf(summary, sizeof summary, "%s:%s  |  %s", account->server,
+             account->port[0] ? account->port : "21", account->plain ? "Plain FTP" : "Verified FTPS");
+    cui_text(ui, summary, .nowrap = true, .width = CUI_FILL);
+}
+
 void ec_uploads_dialogs(cui_ctx *ui, ec_app *a) {
     ec_uploads *u = &a->uploads;
     if (!ec_uploads_dialog_open(a)) return;
     a->dialog_open = true;
     if (u->settings_open) { ec_ftp_settings_dialog(ui, u); return; }
+    if (u->remote.open) { ec_remote_dialog(ui, a); return; }
     bool included = false;
     for (size_t i = 0; i < u->count; i++) if (u->files[i].included) { included = true; break; }
     cui_dialog(ui, "Upload Multiple", &u->open, .width = 600, .persistent = u->running, .no_close_button = u->running,
                .description = "Click a file to include or exclude it from this batch.") {
         cui_push_id_int(ui, (int)u->generation);
-        if (u->account.server[0]) {
-            char summary[440];
-            if (u->account.description[0])
-                cui_text(ui, u->account.description, .nowrap = true, .width = CUI_FILL);
-            snprintf(summary, sizeof summary, "%s:%s  |  %s", u->account.server,
-                     u->account.port[0] ? u->account.port : "21", u->account.plain ? "Plain FTP" : "Verified FTPS");
-            cui_text(ui, summary, .nowrap = true, .width = CUI_FILL);
-        } else cui_text(ui, "Set an FTP server in Settings.");
+        ec_upload_summary(ui, &u->account);
         if (cui_input(ui, "upload directory", u->directory, sizeof u->directory, .label = "Subdirectory", .width = CUI_FILL,
                       .placeholder = "Server login directory", .disabled = u->running) & CUI_CHANGED) u->error = NULL;
         cui_label(ui, "Files to upload");
@@ -494,4 +511,632 @@ void ec_uploads_dialogs(cui_ctx *ui, ec_app *a) {
     }
     if (!u->open) ec_upload_clear_list(u);
     else if (u->start || u->cancel || u->settings_open) cui_request_wakeup(ui, 0);
+}
+
+/* --------------------------------------------------------- remote files ---- */
+/* A document that is a file on an FTP server is edited as its local copy, in
+ * a private folder of this session; File > Save writes the copy and uploads
+ * it. Each transfer is a curl process of its own: a listing, a download, an
+ * upload. No connection stays open between them. */
+
+enum { EC_REMOTE_LISTING_MAX = 1 << 20 };   /* a listing is not read beyond this */
+enum { EC_REMOTE_ADDRESS_MAX = 2400 };      /* room for "ftp://" and the server, the directory and the name, each byte escaped */
+
+/* what curl said by its exit status */
+static const char *ec_remote_reason(unsigned long code, char *text, size_t cap) {
+    switch (code) {
+    case 6: return "the server could not be found";
+    case 7: return "could not connect to the server";
+    case 9: case 67: return "the server rejected the login";
+    case 19: case 78: return "the file is not on the server";
+    case 23: return "there was no room for the file on this computer";
+    case 25: return "the server rejected the upload";
+    case 28: return "the connection or the transfer timed out";
+    case 35: case 51: case 60: case 64: case 77: return "the TLS connection or the certificate failed";
+    default: break;
+    }
+    snprintf(text, cap, "curl ended with status %lu", code);
+    return text;
+}
+
+/* the error of the dialog and of the status line, put together once */
+static const char *ec_remote_failed(ec_remote_state *r, const char *what, unsigned long code, char *text, size_t cap) {
+    snprintf(r->why, sizeof r->why, "%s: %s.", what, ec_remote_reason(code, text, cap));
+    return r->why;
+}
+
+/* `len` bytes of what a server sent, as UTF-8 text: as they are when they
+ * already are, else read in the code page of this system */
+static char *ec_remote_text(const char *s, size_t len) {
+    char *copy;
+    size_t out = 0;
+    if (ec_utf8_valid(s, len)) {
+        copy = (char *)malloc(len + 1);
+        if (copy) { memcpy(copy, s, len); copy[len] = 0; }
+        return copy;
+    }
+    return ec_tool_host_ansi(s, len, true, &out);
+}
+
+/* the next column of a line of a listing: past the blanks, past the word;
+ * (size_t)-1 when nothing is left */
+static size_t ec_remote_column(const char *line, size_t len, size_t at) {
+    while (at < len && line[at] == ' ') at++;
+    if (at >= len) return (size_t)-1;
+    while (at < len && line[at] != ' ') at++;
+    return at;
+}
+
+/* One line of the listing of a directory as the server wrote it (what curl
+ * prints for a directory): the name of the entry, and whether it is a
+ * directory. Unix-style lines have the name after the eighth column,
+ * MS-DOS-style ones after the third; a line of any other kind is a name as it
+ * stands. NULL for a line that is no entry. */
+static char *ec_remote_line(const char *line, size_t len, bool *dir) {
+    size_t at = 0, start = 0;
+    int columns = 8;
+    bool dos;
+    *dir = false;
+    if (len && line[len - 1] == '\r') len--;
+    if (!len) return NULL;
+    dos = len >= 6 && line[0] >= '0' && line[0] <= '9' && line[1] >= '0' && line[1] <= '9' && line[2] == '-' &&
+          line[3] >= '0' && line[3] <= '9' && line[4] >= '0' && line[4] <= '9' && line[5] == '-';
+    if (dos) columns = 3;                             /* 11-13-13  09:23AM       <DIR>          name */
+    else *dir = line[0] == 'd';
+    for (int i = 0; i < columns; i++) {
+        while (at < len && line[at] == ' ') at++;
+        start = at;
+        at = ec_remote_column(line, len, at);
+        if (at == (size_t)-1) {                       /* fewer columns than such a listing has */
+            if (strncmp(line, "total ", 6) == 0) return NULL;
+            return ec_remote_text(line, len);
+        }
+        if (dos && i == 2) *dir = at - start == 5 && strncmp(line + start, "<DIR>", 5) == 0;
+    }
+    while (at < len && line[at] == ' ') at++;
+    if (at >= len) return NULL;
+    return ec_remote_text(line + at, len - at);
+}
+
+static void ec_remote_entries_clear(ec_remote_state *r) {
+    for (size_t i = 0; i < r->count; i++) free(r->entry[i].name);
+    free(r->entry);
+    r->entry = NULL;
+    r->count = 0;
+    r->selected = -1;
+}
+
+static void ec_remote_entries_parse(ec_remote_state *r) {
+    const char *p = r->listing ? r->listing : "", *end = p + r->listed;
+    ec_remote_entries_clear(r);
+    while (p < end) {
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *e = nl ? nl : end;
+        bool dir = false;
+        char *name = ec_remote_line(p, (size_t)(e - p), &dir);
+        ec_remote_entry *more;
+        p = nl ? nl + 1 : end;
+        if (!name) continue;
+        more = strcmp(name, ".") && strcmp(name, "..") && !ec_upload_controls(name)
+                   ? (ec_remote_entry *)realloc(r->entry, (r->count + 1) * sizeof *more) : NULL;
+        if (more) {
+            r->entry = more;
+            r->entry[r->count].name = name;
+            r->entry[r->count].dir = dir;
+            r->count++;
+        } else free(name);
+    }
+}
+
+/* what curl prints of the listing, kept until it has ended */
+static void ec_remote_output(void *user, const char *bytes, size_t len, bool diagnostic) {
+    ec_remote_state *r = (ec_remote_state *)user;
+    if (diagnostic) return;
+    if (r->listed + len > EC_REMOTE_LISTING_MAX) len = r->listed < EC_REMOTE_LISTING_MAX ? EC_REMOTE_LISTING_MAX - r->listed : 0;
+    if (!len) return;
+    if (r->listed + len + 1 > r->listing_cap) {
+        size_t cap = r->listing_cap ? r->listing_cap : 4096;
+        char *bigger;
+        while (cap < r->listed + len + 1) cap *= 2;
+        bigger = (char *)realloc(r->listing, cap);
+        if (!bigger) return;
+        r->listing = bigger;
+        r->listing_cap = cap;
+    }
+    memcpy(r->listing + r->listed, bytes, len);
+    r->listed += len;
+    r->listing[r->listed] = 0;
+}
+
+/* curl as the account names it, or the system's; NULL when there is none */
+static char *ec_remote_program(const ec_ftp_account *account) {
+    return account->curl_path[0] ? ec_path_join("", account->curl_path) : ec_host_system_curl();
+}
+
+/* the private folder of the local copies is there */
+static bool ec_remote_folder(ec_app *a) {
+    ec_remote_state *r = &a->uploads.remote;
+    if (r->folder) return true;
+    r->folder = ec_host_private_temp_dir();
+    if (!r->folder) ec_app_statusf(a, "Could not make a private temporary folder for the files brought from the server.");
+    return r->folder != NULL;
+}
+
+/* a curl process of the account's: its credentials go in through its standard input, never on the command line */
+static struct ec_tool_process *ec_remote_start(ec_app *a, const ec_ftp_account *account, const char *const *argv) {
+    ec_remote_state *r = &a->uploads.remote;
+    char config[2 * (sizeof account->username + sizeof account->password) + 16];
+    size_t len = ec_upload_config(config, account);
+    struct ec_tool_process *child = ec_tool_host_start(argv, r->folder, EC_TOOL_FILTER, config, len, NULL, 0);
+    ec_upload_wipe(config, sizeof config);
+    return child;
+}
+
+/* "ftp://server:port/directory/name", without the credentials */
+static void ec_remote_address(const ec_ftp_account *account, const char *directory, const char *name, char *out, size_t cap) {
+    char *url = ec_upload_url(account, directory, name);
+    snprintf(out, cap, "%s", url ? url : "");
+    free(url);
+}
+
+void ec_remote_url(const ec_document *d, char *out, size_t cap) {
+    out[0] = 0;
+    if (d->remote) ec_remote_address(&d->remote->account, d->remote->directory, d->remote->name, out, cap);
+}
+
+/* the account and the subdirectory as the dialog gives them: NULL when they will do */
+static const char *ec_remote_checked(const ec_uploads *u) {
+    const char *error = ec_upload_validate(&u->account);
+    if (!error && !ec_upload_directory(u->remote.directory)) error = "Use a subdirectory without control characters or dot segments.";
+    return error;
+}
+
+/* a file name as it may be on the server: not empty, no path in it, no dot segment, no control character */
+static bool ec_remote_named(const char *name) {
+    return name[0] && !strchr(name, '/') && !strchr(name, '\\') && !ec_upload_controls(name) && !ec_upload_dot(name, strlen(name));
+}
+
+/* the document that is this remote file already, or -1 */
+static int ec_remote_opened(const ec_app *a, const char *directory, const char *name) {
+    const ec_ftp_account *account = &a->uploads.account;
+    for (int i = 0; i < a->count; i++) {
+        const ec_remote *info = a->docs[i].remote;
+        if (info && strcmp(info->account.server, account->server) == 0 && strcmp(info->account.port, account->port) == 0 &&
+            strcmp(info->account.username, account->username) == 0 && strcmp(info->directory, directory) == 0 && strcmp(info->name, name) == 0)
+            return i;
+    }
+    return -1;
+}
+
+static void ec_remote_list(ec_app *a) {
+    ec_uploads *u = &a->uploads;
+    ec_remote_state *r = &u->remote;
+    char *program = NULL, *url = NULL;
+    r->error = ec_remote_checked(u);
+    if (r->error || r->child) return;
+    if (!ec_remote_folder(a)) { r->error = "Could not make the folder of the local copies."; return; }
+    program = ec_remote_program(&u->account);
+    url = program ? ec_upload_url(&u->account, r->directory, "") : NULL;
+    if (!program) r->error = "curl was not found. Set its path in the FTP settings.";
+    else if (!url) r->error = "Out of memory.";
+    else {
+        const char *argv[] = { program, "--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=ftp",
+                               "--connect-timeout", "15", "--max-time", "60", "--ftp-skip-pasv-ip", "--url", url, "--config", "-",
+                               u->account.plain ? NULL : "--ssl-reqd", NULL };
+        r->child = ec_remote_start(a, &u->account, argv);
+        if (r->child) {
+            r->job = EC_REMOTE_JOB_LISTING;
+            r->cancel = r->stopping = false;
+            r->listed = 0;
+            ec_remote_entries_clear(r);
+            snprintf(r->note, sizeof r->note, "Listing %.140s...", url);
+        } else r->error = "Could not start curl.";
+    }
+    free(program);
+    free(url);
+}
+
+/* the directory above the one listed: the part before the last slash */
+static void ec_remote_up(ec_app *a) {
+    ec_remote_state *r = &a->uploads.remote;
+    size_t n = strlen(r->directory);
+    while (n && r->directory[n - 1] == '/') n--;
+    while (n && r->directory[n - 1] != '/') n--;
+    if (n) n--;                                    /* and past the slash before it */
+    r->directory[n] = 0;
+    r->error = NULL;
+    ec_remote_list(a);
+}
+
+/* a folder of the local copies' folder, for the copy number `number`; NULL when it could not be made */
+static char *ec_remote_copy_folder(ec_app *a, unsigned number) {
+    ec_remote_state *r = &a->uploads.remote;
+    char text[16];
+    char *sub;
+    if (!ec_remote_folder(a)) return NULL;
+    snprintf(text, sizeof text, "%u", number);
+    sub = ec_path_join(r->folder, text);
+    if (sub && !ec_host_make_dir(sub)) { free(sub); return NULL; }
+    return sub;
+}
+
+/* the copy a download brought, and its folder, when nothing was opened from them: gone */
+static void ec_remote_drop_download(ec_remote_state *r) {
+    if (r->target) ec_host_remove(r->target);
+    if (r->target_folder) ec_host_remove_dir(r->target_folder);
+    free(r->target);
+    free(r->target_folder);
+    r->target = r->target_folder = NULL;
+}
+
+/* the document takes the remote file: `copy` (the local copy, the document's from now on) is consumed */
+static bool ec_remote_attach(ec_app *a, ec_document *d, char *copy) {
+    ec_remote *info = (ec_remote *)calloc(1, sizeof *info);
+    if (!info) { free(copy); return false; }
+    info->account = a->uploads.account;
+    snprintf(info->directory, sizeof info->directory, "%s", a->uploads.remote.directory);
+    snprintf(info->name, sizeof info->name, "%s", a->uploads.remote.name);
+    info->copy = copy;
+    ec_remote_release(a, d);                        /* remote already: the file it was gives way */
+    d->remote = info;
+    return true;
+}
+
+void ec_remote_release(ec_app *a, ec_document *d) {
+    ec_remote *info = d->remote;
+    char *folder;
+    (void)a;
+    if (!info) return;
+    d->remote = NULL;
+    if (info->copy) {
+        folder = ec_path_parent(info->copy);        /* the folder was made for this copy alone */
+        ec_host_remove(info->copy);
+        if (folder) ec_host_remove_dir(folder);
+        free(folder);
+    }
+    free(info->copy);
+    ec_upload_wipe(info->account.password, sizeof info->account.password);
+    free(info);
+}
+
+static void ec_remote_download(ec_app *a) {
+    ec_uploads *u = &a->uploads;
+    ec_remote_state *r = &u->remote;
+    char *program = NULL, *url = NULL, *sub = NULL, *target = NULL;
+    int open;
+    if (r->child) return;
+    if (!ec_remote_named(r->name)) { r->error = "Give the name of the file on the server, or choose it from the list."; return; }
+    r->error = ec_remote_checked(u);
+    if (r->error) return;
+    open = ec_remote_opened(a, r->directory, r->name);
+    if (open >= 0) {                                /* it is open already: it is shown */
+        ec_app_activate(a, open);
+        r->error = NULL;
+        snprintf(r->note, sizeof r->note, "It is open already.");
+        if (r->close_after) r->open = false;
+        return;
+    }
+    ec_remote_drop_download(r);
+    sub = ec_remote_copy_folder(a, r->copies + 1);
+    program = sub ? ec_remote_program(&u->account) : NULL;
+    url = program ? ec_upload_url(&u->account, r->directory, r->name) : NULL;
+    target = url ? ec_path_join(sub, r->name) : NULL;
+    if (!target) r->error = !sub ? "The folder for the local copy could not be made." : !program ? "curl was not found. Set its path in the FTP settings." : "Out of memory.";
+    else {
+        const char *argv[] = { program, "--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=ftp",
+                               "--connect-timeout", "15", "--max-time", "300", "--ftp-skip-pasv-ip",
+                               "--output", target, "--url", url, "--config", "-", u->account.plain ? NULL : "--ssl-reqd", NULL };
+        r->child = ec_remote_start(a, &u->account, argv);
+        if (!r->child) { r->error = "Could not start curl."; free(target); }
+        else {
+            r->target = target;
+            r->target_folder = sub;
+            sub = target = NULL;
+            r->copies++;
+            r->job = EC_REMOTE_JOB_DOWNLOAD;
+            r->cancel = r->stopping = false;
+            r->error = NULL;
+            snprintf(r->note, sizeof r->note, "Downloading %.140s...", url);
+        }
+    }
+    free(target);
+    free(sub);
+    free(program);
+    free(url);
+}
+
+/* the listing came down: the list shows it */
+static void ec_remote_listed(ec_app *a, unsigned long code, bool cancel, char *text) {
+    ec_remote_state *r = &a->uploads.remote;
+    if (code) {
+        r->error = cancel ? "Canceled." : ec_remote_failed(r, "The directory could not be listed", code, text, 96);
+        ec_app_statusf(a, "%s", r->error);
+        return;
+    }
+    ec_remote_entries_parse(r);
+    if (!r->count) snprintf(r->note, sizeof r->note, "The directory is empty.");
+    else snprintf(r->note, sizeof r->note, r->count == 1 ? "1 entry." : "%lu entries.", (unsigned long)r->count);
+}
+
+/* the file came down: it is opened as a document of the server's */
+static void ec_remote_downloaded(ec_app *a, unsigned long code, bool cancel, char *text) {
+    ec_remote_state *r = &a->uploads.remote;
+    char address[EC_REMOTE_ADDRESS_MAX], err[160];
+    ec_enc enc = r->encoding > 0 && r->encoding <= EC_ENCODING_CHOICES ? ec_encoding_choices[r->encoding - 1] : (ec_enc)-1;
+    ec_document *d;
+    if (code) {
+        r->error = cancel ? "Canceled." : ec_remote_failed(r, "The file could not be downloaded", code, text, 96);
+        ec_app_statusf(a, "%s", r->error);
+        ec_remote_drop_download(r);
+        return;
+    }
+    err[0] = 0;
+    if (!ec_app_open_as(a, r->target, enc, err, sizeof err)) {
+        snprintf(r->why, sizeof r->why, "The file came down, but could not be opened: %s", err[0] ? err : "not enough memory");
+        r->error = r->why;
+        ec_app_statusf(a, "%s", r->why);
+        ec_remote_drop_download(r);
+        return;
+    }
+    d = &a->docs[a->active];
+    ec_remote_attach(a, d, r->target);              /* the copy is the document's now (out of memory: a document of the disk, on it) */
+    r->target = NULL;
+    free(r->target_folder);
+    r->target_folder = NULL;
+    if (d->remote) ec_remote_address(&d->remote->account, d->remote->directory, d->remote->name, address, sizeof address);
+    ec_app_statusf(a, "Opened %s", d->remote ? address : r->name);
+    r->error = NULL;
+    snprintf(r->note, sizeof r->note, "Opened %s.", r->name);
+    if (r->close_after) r->open = false;
+}
+
+/* Save As Remote was asked for: the document shown takes the local copy, and
+ * the upload follows from the save (the start of a frame: no interface is being drawn) */
+static void ec_remote_become(ec_app *a, ec_document *d) {
+    ec_uploads *u = &a->uploads;
+    ec_remote_state *r = &u->remote;
+    char *sub = NULL, *copy = NULL;
+    if (r->child) return;
+    if (!ec_remote_named(r->name)) { r->error = "Give the name the file has on the server."; return; }
+    r->error = ec_remote_checked(u);
+    if (r->error) return;
+    sub = ec_remote_copy_folder(a, r->copies + 1);
+    copy = sub ? ec_path_join(sub, r->name) : NULL;
+    if (!copy) r->error = sub ? "Out of memory." : "The folder for the local copy could not be made.";
+    else if (!ec_remote_attach(a, d, copy)) r->error = "Out of memory.";
+    else if (ec_app_save_to(a, (int)(d - a->docs), d->remote->copy)) {
+        r->copies++;
+        r->error = NULL;
+        if (r->close_after) r->open = false;
+    } else {
+        ec_remote_release(a, d);
+        r->error = "The document could not be written as its local copy.";
+    }
+    free(sub);
+}
+
+static void ec_remote_pending(cui_ctx *ui, ec_app *a) {
+    ec_uploads *u = &a->uploads;
+    ec_remote_state *r = &u->remote;
+    char text[96];
+    if (r->save_asked) {
+        ec_document *d = a->active >= 0 && a->active < a->count ? &a->docs[a->active] : NULL;
+        r->save_asked = false;
+        if (d) ec_remote_become(a, d);
+    }
+    if (r->child) {
+        unsigned long code = 0;
+        if (!ec_tool_host_poll(r->child, r->job == EC_REMOTE_JOB_LISTING ? ec_remote_output : NULL, r, &code)) {
+            if (r->cancel && !r->stopping) { ec_tool_host_stop(r->child); r->stopping = true; }
+            cui_request_wakeup(ui, 0.05f);
+        } else {
+            int job = r->job;
+            bool cancel = r->cancel;
+            ec_tool_host_free(r->child);
+            r->child = NULL;
+            r->job = EC_REMOTE_JOB_NONE;
+            r->cancel = r->stopping = false;
+            r->note[0] = 0;
+            if (job == EC_REMOTE_JOB_LISTING) ec_remote_listed(a, code, cancel, text);
+            else ec_remote_downloaded(a, code, cancel, text);
+        }
+    }
+    for (int i = 0; i < EC_REMOTE_JOBS_MAX; i++) {  /* the uploads of Saves */
+        ec_remote_save *save = &r->saves[i];
+        unsigned long code = 0;
+        if (!save->child) continue;
+        if (!ec_tool_host_poll(save->child, NULL, NULL, &code)) { cui_request_wakeup(ui, 0.05f); continue; }
+        ec_tool_host_free(save->child);
+        save->child = NULL;
+        if (code) ec_app_statusf(a, "%s was saved on this computer, but not on the server: %s.", save->name,
+                                 save->stopping ? "canceled" : ec_remote_reason(code, text, sizeof text));
+        else ec_app_statusf(a, "Saved %s to %s.", save->name, save->url);
+        ec_host_remove(save->snapshot);
+        free(save->snapshot);
+        free(save->url);
+        free(save->name);
+        save->snapshot = save->url = save->name = NULL;
+        save->stopping = false;
+    }
+}
+
+/* the transfers going on are stopped; when the application ends, what they used is let go of too */
+static void ec_remote_stop_everything(ec_app *a, bool freeing) {
+    ec_remote_state *r = &a->uploads.remote;
+    if (r->child) {
+        ec_tool_host_stop(r->child);
+        if (freeing) { ec_tool_host_free(r->child); r->child = NULL; }
+    }
+    for (int i = 0; i < EC_REMOTE_JOBS_MAX; i++) {
+        ec_remote_save *save = &r->saves[i];
+        if (!save->child) continue;
+        ec_tool_host_stop(save->child);
+        save->stopping = true;
+        if (!freeing) continue;
+        ec_tool_host_free(save->child);
+        save->child = NULL;
+        ec_host_remove(save->snapshot);
+        free(save->snapshot);
+        free(save->url);
+        free(save->name);
+        save->snapshot = save->url = save->name = NULL;
+    }
+    if (!freeing) return;
+    ec_remote_entries_clear(r);
+    free(r->listing);
+    ec_remote_drop_download(r);
+    if (r->folder) ec_host_remove_dir(r->folder);
+    free(r->folder);
+    r->listing = r->folder = NULL;
+    r->listing_cap = r->listed = 0;
+}
+
+static void ec_remote_dialog(cui_ctx *ui, ec_app *a) {
+    ec_uploads *u = &a->uploads;
+    ec_remote_state *r = &u->remote;
+    ec_document *d = a->active >= 0 && a->active < a->count ? &a->docs[a->active] : NULL;
+    bool busy = r->child != NULL;
+    int first = 0, last = -1;
+    cui_dialog(ui, r->saving ? "Save As Remote File" : "Open Remote File", &r->open, .width = 640, .persistent = busy, .no_close_button = busy) {
+        cui_push_id_int(ui, (int)r->generation);
+        ec_upload_summary(ui, &u->account);
+        cui_row(ui, .gap = 8) {
+            int changed = cui_input(ui, "remote directory", r->directory, sizeof r->directory, .label = "Subdirectory", .placeholder = "Server login directory",
+                                    .width = CUI_FILL, .disabled = busy);
+            if (changed & CUI_CHANGED) r->error = NULL;
+            if (cui_button(ui, "Up", .disabled = busy || !r->directory[0])) ec_remote_up(a);
+            if (cui_button(ui, "Connect", .disabled = busy)) ec_remote_list(a);
+        }
+        cui_label(ui, "Files");
+        cui_virtual_list_begin(ui, "remote files", (int)r->count, 30, (cui_size){ CUI_SIZE_FIXED, 150 }, &first, &last);   /* five rows: the dialog has to fit a small window */
+        for (int i = first > 0 ? first : 0; i < (int)r->count && i <= last; i++) {
+            char title[320];
+            snprintf(title, sizeof title, "%.300s%s", r->entry[i].name, r->entry[i].dir ? "/" : "");
+            if (!cui_list_item(ui, title, .selected = i == r->selected) || busy) continue;
+            if (!r->entry[i].dir) {                 /* chosen: its name is the file name */
+                r->selected = i;
+                snprintf(r->name, sizeof r->name, "%s", r->entry[i].name);
+                r->error = NULL;
+            } else {                                /* a directory: it is listed */
+                size_t n = strlen(r->directory);
+                if (n + 1 + strlen(r->entry[i].name) < sizeof r->directory) {
+                    if (n && r->directory[n - 1] != '/') r->directory[n++] = '/';
+                    snprintf(r->directory + n, sizeof r->directory - n, "%s", r->entry[i].name);
+                    ec_remote_list(a);
+                }
+                break;                              /* the entries there were are let go of */
+            }
+        }
+        cui_virtual_list_end(ui);
+        int named = cui_input(ui, "remote name", r->name, sizeof r->name, .label = "File name", .width = CUI_FILL, .disabled = busy);
+        if (named & CUI_CHANGED) { r->error = NULL; r->selected = -1; }
+        if (!r->saving) {
+            const char *encodings[EC_ENCODING_CHOICES + 1];
+            encodings[0] = "Automatic";
+            for (int i = 0; i < EC_ENCODING_CHOICES; i++) encodings[i + 1] = ec_enc_name(ec_encoding_choices[i]);
+            cui_select(ui, "remote encoding", encodings, EC_ENCODING_CHOICES + 1, &r->encoding, .label = "Encoding", .width = CUI_FILL);
+        }
+        cui_checkbox(ui, "Close dialog box after transfer", &r->close_after);
+        if (r->error) cui_text(ui, r->error, .color = CUI_COLOR_DANGER);
+        else if (r->note[0]) cui_text(ui, r->note, .color = CUI_COLOR_TEXT_MUTED);
+        cui_dialog_footer(ui) {
+            if (busy) { if (cui_button(ui, "Cancel Transfer", .disabled = r->cancel)) r->cancel = true; }
+            if (cui_button(ui, "Setting", .disabled = busy)) ec_uploads_open_settings(a);
+            if (!busy && cui_button(ui, "Close")) r->open = false;
+            if (cui_button(ui, r->saving ? "Save" : "Open", .variant = CUI_BUTTON_PRIMARY, .disabled = busy || (r->saving && !d))) {
+                if (r->saving) r->save_asked = true;  /* the document changes: when the next frame begins */
+                else ec_remote_download(a);
+            }
+        }
+        cui_pop_id(ui);
+    }
+    if (r->open && (busy || r->save_asked)) cui_request_wakeup(ui, 0);
+}
+
+void ec_uploads_open_remote(ec_app *a, bool saving) {
+    ec_uploads *u = &a->uploads;
+    ec_remote_state *r = &u->remote;
+    ec_document *d = a->active >= 0 && a->active < a->count ? &a->docs[a->active] : NULL;
+    if (r->open || u->open || u->settings_open || u->running) return;
+    if (saving && !d) { ec_app_statusf(a, "There is no document to save on the server."); return; }
+    r->saving = saving;
+    r->generation++;
+    r->error = NULL;
+    r->note[0] = 0;
+    r->name[0] = 0;
+    ec_remote_entries_clear(r);
+    snprintf(r->directory, sizeof r->directory, "%s", u->account.directory);
+    r->close_after = true;
+    r->save_asked = false;
+    r->open = true;
+}
+
+void ec_uploads_disconnect(ec_app *a) {
+    ec_uploads *u = &a->uploads;
+    ec_remote_state *r = &u->remote;
+    bool going = u->running;
+    if (u->running) u->cancel = true;
+    if (r->child) { r->cancel = r->stopping = true; ec_tool_host_stop(r->child); going = true; }
+    for (int i = 0; i < EC_REMOTE_JOBS_MAX; i++) {
+        ec_remote_save *save = &r->saves[i];
+        if (!save->child) continue;
+        save->stopping = true;
+        ec_tool_host_stop(save->child);
+        going = true;
+    }
+    ec_app_statusf(a, "%s", going ? "Disconnected: the transfers going on are stopped. No connection is kept open between transfers."
+                                  : "There is no FTP connection to close: each transfer opens its own, and closes it.");
+}
+
+bool ec_uploads_remote_busy(const ec_app *a) {
+    const ec_remote_state *r = &a->uploads.remote;
+    if (r->child) return true;
+    for (int i = 0; i < EC_REMOTE_JOBS_MAX; i++) if (r->saves[i].child) return true;
+    return false;
+}
+
+void ec_uploads_save_remote(ec_app *a, ec_document *d) {
+    ec_uploads *u = &a->uploads;
+    ec_remote_state *r = &u->remote;
+    const ec_remote *info = d->remote;
+    ec_remote_save *save = NULL;
+    const char *error;
+    char *text = NULL, *program = NULL, *url = NULL, *snapshot = NULL, number[32];
+    size_t len = 0;
+    FILE *file;
+    int slot;
+    if (!info || !info->copy || !d->doc.path || strcmp(d->doc.path, info->copy) != 0) return;
+    for (slot = 0; slot < EC_REMOTE_JOBS_MAX; slot++) if (!r->saves[slot].child) { save = &r->saves[slot]; break; }
+    if (!save) { ec_app_statusf(a, "%s was saved on this computer. Too many uploads go on to start another: save again when one has ended.", info->name); return; }
+    error = ec_upload_validate(&info->account);
+    if (error) { ec_app_statusf(a, "%s was saved on this computer, not on the server: %s", info->name, error); return; }
+    if (!ec_remote_folder(a)) { ec_app_statusf(a, "%s was saved on this computer, not on the server.", info->name); return; }
+    snprintf(number, sizeof number, "save-%d.tmp", slot);
+    snapshot = ec_path_join(r->folder, number);
+    text = ec_saved_text(d, &len);
+    program = ec_remote_program(&info->account);
+    url = ec_upload_url(&info->account, info->directory, info->name);
+    file = snapshot ? ec_host_open_write(snapshot) : NULL;
+    bool ok = text && program && url && file && fwrite(text, 1, len, file) == len;
+    if (file && fclose(file) != 0) ok = false;
+    if (ok) {                                       /* the copy may change while the upload goes on: what was saved is uploaded */
+        const char *argv[] = { program, "--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=ftp",
+                               "--connect-timeout", "15", "--max-time", "300", "--ftp-skip-pasv-ip", "--upload-file", snapshot,
+                               "--url", url, "--config", "-", info->account.plain ? NULL : "--ssl-reqd", NULL };
+        save->child = ec_remote_start(a, &info->account, argv);
+        ok = save->child != NULL;
+    }
+    if (ok) {
+        save->snapshot = snapshot;
+        save->url = url;
+        save->name = ec_path_join("", info->name);
+        save->stopping = false;
+        ec_app_statusf(a, "Saving %s to %s...", info->name, url);
+    } else {
+        if (snapshot) ec_host_remove(snapshot);
+        ec_app_statusf(a, "%s was saved on this computer, not on the server: %s", info->name, program ? "the upload could not be started" : "curl was not found. Set its path in the FTP settings.");
+    }
+    free(text);
+    free(program);
+    if (!ok) { free(snapshot); free(url); }
 }

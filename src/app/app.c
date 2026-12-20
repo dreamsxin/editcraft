@@ -62,6 +62,7 @@ static bool ec_view_is_new(const ec_app *a, int index) {
 static void ec_relink(ec_app *a) {
     for (int i = 0; i < a->count; i++) {
         a->docs[i].view.doc = &a->docs[i].doc;
+        a->docs[i].other.doc = &a->docs[i].doc;   /* the other pane's view, when the window is split */
         a->docs[i].lex.doc = &a->docs[i].doc;    /* what the lexer remembered is still true of the same text */
     }
 }
@@ -100,7 +101,7 @@ static void ec_take_type_options(ec_document *d) {
     }
 }
 
-static void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
+void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
     ec_view_init(v, d);
     ec_view_set_virtual_space(v, a->allow_virtual_space);
     v->fixed_column_paste = a->fixed_column_paste;
@@ -112,16 +113,17 @@ static void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 /* the dialogs a command opens (step 1 of a frame), by the flags they set */
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
-    return a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->go_line_open || o->go_column_open
-        || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open
+    return a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
+        || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open || a->print.dialog
         || a->winlist.open || a->datetime.open || a->help.open || a->directories.open || a->cliptext.dialog || ec_uploads_dialog_open(a) ||
-        a->ask == EC_ASK_RELOAD_WORKSPACE || ec_user_tools_dialog_open(a) || ec_filechanges_dialog_open(a);
+        a->ask == EC_ASK_RELOAD_WORKSPACE || ec_user_tools_dialog_open(a) || ec_filechanges_dialog_open(a) || ec_record_dialog_open(a);
 }
 
 void ec_app_activate(ec_app *a, int index) {
     if (index < 0 || index >= a->count || index == a->active) return;
     a->last_active = a->active;
     a->active = index;
+    a->split_placing.on = a->split_placing.dragging = false;   /* a bar placed in the document left is placed no more */
 }
 
 /* where an index into the documents points once the tab `from` has moved to `to` */
@@ -281,6 +283,7 @@ static bool ec_attach(ec_app *a, ec_doc *doc) {
     else {
         ec_view_clip_cancel(&d->view);
         ec_view_rows_free(&d->view);
+        ec_split_end(d);
         ec_doc_free(&d->doc);
         ec_lex_cache_free(&d->lex);
     }
@@ -338,24 +341,35 @@ bool ec_app_load_file(ec_doc *doc, const char *path, ec_enc enc, char *error, si
     return true;
 }
 
-bool ec_app_open(ec_app *a, const char *path) {
+/* A file is read and joins the open ones. `recent`: it goes among the recent
+ * files, which the local copy of a remote file does not. */
+static bool ec_open_file(ec_app *a, const char *path, ec_enc enc, bool recent, char *error, size_t cap) {
     ec_doc doc;
     char err[200];
     if (!path || !*path) return false;
     memset(&doc, 0, sizeof doc);
     ec_doc_init(&doc);
     ec_filechange_sample baseline = ec_host_filechange_probe(path, false);
-    if (!ec_app_load_file(&doc, path, (ec_enc)-1, err, sizeof err)) {
+    if (!ec_app_load_file(&doc, path, enc, err, sizeof err)) {
         ec_doc_free(&doc);
-        ec_app_statusf(a, "%s", err);
+        if (error && cap) snprintf(error, cap, "%s", err);
+        else ec_app_statusf(a, "%s", err);
         return false;
     }
     uint64_t before = a->next_document_serial;
-    if (!ec_attach(a, &doc)) { ec_doc_free(&doc); return false; }
+    if (!ec_attach(a, &doc)) {
+        ec_doc_free(&doc);
+        if (error && cap) snprintf(error, cap, "The document could not be opened.");
+        return false;
+    }
     if (a->next_document_serial != before) ec_filechanges_set_baseline(&a->docs[a->active], baseline);
-    ec_app_set_recent(a, path);
+    if (recent) ec_app_set_recent(a, path);
     return true;
 }
+
+bool ec_app_open(ec_app *a, const char *path) { return ec_open_file(a, path, (ec_enc)-1, true, NULL, 0); }
+
+bool ec_app_open_as(ec_app *a, const char *path, ec_enc enc, char *error, size_t cap) { return ec_open_file(a, path, enc, false, error, cap); }
 
 /* The text Save writes for the document: its own, or with a line break where
  * every row but the last of a wrapped line ends (Word Wrap Options > Save
@@ -388,7 +402,9 @@ char *ec_saved_text(const ec_document *d, size_t *len) {
     return text;
 }
 
-static bool ec_save_to(ec_app *a, int index, const char *path) {
+/* The text Save writes goes to `path`, which the document takes as its file
+ * from now on: what Save does, and Save As once a file was chosen. */
+bool ec_app_save_to(ec_app *a, int index, const char *path) {
     ec_document *d = ec_doc_at(a, index);
     char err[200];
     size_t len;
@@ -404,8 +420,11 @@ static bool ec_save_to(ec_app *a, int index, const char *path) {
     }
     ec_filechanges_document_stamp(d);
     ec_document_stamp(d);
-    ec_app_set_recent(a, d->doc.path);
+    bool remote = d->remote && d->remote->copy && d->doc.path && ec_host_filechange_same_path(d->doc.path, d->remote->copy);
+    if (d->remote && !remote) ec_remote_release(a, d); /* Save As to a file of the disk: the document is the server's no longer */
+    if (!d->remote) ec_app_set_recent(a, d->doc.path);
     ec_app_statusf(a, "Saved %s", d->doc.name);
+    if (remote) ec_uploads_save_remote(a, d);         /* a file of the server: the copy was written, and goes up */
     return true;
 }
 
@@ -418,8 +437,8 @@ static bool ec_save_document(ec_app *a, int index, bool ask_name, bool can_promp
         if (!a->pick_file || !a->pick_file(a, true, buffer, sizeof buffer) || !buffer[0]) return false;
         path = buffer;
     }
-    if (!ec_filechanges_before_save(a, index, path, can_prompt ? ec_save_to : NULL)) return false;
-    return ec_save_to(a, index, path);
+    if (!ec_filechanges_before_save(a, index, path, can_prompt ? ec_app_save_to : NULL)) return false;
+    return ec_app_save_to(a, index, path);
 }
 
 bool ec_app_save(ec_app *a, int index) { return ec_save_document(a, index, false, false); }
@@ -488,6 +507,11 @@ bool ec_app_rename(ec_app *a, int index, const char *name, char *err, size_t cap
     snprintf(was, sizeof was, "%s", d->doc.path);
     if (!ec_host_rename(was, to)) { snprintf(err, cap, "The file could not be renamed. Another program may have it open."); return false; }
     ec_doc_set_path(&d->doc, to);                   /* the text and its changes stay; the next save writes the new file */
+    if (d->remote) {                                /* a file of the server: from now on it is saved under the new name there */
+        free(d->remote->copy);
+        d->remote->copy = ec_path_join("", to);
+        snprintf(d->remote->name, sizeof d->remote->name, "%s", d->doc.name ? d->doc.name : to);
+    }
     ec_document_stamp(d);
     ec_recent_rename(a, was, to);
     ec_app_statusf(a, "Renamed as %s", d->doc.name ? d->doc.name : to);
@@ -502,12 +526,16 @@ bool ec_app_delete_file(ec_app *a, int index) {
     if (!d || !d->doc.path) { ec_status(a, "The document has no file: there is nothing to delete."); return false; }
     snprintf(path, sizeof path, "%s", d->doc.path);
     snprintf(name, sizeof name, "%s", d->doc.name ? d->doc.name : d->doc.path);
+    bool remote = d->remote != NULL;                /* read before the document closes */
     if (!ec_host_remove(path)) { ec_status(a, "The file could not be deleted. Another program may have it open, or it is read-only."); return false; }
     a->ask_target = index;
     a->discard = index;                             /* closed without a question: its file is gone */
     ec_close_scope(a, EC_ASK_CLOSE);
-    ec_recent_remove(a, path);
-    ec_app_statusf(a, "Deleted %s", name);
+    if (remote) ec_app_statusf(a, "Deleted the local copy of %s; the file on the server stays", name);   /* what was deleted is the copy */
+    else {
+        ec_recent_remove(a, path);
+        ec_app_statusf(a, "Deleted %s", name);
+    }
     return true;
 }
 
@@ -528,6 +556,13 @@ bool ec_reload_file(ec_app *a, int index, ec_enc enc) {
     anchor = d->view.anchor;
     ec_view_clip_cancel(&d->view);
     ec_view_rows_free(&d->view);                    /* the rows were of the old text */
+    if (d->split) {                                /* the other pane's view stays: its place is kept inside the new text */
+        ec_view_rows_free(&d->other);
+        d->other.doc = &d->doc;
+        if (d->other.caret > doc.len) d->other.caret = doc.len;
+        if (d->other.anchor > doc.len) d->other.anchor = doc.len;
+        if (d->other.virtual_pos > doc.len) d->other.virtual_pos = d->other.caret, d->other.virtual_cells = 0;
+    }
     ec_doc_free(&d->doc);
     ec_lex_cache_free(&d->lex);                      /* the text is new: nothing of it is known */
     d->doc = doc;
@@ -557,8 +592,10 @@ static void ec_close_now(ec_app *a, int index) {
     ec_remember_place(a, d);
     ec_view_clip_cancel(&d->view);
     ec_view_rows_free(&d->view);
+    ec_split_end(d);
     ec_doc_free(&d->doc);
     ec_lex_cache_free(&d->lex);
+    ec_remote_release(a, d);                        /* a file of the server: its local copy goes */
     memmove(&a->docs[index], &a->docs[index + 1], (size_t)(a->count - index - 1) * sizeof(ec_document));
     a->count--;
     ec_relink(a);
@@ -653,6 +690,24 @@ bool ec_app_close_requested(ec_app *a) {
     (void)a;
     ec_app_post_command(EC_FILE_EXIT);             /* runs when the next frame begins: it asks, and closes the window when every document is answered for */
     return false;
+}
+
+bool ec_app_open_url(ec_app *a, const char *text, size_t len) {
+    char url[1200];
+    size_t at = 0;
+    bool www, mail;
+    if (!text || !len || len >= sizeof url - 8) return false;
+    www = len > 3 && text[3] == '.' && (text[0] | 32) == 'w' && (text[1] | 32) == 'w' && (text[2] | 32) == 'w';
+    mail = !www && memchr(text, '@', len) && !memchr(text, ':', len);
+    if (www || mail) {                               /* www.… gets its scheme, an address its mailto: */
+        memcpy(url, www ? "http://" : "mailto:", 7);
+        at = 7;
+    }
+    memcpy(url + at, text, len);
+    url[at + len] = 0;
+    if (!a->open_url) { ec_status(a, "Web addresses cannot be opened from here."); return false; }
+    a->open_url(a, url);
+    return true;
 }
 
 static bool ec_save_all(ec_app *a) {
@@ -817,6 +872,7 @@ bool ec_app_run(ec_app *a, int cmd) {
         ec_status(a, "This command requires a regular selection or caret. Press Esc to clear the column selection.");
         return false;
     }
+    if (ec_hex_blocks(a, cmd)) { ec_status(a, "The document is shown as its bytes (Hex Viewer): this command waits for its text."); return false; }
     if (cmd == EC_SEARCH_FIND || cmd == EC_SEARCH_REPLACE) {
         a->find_files.show = false;
         if (v) ec_view_column_clear(v);
@@ -834,16 +890,36 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_FILE_FTP_UPLOAD: ec_uploads_open_current(a); break;
     case EC_FILE_FTP_UPLOAD_ALL: ec_uploads_open_all(a); break;
     case EC_FILE_FTP_SETTINGS: ec_uploads_open_settings(a); break;
+    case EC_FILE_FTP_OPEN_REMOTE: ec_uploads_open_remote(a, false); break;      /* the Open Remote File dialog (uploads.c) */
+    case EC_FILE_FTP_SAVE_AS_REMOTE: ec_uploads_open_remote(a, true); break;    /* Save As Remote File */
+    case EC_FILE_FTP_DISCONNECT: ec_uploads_disconnect(a); break;
     case EC_FILE_EXPORT_WORKSPACE: case EC_FILE_IMPORT_WORKSPACE: case EC_FILE_RELOAD_WORKSPACE:
         return ec_workspace_session_command(a, cmd);
     case EC_TOOLS_SET_DIRECTORIES: ec_directories_open(a); break;
     case EC_TOOLS_CONFIGURE_USER_TOOLS: ec_user_tools_open(a); break;
     case EC_VIEW_USER_TOOLBAR: a->show_user_toolbar = !a->show_user_toolbar; break;
     case EC_TOOLS_PREFERENCES: ec_preferences_open(a); break;
+    case EC_FILE_PRINT: ec_print_open(a); break;                      /* File > Print: the dialog (print.c) */
+    case EC_FILE_PRINT_PREVIEW: ec_print_preview_toggle(a); break;
+    case EC_FILE_PRINT_SETUP: ec_preferences_open_print(a); break;    /* as in EditPlus: the Print page of the Preferences */
+    case EC_FILE_PRINT_DIRECT: ec_print_start(a, a->active, 1, INT_MAX, 1, NULL, false); break;
+    case EC_FILE_PRINT_ALL: ec_print_start(a, -1, 1, INT_MAX, 1, NULL, false); break;
+    case EC_VIEW_PRINTER_MIRROR:
+        a->prefs.print.mirror = !a->prefs.print.mirror;
+        ec_app_statusf(a, "Printer font mirrors screen font: %s", a->prefs.print.mirror ? "on" : "off");
+        break;
+    case EC_VIEW_PRINTER_FONT: ec_set_font_open(a, true); break;      /* View > Printer Font > Set Printer Font */
+    /* Tools > Record (record.c). The file dialogs of Export and Import open here, at the start of a frame */
+    case EC_TOOLS_RECORD: ec_record_toggle(a); break;
+    case EC_TOOLS_RECORD_EXPORT: ec_record_export(a); break;
+    case EC_TOOLS_RECORD_IMPORT: ec_record_import(a); break;
+    case EC_TOOLS_RECORD_PLAYBACK: ec_record_play(a, 1, false); break;
+    case EC_TOOLS_RECORD_PLAYBACK_MULTIPLE: ec_record_ask_open(a); break;
+    case EC_TOOLS_RECORD_VIEW: ec_record_view_open(a); break;
     case EC_VIEW_GO_SIDE_PANEL: {
         cui_id focused = ec_ui ? cui_focused_id(ec_ui) : 0;
         bool in_side = focused && (ec_side_has_input(ec_ui, a) || focused == a->cliptext.library_selector ||
-            focused == cui_make_id(ec_ui, "directory path") || focused == cui_make_id(ec_ui, "directory filter") ||
+            focused == cui_make_id(ec_ui, "directory path") || focused == ec_side_filter_id(ec_ui, a) ||
             focused == cui_make_id(ec_ui, "function filter") || focused == cui_make_id(ec_ui, "cliptext library path"));
         if (d && a->side.show && in_side) a->editor_focus_request = true;
         else ec_side_command(a, cmd);
@@ -851,6 +927,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     }
     case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_GO_CLIPTEXT_LIST: case EC_VIEW_DIRECTORY_WINDOW:
     case EC_VIEW_FUNCTION_LIST: case EC_SEARCH_GO_FUNCTION_LIST:
+    case EC_VIEW_GO_DRIVE_LIST: case EC_VIEW_GO_CUSTOM_FILTER:
         ec_side_command(a, cmd); break;
     case EC_SEARCH_NEXT_FUNCTION: case EC_SEARCH_PREV_FUNCTION: case EC_DOC_FUNCTION_PATTERN:
         if (!d) return false;
@@ -934,8 +1011,9 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_REDO: done = v && ec_view_redo(v); break;
     case EC_EDIT_UNDO_ALL: for (; v && ec_doc_can_undo(&d->doc);) ec_view_undo(v); break;
     case EC_EDIT_REDO_ALL: for (; v && ec_doc_can_redo(&d->doc);) ec_view_redo(v); break;
-    case EC_EDIT_CUT: done = v && ec_view_cut(v); break;
-    case EC_EDIT_COPY: done = v && ec_view_copy(v); break;
+    /* With nothing selected, Copy and Cut take the current line, unless Copy on Selection Only is on */
+    case EC_EDIT_CUT: done = v && (ec_view_cut(v) || (!a->copy_on_selection_only && ec_view_cut_line(v))); break;
+    case EC_EDIT_COPY: done = v && (ec_view_copy(v) || (!a->copy_on_selection_only && ec_view_copy_line(v))); break;
     case EC_EDIT_CUT_APPEND: done = v && ec_view_cut_append(v); break;
     case EC_EDIT_COPY_APPEND: done = v && ec_view_copy_append(v); break;
     case EC_EDIT_CUT_MARKED_LINES: done = v && ec_view_cut_marked_lines(v); break;
@@ -1014,6 +1092,34 @@ bool ec_app_run(ec_app *a, int cmd) {
         a->allow_virtual_space = !a->allow_virtual_space;
         for (int i = 0; i < a->count; i++) ec_view_set_virtual_space(&a->docs[i].view, a->allow_virtual_space);
         break;
+    case EC_EDIT_INSERT_PAGE_BREAK:                     /* EditPlus: the page break is the character ASCII 12 */
+        done = v && ec_view_type(v, "\f", 1);
+        if (done) ec_status(a, "Page break inserted.");
+        break;
+    case EC_EDIT_SUGGEST_DOCUMENT: ec_suggest_command(a, 0); break;
+    case EC_EDIT_HEX_VIEWER: ec_hex_toggle(a); break;
+    case EC_EDIT_SUGGEST_OPEN_FILES: ec_suggest_command(a, 1); break;
+    case EC_EDIT_LOCK_INSERT_MODE:
+        a->lock_insert = !a->lock_insert;
+        if (a->lock_insert) for (int i = 0; i < a->count; i++) a->docs[i].view.overtype = false;
+        ec_app_statusf(a, a->lock_insert ? "Insert mode locked: the Insert key does not switch to overtype." : "Insert mode unlocked.");
+        break;
+    case EC_EDIT_ALLOW_DRAG_DROP:
+        a->allow_drag_drop = !a->allow_drag_drop;
+        ec_app_statusf(a, "Drag & drop %s.", a->allow_drag_drop ? "on: the selection can be dragged" : "off");
+        break;
+    case EC_EDIT_COPY_ON_MOUSE_SELECT:
+        a->copy_on_mouse_select = !a->copy_on_mouse_select;
+        ec_app_statusf(a, "Copy on Mouse Select %s.", a->copy_on_mouse_select ? "on" : "off");
+        break;
+    case EC_EDIT_PASTE_ON_RIGHT_CLICK:
+        a->paste_on_right_click = !a->paste_on_right_click;
+        ec_app_statusf(a, "Paste on Right Click %s.", a->paste_on_right_click ? "on" : "off");
+        break;
+    case EC_EDIT_COPY_ON_SELECTION_ONLY:
+        a->copy_on_selection_only = !a->copy_on_selection_only;
+        ec_app_statusf(a, "Copy on Selection Only %s.", a->copy_on_selection_only ? "on: Copy and Cut need a selection" : "off: with nothing selected they take the line");
+        break;
     case EC_EDIT_FILL_SELECTION: {
         size_t first, last;
         int left, right;
@@ -1071,6 +1177,23 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
     case EC_SEARCH_MATCH_TAG: done = d && ec_view_match_tag(&d->view); if (!done) ec_app_statusf(a, "No tag to match here."); break;
     case EC_SEARCH_SELECT_TAG: done = d && ec_view_select_tag(&d->view); if (!done) ec_app_statusf(a, "No tag to match here."); break;
+    case EC_SEARCH_GO_URL:
+        /* the URL the caret is in, else the next one, round the document: it
+         * is selected and opened. Pressed again it goes on to the next one,
+         * not back to the one it just opened, whose end the caret is at */
+        if (d) {
+            size_t pos, n, from, to;
+            ec_view_sel(&d->view, &from, &to);
+            from = ec_view_has_sel(&d->view) && to < d->doc.len ? to + 1 : v->caret;
+            if (ec_doc_find_url(&d->doc, from, true, &pos, &n)) {
+                char *url = ec_doc_slice(&d->doc, pos, pos + n);
+                ec_view_select(&d->view, pos, pos + n);
+                ec_view_ensure_visible(&d->view);
+                done = url && ec_app_open_url(a, url, n);
+                free(url);
+            } else ec_status(a, "There is no URL or e-mail address in the document.");
+        }
+        break;
     case EC_SEARCH_MARKER_TOGGLE:
         if (d) {
             bool on = ec_doc_marker_toggle(&d->doc, ec_view_caret_line(v));
@@ -1123,6 +1246,21 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_VIEW_ZOOM_CTRL_WHEEL: a->zoom_ctrl_wheel = !a->zoom_ctrl_wheel; break;
     case EC_VIEW_SYNTAX_HIGHLIGHTING: a->show_syntax = !a->show_syntax; ec_app_statusf(a, "Syntax highlighting %s.", a->show_syntax ? "on" : "off"); break;
     case EC_VIEW_BRACE_HIGHLIGHTING: a->show_brace = !a->show_brace; ec_app_statusf(a, "Brace highlighting %s.", a->show_brace ? "on" : "off"); break;
+    case EC_VIEW_URL_HIGHLIGHTING: a->show_url = !a->show_url; ec_app_statusf(a, "URL highlighting %s.", a->show_url ? "on" : "off"); break;
+    case EC_VIEW_WORD_HIGHLIGHTING: a->show_word = !a->show_word; ec_app_statusf(a, "Word highlighting %s.", a->show_word ? "on" : "off"); break;
+    case EC_VIEW_INDENT_GUIDE: a->show_indent_guide = !a->show_indent_guide; ec_app_statusf(a, "Indent guide %s.", a->show_indent_guide ? "on" : "off"); break;
+    case EC_VIEW_FOLDING_USE: ec_folding_run(a, EC_FOLD_USE); break;                 /* View > Code Folding (folding.c) */
+    case EC_VIEW_FOLDING_COLLAPSE: ec_folding_run(a, EC_FOLD_COLLAPSE); break;
+    case EC_VIEW_FOLDING_EXPAND: ec_folding_run(a, EC_FOLD_EXPAND); break;
+    case EC_VIEW_FOLDING_TOGGLE: ec_folding_run(a, EC_FOLD_TOGGLE); break;
+    case EC_VIEW_FOLDING_COLLAPSE_LEVEL: ec_folding_run(a, EC_FOLD_COLLAPSE_LEVEL); break;
+    case EC_VIEW_FOLDING_EXPAND_LEVEL: ec_folding_run(a, EC_FOLD_EXPAND_LEVEL); break;
+    case EC_VIEW_FOLDING_COLLAPSE_ALL: ec_folding_run(a, EC_FOLD_COLLAPSE_ALL); break;
+    case EC_VIEW_FOLDING_EXPAND_ALL: ec_folding_run(a, EC_FOLD_EXPAND_ALL); break;
+    case EC_VIEW_BROWSER_TOOLBAR: a->show_browser_toolbar = !a->show_browser_toolbar; break;
+    case EC_VIEW_IN_BROWSER: case EC_VIEW_IN_BROWSER_2: case EC_VIEW_IN_BROWSER_3: case EC_VIEW_IN_BROWSER_4:
+        ec_view_in_browser(a, cmd - EC_VIEW_IN_BROWSER);
+        break;
     case EC_VIEW_WS_TABS: a->show_ws_tabs = !a->show_ws_tabs; break;
     case EC_VIEW_WS_SPACES: a->show_ws_spaces = !a->show_ws_spaces; break;
     case EC_VIEW_WS_LINE_BREAK: a->show_ws_break = !a->show_ws_break; break;
@@ -1133,7 +1271,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     }
     case EC_VIEW_FONT_LARGER: if (a->font_size < 72) a->font_size += 1; break;
     case EC_VIEW_FONT_SMALLER: if (a->font_size > 6) a->font_size -= 1; break;
-    case EC_VIEW_SET_FONT: ec_set_font_open(a); break;
+    case EC_VIEW_SET_FONT: ec_set_font_open(a, false); break;
     case EC_VIEW_FULL_SCREEN:                          /* the window covers its monitor, or is back where it was */
         if (!a->full_screen || !ec_host_can_full_screen()) { ec_status(a, "Full screen is not there on this system yet."); done = false; break; }
         a->full_screen_on = !a->full_screen_on;
@@ -1152,6 +1290,36 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
     case EC_DOC_WORD_WRAP_OPTIONS: if (d) ec_wrap_options_open(a, d); break;
     case EC_DOC_TAB_INDENT: if (d) ec_tab_options_open(a, d); break;
+    case EC_DOC_COLUMN_MARKER_SET: if (d) ec_markers_open(a, d); break;
+    case EC_DOC_COLUMN_MARKER_SHOW:                    /* the file type's live setting, as Set Column Marker changes it */
+        if (d) {
+            bool show;
+            const int *markers = ec_file_type_column_markers(d->file_type, &show);
+            int type = d->file_type < 0 ? 0 : d->file_type;
+            if (ec_file_type_set_column_markers(type, markers, !show)) ec_app_statusf(a, "Column markers %s.", show ? "hidden" : "shown");
+        }
+        break;
+    case EC_DOC_COLUMN_MARKER_NEXT: case EC_DOC_COLUMN_MARKER_PREV:
+        /* the caret goes to the marker after (before) its column on the line,
+         * round the markers when there is none; one it stands on does not count */
+        if (d) {
+            bool show;
+            const int *markers = ec_file_type_column_markers(d->file_type, &show);
+            int col = ec_view_caret_col(v), best = -1;
+            for (int pass = 0; pass < 2 && best < 0; pass++)   /* the nearest one past the caret, else the nearest one of all */
+                for (int i = 0; i < EC_TYPE_MARKER_MAX; i++) {
+                    int m = markers[i];
+                    if (m <= 0 || (pass == 0 && (cmd == EC_DOC_COLUMN_MARKER_NEXT ? m - 1 <= col : m - 1 >= col))) continue;
+                    if (cmd == EC_DOC_COLUMN_MARKER_NEXT ? (best < 0 || m < best) : m > best) best = m;
+                }
+            if (best < 0) { ec_status(a, "This file type has no column marker: Document > Column Marker > Set Column Marker."); done = false; }
+            else {
+                ec_view_move_to_column(v, ec_view_caret_line(v), best - 1, false);
+                ec_view_ensure_visible(v);
+                ec_app_statusf(a, "Column marker at column %d", best);
+            }
+        }
+        break;
     case EC_DOC_EOL_PC: if (v) ec_app_set_eol(a, d, EC_EOL_CRLF); break;
     case EC_DOC_EOL_UNIX: if (v) ec_app_set_eol(a, d, EC_EOL_LF); break;
     case EC_DOC_EOL_MAC: if (v) ec_app_set_eol(a, d, EC_EOL_CR); break;
@@ -1183,6 +1351,8 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
 
     /* ---- Window ---- */
+    case EC_WINDOW_SPLIT: ec_split_command(a); break;
+    case EC_WINDOW_NEXT_PANE: case EC_WINDOW_PREV_PANE: done = ec_split_next(a); break;
     case EC_WINDOW_NEXT: if (a->count > 1) ec_app_activate(a, (a->active + 1) % a->count); break;
     case EC_WINDOW_LIST: ec_winlist_open(a); break;
     case EC_WINDOW_PREV: if (a->count > 1) ec_app_activate(a, (a->active + a->count - 1) % a->count); break;
@@ -1209,7 +1379,7 @@ bool ec_app_run(ec_app *a, int cmd) {
 
 /* --------------------------------------------------------- input queue ---- */
 /* What the input hook took since the last frame, in order. */
-enum { EV_COMMAND, EV_KEY, EV_TEXT, EV_OUTPUT_KEY, EV_SIDE_KEY, EV_TEMPLATE };
+enum { EV_COMMAND, EV_KEY, EV_TEXT, EV_OUTPUT_KEY, EV_SIDE_KEY, EV_TEMPLATE, EV_PANE_KEY, EV_PREVIEW_KEY };
 #define EC_QUEUE_MAX 1024
 typedef struct { uint8_t kind, key; int16_t mods; int16_t cmd; char *text; } ec_event;
 static ec_event ec_queue[EC_QUEUE_MAX];
@@ -1245,21 +1415,29 @@ static bool ec_editor_takes_keys(const ec_app *a) {
     return !a->menu_open && !a->dialog_open && !a->field_focused;
 }
 
+static bool ec_route(cui_ctx *ui, const cui_input_event *ev, ec_app *a);
 static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
     ec_app *a = (ec_app *)user;
+    bool took = ec_route(ui, ev, a);
+    ec_record_take(a, ev, took);                    /* recorded while Record Keystrokes is on; the user's own input stops a playback */
+    return took;
+}
+
+static bool ec_route(cui_ctx *ui, const cui_input_event *ev, ec_app *a) {
     if (ev->kind == CUI_INPUT_FOCUS) { ec_filechanges_focus(a, ev->focused); return false; }
     int key = ev->key, mods, cmd;
     bool side_input = ec_side_has_input(ui, a);
     bool output_input = a->output.show && ec_row_list_has_input(ui, &a->output.list);
     if (ev->kind == CUI_INPUT_TEXT) {
         ec_document *d = ec_current(a);
-        if (!d || d->doc.read_only || side_input || output_input || !ec_editor_takes_keys(a)) return false;   /* a menu, a dialog or a text field has the keyboard */
+        if (!d || d->doc.read_only || side_input || output_input || !ec_editor_takes_keys(a) || d->hex || a->split_placing.on || a->print.preview) return false;   /* a menu, a dialog or a text field has the keyboard; or the Hex Viewer shows the document; or the pages of it do */
         return ec_queue_add(EV_TEXT, 0, 0, 0, ev->text);
     }
     if (ev->kind != CUI_INPUT_KEY || key <= 0 || key >= CUI_KEY_COUNT) return false;
     if (!ev->down) { if (ec_consumed[key]) { ec_consumed[key] = false; return true; } return false; }
     mods = ev->mods & (CUI_MOD_CTRL | CUI_MOD_SHIFT | CUI_MOD_ALT | CUI_MOD_SUPER);
     cmd = ec_shortcut_lookup(&a->prefs, mods, key);
+    bool hex = ec_hex_on(a);                           /* the Hex Viewer shows the document: its keys are its own */
     /* while the Find panel is up, F3 and its friends answer even when one of
      * its fields has the keyboard; the menu and the dialogs keep their keys */
     {
@@ -1271,10 +1449,33 @@ static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
              cmd == EC_VIEW_DIRECTORY_WINDOW || cmd == EC_VIEW_CLIPTEXT_WINDOW || cmd == EC_VIEW_GO_CLIPTEXT_LIST || cmd == EC_VIEW_GO_SIDE_PANEL ||
              cmd == EC_HELP_TOPICS || cmd == EC_VIEW_FUNCTION_LIST || cmd == EC_SEARCH_GO_FUNCTION_LIST ||
              cmd == EC_SEARCH_NEXT_FUNCTION || cmd == EC_SEARCH_PREV_FUNCTION);
-        if (!ec_editor_takes_keys(a) && !find_cmd && !show_command) return false;
+        bool stop_recording = a->record.on && cmd == EC_TOOLS_RECORD;   /* the key that ends a recording is the application's, whoever has the keyboard */
+        if (!ec_editor_takes_keys(a) && !find_cmd && !show_command && !stop_recording) return false;
     }
     if (cmd != EC_CMD_NONE) {
+        if (ec_hex_blocks(a, cmd)) return false;           /* shown as bytes: Ctrl+C and Ctrl+A are the view's, the other Edit commands wait for the text */
         if (ec_queue_add(EV_COMMAND, (uint8_t)key, mods, cmd, NULL)) { ec_consumed[key] = true; return true; }
+        return false;
+    }
+    if (a->split_placing.on) {                        /* the bar between two panes is being placed: four keys are its own, and nothing else reaches the text */
+        if ((key == CUI_KEY_UP || key == CUI_KEY_DOWN || key == CUI_KEY_ENTER || key == CUI_KEY_ESCAPE) && ec_queue_add(EV_PANE_KEY, (uint8_t)key, mods, 0, NULL)) {
+            ec_consumed[key] = true;
+            return true;
+        }
+        return false;
+    }
+    if (a->print.preview) {                           /* the pages of the document are shown: their keys are the preview's, and nothing reaches the text */
+        if (!a->find.open && !a->find_files.show && ec_print_preview_key_wants(key) && ec_queue_add(EV_PREVIEW_KEY, (uint8_t)key, mods, 0, NULL)) {
+            ec_consumed[key] = true;
+            return true;
+        }
+        return false;
+    }
+    if (hex) {                                         /* the view has the keyboard: only the Escape that shuts the Find panel is the app's */
+        if (key == CUI_KEY_ESCAPE && (a->find.open || a->find_files.show) && ec_queue_add(EV_KEY, (uint8_t)key, mods, 0, NULL)) {
+            ec_consumed[key] = true;
+            return true;
+        }
         return false;
     }
     /* Escape shuts the Find panel, when nothing else has the keyboard (with
@@ -1312,6 +1513,8 @@ static void ec_run_queue(ec_app *a) {
         else if (a->workspace_session.reload || a->ask == EC_ASK_EXIT || ec_filechanges_dialog_open(a)) { /* the save question owns input */ }
         else if (e->kind == EV_TEMPLATE) ec_template_create(a, e->cmd);
         else if (e->kind == EV_SIDE_KEY) ec_side_key(a, e->key);
+        else if (e->kind == EV_PANE_KEY) ec_split_key(a, e->key, e->mods);
+        else if (e->kind == EV_PREVIEW_KEY) ec_print_preview_key(a, e->key);
         else if (e->kind == EV_OUTPUT_KEY) {
             ec_row_list *list = &a->output.list;
             if (e->key == CUI_KEY_ESCAPE) { list->owner = 0; a->editor_focus_request = true; }
@@ -1325,12 +1528,13 @@ static void ec_run_queue(ec_app *a) {
             }
         }
         else if (e->kind == EV_KEY) {
-            if (e->key == CUI_KEY_ESCAPE && d && ec_view_column_mode(&d->view) != EC_COLUMN_NONE)
+            if (a->suggest.open && ec_suggest_key(a, e->key)) { /* the list of suggestions takes Up, Down, Enter, Tab and Esc while it is open */ }
+            else if (e->key == CUI_KEY_ESCAPE && d && ec_view_column_mode(&d->view) != EC_COLUMN_NONE)
                 ec_view_column_clear(&d->view);
             else if (e->key == CUI_KEY_ESCAPE && d && ec_view_clip_cancel(&d->view)) { /* leave Cliptext navigation */ }
             else if (e->key == CUI_KEY_ESCAPE && a->find_files.show) a->find_files.show = false;
             else if (e->key == CUI_KEY_ESCAPE && a->find.open) a->find.open = false;   /* the Find panel's own Escape */
-            else if (d) ec_editor_key(&d->view, e->mods, e->key);
+            else if (d && !(e->key == CUI_KEY_INSERT && a->lock_insert)) ec_editor_key(&d->view, e->mods, e->key);   /* Lock Insert Mode: the Insert key does nothing */
         }
         else if (d && e->kind == EV_TEXT && e->text) ec_view_type(&d->view, e->text, strlen(e->text));
         free(e->text);
@@ -1455,6 +1659,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     if (dark != a->prefs.colors.dark || follow != a->prefs.colors.follow_system)
         ec_colors_apply_theme(ui, NULL, &a->prefs.colors);
     ec_doc_options_pending(a);
+    ec_print_pending(a, ui);                       /* the next pages of a job go to the printer; Printer Setup that was asked for */
     ec_fonts_pending(a, ui);
     ec_winlist_pending(a);
     ec_filechanges_pending(ui, a, a->ask == EC_ASK_NONE && !a->menu_open && !a->dialog_open && !ec_dialog_opened(a));
@@ -1468,13 +1673,20 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     }
 
     ec_functions_pending(a);
+    ec_suggest_frame(a);                      /* the list of suggestions follows what was typed */
+    /* last: what a playback feeds in goes through the hook and the queue, like the user's input, after everything the
+     * frame's other work decided is in place for it */
+    if (a->record.playing || a->record.export_asked) {
+        ec_record_pending(a, ui);
+        ec_run_queue(a);
+    }
 
     /* 2. the editor keeps the keyboard unless a menu, a dialog or a field has
      * it. dialog_open is from the frame before: a dialog that step 1 opened
      * is asked by its own flag, or the editor would be given the keyboard
      * back on the very frame the dialog's field takes it. */
     d = ec_current(a);
-    if (d && a->editor_id && !ec_dialog_opened(a) && !a->dialog_open && !a->menu_open &&
+    if (d && !d->hex && !a->print.preview && a->editor_id && !ec_dialog_opened(a) && !a->dialog_open && !a->menu_open &&
         (a->editor_focus_request || (!a->editor_focused && !a->field_focused &&
          !(a->output.show && ec_row_list_has_input(ui, &a->output.list)) &&
          !ec_side_has_input(ui, a))))
@@ -1489,13 +1701,21 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     cui_box(ui, .dir = CUI_STACK, .align = CUI_ALIGN_END, .justify = CUI_JUSTIFY_START, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
         cui_box(ui, .width = CUI_FILL, .height = CUI_FILL) {
             ec_menu_bar(ui, a);
-            if (a->show_toolbar) ec_toolbar(ui, a);
-            if (a->show_user_toolbar) ec_user_toolbar(ui, a);
+            d = ec_current(a);
+            if (!d) a->print.preview = false;      /* the pages went with the last document */
+            if (!ec_print_preview_toolbar(ui, a)) {   /* the Print Preview has a toolbar of its own, in place of the others */
+                if (a->show_toolbar) ec_toolbar(ui, a);
+                if (a->show_user_toolbar) ec_user_toolbar(ui, a);
+                if (a->show_browser_toolbar) ec_browser_toolbar(ui, a);
+            }
             if (a->show_tabs && a->prefs.layout.document_tabs == EC_LAYOUT_TABS_TOP) ec_doc_tabs(ui, a);
             d = ec_current(a);
             cui_row(ui, .width = CUI_FILL, .height = CUI_FILL) {
                 if (!a->side_floating && a->prefs.layout.side_panel == EC_LAYOUT_SIDE_LEFT) ec_side_panel(ui, a);
-                if (d) ec_editor(ui, a); else ec_no_document(ui, a);
+                if (d && ec_print_preview_on(a)) ec_print_preview(ui, a);
+                else if (d && !d->hex) ec_editor(ui, a);
+                else if (d) ec_hex_view(ui, a);
+                else ec_no_document(ui, a);
                 if (!a->side_floating && a->prefs.layout.side_panel == EC_LAYOUT_SIDE_RIGHT) ec_side_panel(ui, a);
             }
             if (a->show_tabs && a->prefs.layout.document_tabs == EC_LAYOUT_TABS_BOTTOM) ec_doc_tabs(ui, a);
@@ -1505,6 +1725,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
         ec_side_float(ui, a);
         ec_find_panel(ui, a);
         ec_find_files_panel(ui, a);
+        ec_suggest_panel(ui, a);
     }
     ec_ask_dialog(ui, a);
     if (a->about_open) ec_about_dialog(ui, a);
@@ -1520,11 +1741,14 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_functions_dialog(ui, a);
     ec_doc_options_dialogs(ui, a);
     if (a->fonts.open) ec_font_dialog(ui, a);
+    if (a->print.dialog) ec_print_dialog(ui, a);
     if (a->winlist.open) ec_winlist_dialog(ui, a);
     if (a->datetime.open) ec_datetime_dialog(ui, a);
+    if (ec_record_dialog_open(a)) ec_record_dialog(ui, a);
+    if (a->print.run.on && !a->print.dialog) ec_print_progress(ui, a);   /* on top of everything: the job can be stopped from it */
 
     d = ec_current(a);
-    a->editor_focused = d && a->editor_id && cui_component_has_input(ui, a->editor_id);
+    a->editor_focused = d && !d->hex && !a->print.preview && a->editor_id && cui_component_has_input(ui, a->editor_id);
     bool clip_selector_focused = a->side.show && a->side.page == EC_SIDE_CLIPTEXT &&
                                  a->cliptext.library_selector && a->cliptext.library_selector == cui_focused_id(ui);
     a->field_focused = (cui_wants_keyboard(ui) || clip_selector_focused) && !a->editor_focused;
@@ -1533,7 +1757,10 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
 
     if (a->set_title) {
         if (d) {
-            const char *name = a->prefs.layout.title_full_path && d->doc.path ? d->doc.path : d->doc.name;
+            char address[600];
+            const char *name;
+            if (d->remote && a->prefs.layout.title_full_path) { ec_remote_url(d, address, sizeof address); name = address; }   /* a file of the server: where it is there */
+            else name = a->prefs.layout.title_full_path && d->doc.path ? d->doc.path : d->doc.name;
             snprintf(wanted, sizeof wanted, "%s%s - EditCraft", name ? name : "Untitled", d->doc.modified ? " *" : "");
         }
         else snprintf(wanted, sizeof wanted, "EditCraft");
@@ -1547,11 +1774,19 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     a->active = a->last_active = a->ask_doc = a->ask_target = a->keep = a->discard = -1;
     a->show_toolbar = a->show_status_bar = a->show_tabs = a->show_line_numbers = a->zoom_ctrl_wheel = true;
     a->show_syntax = a->show_brace = true;
+    /* as EditPlus has them at first: the selection can be dragged, URLs are
+     * coloured and the indent guide shows; the rest waits to be asked for */
+    a->allow_drag_drop = a->show_url = a->show_indent_guide = true;
+    a->folding = true;                               /* View > Code Folding > Use Code Folding: on at first, as EditPlus is believed to have it */
     a->font_size = 13;
     a->editor_font = CUI_FONT_MONO;
     a->font_fallback = -1;
     a->prefs.reload_files = a->prefs.reload_buffers = a->prefs.create_document = true;
     a->prefs.line_spacing = 100;
+    ec_print_prefs_defaults(&a->prefs.print);
+    a->printer_font_size = 13;                        /* the printer's own font, for printing while the screen font is not mirrored */
+    a->print.printer = a->print.is_default = -1;
+    a->printing = ec_host_print_interface();          /* the self-test puts a stand-in here */
     a->prefs.layout = ec_layout_defaults();
 #ifdef _WIN32
     a->prefs.eol = EC_EOL_CRLF;
@@ -1578,14 +1813,21 @@ void ec_app_free(ec_app *a) {
     for (int i = 0; i < a->count; i++) {
         ec_view_clip_cancel(&a->docs[i].view);
         ec_view_rows_free(&a->docs[i].view);
+        ec_split_end(&a->docs[i]);
         ec_doc_free(&a->docs[i].doc);
         ec_lex_cache_free(&a->docs[i].lex);
+        ec_remote_release(a, &a->docs[i]);
     }
     free(a->docs);
     for (int i = 0; i < a->recent_count; i++) free(a->recent[i]);
     ec_workspace_session_free(a);
     ec_user_tools_free(a);
     ec_uploads_free(a);
+    ec_browser_free(a);
+    ec_suggest_free(a);
+    ec_hex_free(a);
+    ec_print_app_free(a);
+    ec_record_free(a);
     free(a->config_dir);
     ec_output_clear(&a->output);
     ec_side_free(&a->side);

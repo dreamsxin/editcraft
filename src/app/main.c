@@ -60,6 +60,18 @@ static bool pick_folder(ec_app *a, char *path, size_t cap) {
     }, path, cap);
 }
 
+/* Tools > Record > Export / Import Recording */
+static bool pick_recording(ec_app *a, bool saving, char *path, size_t cap) {
+    (void)a;
+    return cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+        .kind = saving ? CUI_FILE_SAVE : CUI_FILE_OPEN,
+        .title = saving ? "Export Recording" : "Import Recording",
+        .filter_name = "Keystroke recordings",
+        .filter = "mac",
+        .default_name = saving ? "Recording.mac" : NULL,
+    }, path, cap);
+}
+
 static void set_title(ec_app *a, const char *title) {
     (void)a;
     cui_app_set_title(NULL, title);
@@ -80,6 +92,24 @@ static void full_screen(ec_app *a, bool on) {
 
 /* The window's close button: the documents are asked about as File > Exit does */
 static bool close_requested(void *user) { return ec_app_close_requested(user); }
+
+/* Search > Go to URL and Ctrl+double-click: the system's browser or mail program */
+static void open_url(ec_app *a, const char *url) {
+    (void)a;
+    ec_host_open_url(url);
+}
+
+/* View in Browser: the browser the Tools page names, else the system's own */
+static void open_in_browser(ec_app *a, const char *program, const char *url) {
+    (void)a;
+    ec_host_run_program(program, url);
+}
+
+/* Printer Setup (the Print page, the Print dialog): the system's own dialog */
+static bool print_setup(ec_app *a) {
+    (void)a;
+    return ec_host_print_setup(cui_app_native_window(the_window));
+}
 
 int main(int argc, char **argv) {
     ec_app a;
@@ -129,9 +159,13 @@ int main(int argc, char **argv) {
     a.pick_file = pick_file;
     a.pick_workspace = pick_workspace;
     a.pick_folder = pick_folder;
+    a.pick_recording = pick_recording;
     a.set_title = set_title;
     a.quit = quit;
     a.full_screen = full_screen;
+    a.open_url = open_url;
+    a.open_in_browser = open_in_browser;
+    a.print_setup = print_setup;
 
     /* the documents of the last session, then the files asked for */
     ec_session_load(&a);

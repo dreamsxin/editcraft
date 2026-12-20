@@ -326,6 +326,7 @@ bool ec_session_load(ec_app *a) {
             else if (strcmp(ini.key, "has_position") == 0) a->placement.has_position = ec_flag(ini.value, false);
             else if (strcmp(ini.key, "toolbar") == 0) a->show_toolbar = ec_flag(ini.value, a->show_toolbar);
             else if (strcmp(ini.key, "user_toolbar") == 0) a->show_user_toolbar = ec_flag(ini.value, a->show_user_toolbar);
+            else if (strcmp(ini.key, "browser_toolbar") == 0) a->show_browser_toolbar = ec_flag(ini.value, a->show_browser_toolbar);
             else if (strcmp(ini.key, "status_bar") == 0) a->show_status_bar = ec_flag(ini.value, a->show_status_bar);
             else if (strcmp(ini.key, "tabs") == 0) a->show_tabs = ec_flag(ini.value, a->show_tabs);
             else if (strcmp(ini.key, "line_numbers") == 0) a->show_line_numbers = ec_flag(ini.value, a->show_line_numbers);
@@ -337,6 +338,16 @@ bool ec_session_load(ec_app *a) {
                 a->show_ws_break = (marks & 4) != 0;
             }
             else if (strcmp(ini.key, "virtual_space") == 0) a->allow_virtual_space = ec_flag(ini.value, a->allow_virtual_space);
+            /* the switches of the Edit and View menus */
+            else if (strcmp(ini.key, "lock_insert") == 0) a->lock_insert = ec_flag(ini.value, a->lock_insert);
+            else if (strcmp(ini.key, "drag_drop") == 0) a->allow_drag_drop = ec_flag(ini.value, a->allow_drag_drop);
+            else if (strcmp(ini.key, "copy_on_mouse_select") == 0) a->copy_on_mouse_select = ec_flag(ini.value, a->copy_on_mouse_select);
+            else if (strcmp(ini.key, "paste_on_right_click") == 0) a->paste_on_right_click = ec_flag(ini.value, a->paste_on_right_click);
+            else if (strcmp(ini.key, "copy_on_selection_only") == 0) a->copy_on_selection_only = ec_flag(ini.value, a->copy_on_selection_only);
+            else if (strcmp(ini.key, "url_highlight") == 0) a->show_url = ec_flag(ini.value, a->show_url);
+            else if (strcmp(ini.key, "word_highlight") == 0) a->show_word = ec_flag(ini.value, a->show_word);
+            else if (strcmp(ini.key, "indent_guide") == 0) a->show_indent_guide = ec_flag(ini.value, a->show_indent_guide);
+            else if (strcmp(ini.key, "code_folding") == 0) a->folding = ec_flag(ini.value, a->folding);
             else if (strcmp(ini.key, "zoom_wheel") == 0) a->zoom_ctrl_wheel = ec_flag(ini.value, a->zoom_ctrl_wheel);
             else if (strcmp(ini.key, "active") == 0) active = (int)ec_long(ini.value, -1);
             else if (strcmp(ini.key, "font_size") == 0) {
@@ -346,6 +357,17 @@ bool ec_session_load(ec_app *a) {
             else if (strcmp(ini.key, "font_file") == 0 && strlen(ini.value) < sizeof a->font_file) {
                 snprintf(a->font_file, sizeof a->font_file, "%s", ini.value);   /* loaded once the interface library has its context */
             }
+            /* printing: the printer's own font, and the printer the pages were last made for */
+            else if (strcmp(ini.key, "printer_font_size") == 0) {
+                size = ec_long(ini.value, 13);
+                if (size >= 6 && size <= 72) a->printer_font_size = (float)size;
+            }
+            else if (strcmp(ini.key, "printer_font_file") == 0 && strlen(ini.value) < sizeof a->printer_font_file) {
+                snprintf(a->printer_font_file, sizeof a->printer_font_file, "%s", ini.value);
+            }
+            else if (strcmp(ini.key, "printer") == 0 && strlen(ini.value) < sizeof a->print.printer_name) {
+                snprintf(a->print.printer_name, sizeof a->print.printer_name, "%s", ini.value);
+            }
         } else if (strcmp(ini.section, "preferences") == 0) {
             if (strcmp(ini.key, "check_save") == 0) a->prefs.file_changes.check_save = ec_flag(ini.value, false);
             else if (strcmp(ini.key, "check_activate") == 0) a->prefs.file_changes.check_activate = ec_flag(ini.value, false);
@@ -353,6 +375,32 @@ bool ec_session_load(ec_app *a) {
             else if (strcmp(ini.key, "auto_reload") == 0) a->prefs.file_changes.auto_reload = ec_flag(ini.value, false);
             else if (strcmp(ini.key, "check_delete") == 0) a->prefs.file_changes.check_delete = ec_flag(ini.value, false);
             else if (strcmp(ini.key, "fixed_column_paste") == 0) a->fixed_column_paste = ec_flag(ini.value, a->fixed_column_paste);
+            /* the Tools page */
+            else if (strncmp(ini.key, "browser", 7) == 0 && ini.key[7] >= '1' && ini.key[7] <= '4' && ini.key[8] == 0) {
+                char *slot = a->prefs.tools.browser[ini.key[7] - '1'];
+                if (strlen(ini.value) < sizeof a->prefs.tools.browser[0]) snprintf(slot, sizeof a->prefs.tools.browser[0], "%s", ini.value);
+            }
+            else if (strcmp(ini.key, "browser_temp_file") == 0) a->prefs.tools.temp_file = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "web_root") == 0 && strlen(ini.value) < sizeof a->prefs.tools.web_root) snprintf(a->prefs.tools.web_root, sizeof a->prefs.tools.web_root, "%s", ini.value);
+            else if (strcmp(ini.key, "web_host") == 0 && strlen(ini.value) < sizeof a->prefs.tools.web_host) snprintf(a->prefs.tools.web_host, sizeof a->prefs.tools.web_host, "%s", ini.value);
+            /* the Print page */
+            else if (strncmp(ini.key, "print_margin_", 13) == 0 && ini.key[13] >= '0' && ini.key[13] <= '3' && ini.key[14] == 0) {
+                long margin = ec_long(ini.value, 20);
+                if (margin >= 0 && margin <= 100) a->prefs.print.margin[ini.key[13] - '0'] = (int)margin;
+            }
+            else if (strcmp(ini.key, "print_draw_margin") == 0) a->prefs.print.draw_margin = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "print_header") == 0 && strlen(ini.value) < sizeof a->prefs.print.header) snprintf(a->prefs.print.header, sizeof a->prefs.print.header, "%s", ini.value);
+            else if (strcmp(ini.key, "print_footer") == 0 && strlen(ini.value) < sizeof a->prefs.print.footer) snprintf(a->prefs.print.footer, sizeof a->prefs.print.footer, "%s", ini.value);
+            else if (strcmp(ini.key, "print_first_page") == 0) {
+                long page = ec_long(ini.value, 1);
+                if (page >= 1 && page <= 999999) a->prefs.print.first_page = (int)page;
+            }
+            else if (strcmp(ini.key, "print_separate_line") == 0) a->prefs.print.separate_line = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "print_ignore_header") == 0) a->prefs.print.ignore_header = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "print_ignore_color") == 0) a->prefs.print.ignore_color = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "print_always_wrap") == 0) a->prefs.print.always_wrap = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "print_hide_numbers") == 0) a->prefs.print.hide_numbers = ec_flag(ini.value, false);
+            else if (strcmp(ini.key, "printer_mirror") == 0) a->prefs.print.mirror = ec_flag(ini.value, true);
             else if (strcmp(ini.key, "retain_function_filter") == 0) a->functions.retain_filter = ec_flag(ini.value, false);
             else if (strncmp(ini.key, "date", 4) == 0) {   /* Edit > Insert: each command's Use default system format, and its own format when it has one */
                 char key[24];
@@ -478,7 +526,7 @@ bool ec_workspace_snapshot_write(const ec_app *a, const char *path) {
     int count = 0, active = -1, index = 0;
     char temp[EC_PATH_MAX + 16];
     for (int i = 0; i < a->count; i++) {
-        if (!a->docs[i].doc.path) continue;
+        if (!a->docs[i].doc.path || a->docs[i].remote) continue;
         if (i == a->active) active = count;
         count++;
     }
@@ -492,7 +540,7 @@ bool ec_workspace_snapshot_write(const ec_app *a, const char *path) {
     bool ok = true;
     for (int i = 0; i < a->count && ok; i++) {
         const ec_document *d = &a->docs[i];
-        if (!d->doc.path) continue;
+        if (!d->doc.path || d->remote) continue;   /* the local copy of a remote file is no file of a workspace */
         char *full = ec_host_full_path(d->doc.path);
         const char *name = full ? full : d->doc.path;
         size_t bytes = strlen(name);
@@ -527,22 +575,49 @@ bool ec_session_save(ec_app *a) {
     fprintf(f, "; EditCraft writes this file when it closes, and reads it when it starts\n[window]\n");
     fprintf(f, "x=%d\ny=%d\nwidth=%d\nheight=%d\nstate=%d\nhas_position=%d\n", a->placement.x, a->placement.y,
             a->placement.width, a->placement.height, (int)a->placement.state, a->placement.has_position ? 1 : 0);
+    /* the documents [files] keeps, in their order: a file of the server is not among them, its local copy goes when the program ends */
+    int kept = 0, kept_active = -1;
+    for (int i = 0; i < a->count; i++) {
+        if (a->docs[i].remote) continue;
+        if (i == a->active) kept_active = kept;
+        kept++;
+    }
     fprintf(f, "toolbar=%d\nstatus_bar=%d\ntabs=%d\nline_numbers=%d\nruler=%d\nzoom_wheel=%d\nfont_size=%d\nactive=%d\n",
             a->show_toolbar ? 1 : 0, a->show_status_bar ? 1 : 0, a->show_tabs ? 1 : 0, a->show_line_numbers ? 1 : 0,
-            a->show_ruler ? 1 : 0, a->zoom_ctrl_wheel ? 1 : 0, (int)(a->font_size + 0.5f), a->active);
-    fprintf(f, "virtual_space=%d\nuser_toolbar=%d\n", a->allow_virtual_space ? 1 : 0, a->show_user_toolbar ? 1 : 0);
+            a->show_ruler ? 1 : 0, a->zoom_ctrl_wheel ? 1 : 0, (int)(a->font_size + 0.5f), kept_active);
+    fprintf(f, "virtual_space=%d\nuser_toolbar=%d\nbrowser_toolbar=%d\n", a->allow_virtual_space ? 1 : 0, a->show_user_toolbar ? 1 : 0,
+            a->show_browser_toolbar ? 1 : 0);
+    fprintf(f, "lock_insert=%d\ndrag_drop=%d\ncopy_on_mouse_select=%d\npaste_on_right_click=%d\ncopy_on_selection_only=%d\n",
+            a->lock_insert ? 1 : 0, a->allow_drag_drop ? 1 : 0, a->copy_on_mouse_select ? 1 : 0, a->paste_on_right_click ? 1 : 0,
+            a->copy_on_selection_only ? 1 : 0);
+    fprintf(f, "url_highlight=%d\nword_highlight=%d\nindent_guide=%d\ncode_folding=%d\n", a->show_url ? 1 : 0, a->show_word ? 1 : 0, a->show_indent_guide ? 1 : 0,
+            a->folding ? 1 : 0);
     if (a->font_file[0]) fprintf(f, "font_file=%s\n", a->font_file);
+    fprintf(f, "printer_font_size=%d\n", (int)(a->printer_font_size + 0.5f));
+    if (a->printer_font_file[0]) fprintf(f, "printer_font_file=%s\n", a->printer_font_file);
+    if (a->print.printer_name[0]) fprintf(f, "printer=%s\n", a->print.printer_name);
     fprintf(f, "white_space=%d\n", (a->show_ws_tabs ? 1 : 0) | (a->show_ws_spaces ? 2 : 0) | (a->show_ws_break ? 4 : 0));
     fprintf(f, "\n[preferences]\nreload_files=%d\nreload_buffers=%d\ncreate_document=%d\nline_spacing=%.0f\ndefault_eol=%d\ndefault_encoding=%d\n",
             a->prefs.reload_files, a->prefs.reload_buffers, a->prefs.create_document,
             a->prefs.line_spacing, a->prefs.eol, a->prefs.encoding);
     fprintf(f, "fixed_column_paste=%d\n", a->fixed_column_paste ? 1 : 0);
+    for (int i = 0; i < 4; i++) if (a->prefs.tools.browser[i][0]) fprintf(f, "browser%d=%s\n", i + 1, a->prefs.tools.browser[i]);   /* the Tools page */
+    fprintf(f, "browser_temp_file=%d\nweb_root=%s\nweb_host=%s\n", a->prefs.tools.temp_file ? 1 : 0, a->prefs.tools.web_root, a->prefs.tools.web_host);
     fprintf(f, "retain_function_filter=%d\n", a->functions.retain_filter ? 1 : 0);
     fprintf(f, "check_save=%d\n", a->prefs.file_changes.check_save ? 1 : 0);
     fprintf(f, "check_activate=%d\n", a->prefs.file_changes.check_activate ? 1 : 0);
     fprintf(f, "lock_check=%d\n", a->prefs.file_changes.lock_check ? 1 : 0);
     fprintf(f, "auto_reload=%d\n", a->prefs.file_changes.auto_reload ? 1 : 0);
     fprintf(f, "check_delete=%d\n", a->prefs.file_changes.check_delete ? 1 : 0);
+    {   /* the Print page */
+        const ec_print_prefs *print = &a->prefs.print;
+        for (int i = 0; i < 4; i++) fprintf(f, "print_margin_%d=%d\n", i, print->margin[i]);
+        fprintf(f, "print_draw_margin=%d\nprint_header=%s\nprint_footer=%s\nprint_first_page=%d\n", print->draw_margin ? 1 : 0, print->header, print->footer,
+                print->first_page);
+        fprintf(f, "print_separate_line=%d\nprint_ignore_header=%d\nprint_ignore_color=%d\nprint_always_wrap=%d\nprint_hide_numbers=%d\nprinter_mirror=%d\n",
+                print->separate_line ? 1 : 0, print->ignore_header ? 1 : 0, print->ignore_color ? 1 : 0, print->always_wrap ? 1 : 0,
+                print->hide_numbers ? 1 : 0, print->mirror ? 1 : 0);
+    }
     for (int i = 0; i < EC_DT_COMMANDS; i++) {
         fprintf(f, "date%d_default=%d\n", i, a->date_default[i] ? 1 : 0);
         if (a->date_format[i][0]) fprintf(f, "date%d_format=%s\n", i, a->date_format[i]);   /* kept even while the system's format is used: it is what the field holds when that is turned off */
@@ -571,9 +646,10 @@ bool ec_session_save(ec_app *a) {
         if (a->prefs.shortcuts[cmd][0]) fprintf(f, "%s=%s\n", ec_command_info(cmd)->id, a->prefs.shortcuts[cmd]);
     }
     fprintf(f, "\n[files]\n");
-    for (int i = 0; i < a->count && i < EC_SESSION_FILES; i++) {
+    for (int i = 0, id = 0; i < a->count && id < EC_SESSION_FILES; i++) {
         const ec_document *d = &a->docs[i];
-        int id = i + 1;
+        if (d->remote) continue;
+        id++;
         fprintf(f, EC_FILE_ENTRY_FORMAT, id, ec_text(d->doc.path), id, d->view.anchor, id, d->view.caret, id, d->view.top_line);
     }
     fprintf(f, "\n[recent]\n");
@@ -607,7 +683,8 @@ bool ec_session_save(ec_app *a) {
         free(text);
         if (fclose(out) != 0) ok = false;
         if (!ok) { ec_host_remove(copy); changed--; continue; }
-        fprintf(r, "%d.path=%s\n%d.name=%s\n%d.file=%d.txt\n", number, ec_text(d->doc.path), number, ec_text(d->doc.name), number, number);
+        /* a file of the server comes back as a document without a name, under the name it has there */
+        fprintf(r, "%d.path=%s\n%d.name=%s\n%d.file=%d.txt\n", number, d->remote ? "" : ec_text(d->doc.path), number, ec_text(d->doc.name), number, number);
     }
     return ec_finish(r, path, temp);
 }

@@ -471,7 +471,9 @@ static void ec_preferences_all_types(cui_ctx *ui, ec_preferences_dialog *dlg, fl
         cui_text(ui, dlg->explorer_error, .color = CUI_COLOR_DANGER);
 }
 
-enum { EC_PREF_TEMPLATES = 5, EC_PREF_COLORS, EC_PREF_LAYOUT };
+/* the pages of the list at the left, in its order: User tools sends on to the
+ * dialog of the user tools; Tools and Print are pages of their own */
+enum { EC_PREF_TEMPLATES = 5, EC_PREF_COLORS, EC_PREF_LAYOUT, EC_PREF_USER_TOOLS, EC_PREF_TOOLS, EC_PREF_PRINT };
 enum { EC_TEMPLATE_BROWSE = 1, EC_TEMPLATE_OPEN };
 
 static void ec_template_select(ec_preferences_dialog *dlg, int index) {
@@ -572,6 +574,10 @@ void ec_preferences_open(ec_app *a) {
     ec_template_select(dlg, dlg->draft.templates.count ? 0 : -1);
     dlg->type_error[0] = 0;
     ec_type_form_load(dlg, -1);
+    for (int i = 0; i < 4; i++) snprintf(dlg->margin[i], sizeof dlg->margin[i], "%d", a->prefs.print.margin[i]);   /* the Print page */
+    snprintf(dlg->first_page, sizeof dlg->first_page, "%d", a->prefs.print.first_page);
+    dlg->print_error[0] = 0;
+    dlg->print_generation++;
     dlg->open = true;
 }
 
@@ -583,6 +589,11 @@ void ec_preferences_open_templates(ec_app *a) {
 void ec_preferences_open_layout(ec_app *a) {
     ec_preferences_open(a);
     a->preferences.page = EC_PREF_LAYOUT;
+}
+
+void ec_preferences_open_print(ec_app *a) {
+    ec_preferences_open(a);
+    a->preferences.page = EC_PREF_PRINT;
 }
 
 static int ec_prefs_live_type(const ec_type_profile *profile) {
@@ -739,15 +750,100 @@ static void ec_preferences_keyboard(cui_ctx *ui, ec_preferences_dialog *dlg, flo
     if (dlg->error[0]) cui_text(ui, dlg->error, .color = CUI_COLOR_TEXT_MUTED);
 }
 
+/* The Print page, as the manual lists it: Margins, Draw margin in preview,
+ * Header and footer, Beginning page number, Default, Draw separating line,
+ * Ignore header/footer, Ignore text color, Always apply word wrap, Hide line
+ * numbers, Printer Setup. */
+static void ec_preferences_print(cui_ctx *ui, ec_app *a, float height) {
+    ec_preferences_dialog *dlg = &a->preferences;
+    ec_print_prefs *print = &dlg->draft.print;
+    char font[EC_PATH_MAX + 48];
+    cui_push_id_int(ui, (int)dlg->print_generation);
+    cui_scroll(ui, .id = "print preferences", .height = CUI_PX(height), .gap = 8) {
+        cui_text(ui, "Margins", .size = 15);
+        cui_row(ui, .width = CUI_FILL, .gap = 8) {
+            cui_input(ui, "left margin", dlg->margin[EC_PRINT_MARGIN_LEFT], sizeof dlg->margin[0], .label = "Left (mm)", .width = CUI_FILL);
+            cui_input(ui, "right margin", dlg->margin[EC_PRINT_MARGIN_RIGHT], sizeof dlg->margin[0], .label = "Right (mm)", .width = CUI_FILL);
+            cui_input(ui, "top margin", dlg->margin[EC_PRINT_MARGIN_TOP], sizeof dlg->margin[0], .label = "Top (mm)", .width = CUI_FILL);
+            cui_input(ui, "bottom margin", dlg->margin[EC_PRINT_MARGIN_BOTTOM], sizeof dlg->margin[0], .label = "Bottom (mm)", .width = CUI_FILL);
+        }
+        cui_text(ui, "Header and footer", .size = 15);
+        cui_input(ui, "header", print->header, sizeof print->header, .label = "Header", .placeholder = "Text, with the macros below", .width = CUI_FILL);
+        cui_input(ui, "footer", print->footer, sizeof print->footer, .label = "Footer", .placeholder = "Text, with the macros below", .width = CUI_FILL);
+        cui_text(ui, "&f file name    &F full path    &p page    &P pages    &d date    &t time    &s file time stamp", .color = CUI_COLOR_TEXT_MUTED);
+        cui_text(ui, "&L left    &C centre (the default)    &R right    && an ampersand", .color = CUI_COLOR_TEXT_MUTED);
+        cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER) {
+            cui_input(ui, "beginning page number", dlg->first_page, sizeof dlg->first_page, .label = "Beginning page number", .width = CUI_PX(180));
+            if (cui_button(ui, "Default", .size = CUI_SIZE_SM)) {   /* the header and the footer as the program has them at first */
+                ec_print_prefs fresh;
+                ec_print_prefs_defaults(&fresh);
+                snprintf(print->header, sizeof print->header, "%s", fresh.header);
+                snprintf(print->footer, sizeof print->footer, "%s", fresh.footer);
+            }
+        }
+        cui_checkbox(ui, "Draw margin in preview", &print->draw_margin);
+        cui_checkbox(ui, "Draw separating line", &print->separate_line);
+        cui_checkbox(ui, "Ignore header/footer", &print->ignore_header);
+        cui_checkbox(ui, "Ignore text color", &print->ignore_color);
+        cui_checkbox(ui, "Always apply word wrap", &print->always_wrap);
+        cui_checkbox(ui, "Hide line numbers", &print->hide_numbers);
+        if (cui_button(ui, "Printer Setup")) a->print.setup_asked = true;   /* the system's dialog, when the next frame begins */
+        if (dlg->print_error[0]) cui_text(ui, dlg->print_error, .color = CUI_COLOR_DANGER);
+        if (print->mirror) cui_text(ui, "The pages are set in the screen font (View > Printer Font > Mirror Screen Font).", .color = CUI_COLOR_TEXT_MUTED);
+        else {
+            snprintf(font, sizeof font, "The pages are set in %s, %d pt (View > Printer Font > Set Printer Font).",
+                     a->printer_font_file[0] ? a->printer_font_file : "the default font", (int)(a->printer_font_size + 0.5f));
+            cui_text(ui, font, .color = CUI_COLOR_TEXT_MUTED);
+        }
+    }
+    cui_pop_id(ui);
+}
+
+/* a whole number from `least` to `most`, nothing else on the line */
+static bool ec_prefs_number(const char *text, long least, long most, long *out) {
+    char *end;
+    long n;
+    while (*text == ' ' || *text == '\t') text++;
+    if (*text == '+' || *text == '-') return false;
+    if (!*text) return false;
+    n = strtol(text, &end, 10);
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end || n < least || n > most) return false;
+    *out = n;
+    return true;
+}
+
+/* The numbers of the Print page go into the draft; false, with a word under
+ * the page, when a field does not hold what it should */
+static bool ec_prefs_print_store(ec_preferences_dialog *dlg) {
+    static const char *const names[] = { "left", "right", "top", "bottom" };
+    long n;
+    for (int i = 0; i < 4; i++) {
+        if (!ec_prefs_number(dlg->margin[i], 0, 100, &n)) {
+            snprintf(dlg->print_error, sizeof dlg->print_error, "The %s margin is a number of millimetres from 0 to 100.", names[i]);
+            return false;
+        }
+        dlg->draft.print.margin[i] = (int)n;
+    }
+    if (!ec_prefs_number(dlg->first_page, 1, 999999, &n)) {
+        snprintf(dlg->print_error, sizeof dlg->print_error, "The beginning page number is from 1 to 999999.");
+        return false;
+    }
+    dlg->draft.print.first_page = (int)n;
+    if (!ec_print_prefs_valid(&dlg->draft.print, dlg->print_error, sizeof dlg->print_error)) return false;
+    dlg->print_error[0] = 0;
+    return true;
+}
+
 void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
     ec_preferences_dialog *dlg = &a->preferences;
-    static const char *pages[] = { "General", "Fonts", "File", "Keyboard", "Settings & Syntax", "Templates", "Colors", "Layout", "User tools" };
+    static const char *pages[] = { "General", "Fonts", "File", "Keyboard", "Settings & Syntax", "Templates", "Colors", "Layout", "User tools", "Tools", "Print" };
     static const char *eols[] = { "PC (CRLF)", "UNIX (LF)", "Mac (CR)" };
     static const char *encs[] = { "UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "ANSI" };
     float height = cui_viewport_size(ui).y;
     float list_height = height < 380 ? 64 : 160;
     float body_height = dlg->page >= 4 ? 368 : list_height + 110;
-    if (dlg->page == EC_PREF_COLORS || dlg->page == EC_PREF_LAYOUT)
+    if (dlg->page == EC_PREF_COLORS || dlg->page == EC_PREF_LAYOUT || dlg->page == EC_PREF_PRINT)
         body_height = height < 520 ? height - 176 : 390;
     if (!dlg->open) return;
     a->dialog_open = true;
@@ -767,6 +863,18 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
                     cui_text(ui, "Edit Window", .size = 15);
                     cui_number(ui, "editor font size", &dlg->font_size, 6, 72, .label = "Size", .suffix = "pt", .width = CUI_FILL);
                     cui_number(ui, "editor line spacing", &dlg->draft.line_spacing, 100, 200, .label = "Line space", .suffix = "%", .step = 5, .width = CUI_FILL);
+                    cui_checkbox(ui, "Printer font mirrors screen font", &dlg->draft.print.mirror);
+                    if (!dlg->draft.print.mirror) {
+                        char font[EC_PATH_MAX + 48];
+                        snprintf(font, sizeof font, "Printer font: %s, %d pt", a->printer_font_file[0] ? a->printer_font_file : "the default font",
+                                 (int)(a->printer_font_size + 0.5f));
+                        cui_text(ui, font, .color = CUI_COLOR_TEXT_MUTED);
+                        if (cui_button(ui, "Set Printer Font", .size = CUI_SIZE_SM)) {
+                            dlg->open = false;
+                            ec_app_post_command(EC_VIEW_PRINTER_FONT);
+                            cui_request_wakeup(ui, 0);
+                        }
+                    }
                     break;
                 case 2:
                     cui_scroll(ui, .id = "file preferences", .height = CUI_PX(body_height), .gap = 8) {
@@ -797,6 +905,27 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
                         ec_layout_page(ui, &dlg->layout);
                     }
                     break;
+                case EC_PREF_TOOLS:
+                    /* the fields of the manual's Tools page that do not belong to a window this program has not */
+                    cui_scroll(ui, .id = "tools preferences", .height = CUI_PX(body_height), .gap = 8) {
+                        ec_tools_prefs *tools = &dlg->draft.tools;
+                        cui_text(ui, "View in Browser", .size = 15);
+                        for (int i = 0; i < 4; i++) {
+                            char label[24];
+                            snprintf(label, sizeof label, "Browser %d", i + 1);
+                            cui_push_id_int(ui, i);
+                            cui_input(ui, "browser location", tools->browser[i], sizeof tools->browser[i], .label = label,
+                                      .placeholder = "The system's default browser", .width = CUI_FILL);
+                            cui_pop_id(ui);
+                        }
+                        cui_checkbox(ui, "Use temporary file in browser preview", &tools->temp_file);
+                        cui_text(ui, "Web server", .size = 15);
+                        cui_input(ui, "web server root", tools->web_root, sizeof tools->web_root, .label = "Web server root directory", .width = CUI_FILL);
+                        cui_input(ui, "web server host", tools->web_host, sizeof tools->web_host, .label = "Web server IP or host name",
+                                  .placeholder = "localhost", .width = CUI_FILL);
+                    }
+                    break;
+                case EC_PREF_PRINT: ec_preferences_print(ui, a, body_height); break;
                 default:
                     if (cui_button(ui, "Configure User Tools")) {
                         dlg->open = false;
@@ -820,6 +949,7 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
                     snprintf(dlg->template_error, sizeof dlg->template_error, "Enter valid menu text and a file path for each template.");
                 } else if (dlg->function_mode && !ec_preferences_function_store(dlg)) dlg->page = 4;
                 else if (!ec_layout_draft_apply(&dlg->layout, &dlg->draft.layout)) dlg->page = EC_PREF_LAYOUT;
+                else if (!ec_prefs_print_store(dlg)) dlg->page = EC_PREF_PRINT;   /* a margin or the page number is not a number: said under the page */
                 else { dlg->pending = true; dlg->open = false; cui_request_wakeup(ui, 0); }
             }
         }

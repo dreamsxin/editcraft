@@ -53,6 +53,8 @@ add_library(editcraft_core STATIC
     src/core/ec_cliptext.c
     src/core/ec_font.c
     src/core/ec_datetime.c
+    src/core/ec_print.c
+    src/core/ec_fold.c
     src/core/ec_view.c
     src/core/ec_view_column.c
     src/core/ec_view_lines.c
@@ -104,16 +106,22 @@ add_library(editcraft_app STATIC
     src/app/layout.c
     src/app/colors.c
     src/app/filechanges.c
-    src/app/uploads.c)
+    src/app/uploads.c
+    src/app/browser.c
+    src/app/suggest.c
+    src/app/hex.c
+    src/app/print.c
+    src/app/folding.c
+    src/app/record.c)
 target_include_directories(editcraft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_app PUBLIC editcraft_core cui::cui PRIVATE ec_warnings)
 
 # what the platform gives: the system code page, the configuration directory,
-# the command line, a font for the scripts the built-in fonts lack
+# the command line, a font for the scripts the built-in fonts lack, printing
 if(WIN32)
     target_sources(editcraft_app PRIVATE src/platform/host_win32.c src/platform/tool_host_win32.c
                                         src/platform/filechange_host_win32.c src/platform/associations_win32.c)
-    target_link_libraries(editcraft_app PRIVATE advapi32)
+    target_link_libraries(editcraft_app PRIVATE advapi32 comdlg32 winspool)
 else()
     target_sources(editcraft_app PRIVATE src/platform/host_posix.c src/platform/tool_host_posix.c src/platform/filechange_host_posix.c)
 endif()
@@ -132,7 +140,7 @@ endif()
 # ---------------------------------------------------------------------------
 if(EC_BUILD_TESTS)
     enable_testing()
-    foreach(t ec_doc ec_view ec_syntax ec_search ec_font ec_datetime)
+    foreach(t ec_doc ec_view ec_syntax ec_search ec_font ec_datetime ec_print)
         add_executable(test_${t} tests/test_${t}.c)
         target_link_libraries(test_${t} PRIVATE editcraft_core ec_warnings)
         if(t STREQUAL "ec_font")

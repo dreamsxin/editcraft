@@ -610,6 +610,7 @@ static cui_hex_result cui__hex_view_ex_body(cui_ctx *ui, const char *id_str, con
     f.ui = ui; f.o = o; f.res = &res; f.bytes = bytes; f.size = size;
     f.id = cui_make_id(ui, id_str);
     f.lid = f.id ^ 0x4E5B0D1u; f.sid = f.id ^ 0x4E5C011u;
+    if (o->focus && size > 0) { ui->focus = f.lid; ui->focus_visible = false; }   /* asked for the keyboard: as a click on the rows gives it (C-7) */
     cui__hex_state *s = f.s = cui_state(ui, f.id ^ CUI__HEX_SALT, sizeof *s);
     if (!sel) sel = &s->own;
     f.sel = sel;

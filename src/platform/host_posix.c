@@ -13,6 +13,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 char *ec_host_private_temp_dir(void) {
@@ -273,3 +274,105 @@ bool ec_host_file_stamp(const char *path, ec_host_stamp *stamp) {
     stamp->size = (unsigned long long)st.st_size;
     return true;
 }
+
+bool ec_host_stamp_time(ec_host_stamp stamp, int fields[6]) {
+    time_t seconds;
+    struct tm tm;
+    if (!stamp.written) return false;
+#if defined(__APPLE__) || defined(st_mtime)
+    seconds = (time_t)(stamp.written / 1000000000ull);
+#else
+    seconds = (time_t)stamp.written;
+#endif
+    if (!localtime_r(&seconds, &tm)) return false;
+    fields[0] = tm.tm_year + 1900;
+    fields[1] = tm.tm_mon + 1;
+    fields[2] = tm.tm_mday;
+    fields[3] = tm.tm_hour;
+    fields[4] = tm.tm_min;
+    fields[5] = tm.tm_sec;
+    return true;
+}
+
+/* ---------------------------------------------------------- web addresses ---- */
+
+/* xdg-open (open on macOS) starts the program the system keeps for a URL; with
+ * `program` that program is started with `argument` instead (View in Browser).
+ * It goes its own way through a grandchild, so that there is no zombie to wait
+ * for. Not compiled or run: there is no POSIX build where this was written. */
+static bool ec_spawn(const char *program, const char *argument) {
+    pid_t child;
+    int status;
+    if (!program || !*program || !argument || !*argument) return false;
+    child = fork();
+    if (child < 0) return false;
+    if (child == 0) {
+        pid_t runner = fork();
+        if (runner == 0) {
+            int null = open("/dev/null", O_WRONLY);   /* what it has to say is not the editor's */
+            if (null >= 0) {
+                dup2(null, STDOUT_FILENO);
+                dup2(null, STDERR_FILENO);
+                if (null > STDERR_FILENO) close(null);
+            }
+            execlp(program, program, argument, (char *)NULL);
+            _exit(127);
+        }
+        _exit(runner < 0 ? 1 : 0);
+    }
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+#if defined(__APPLE__)
+#define EC_SYSTEM_OPENER "open"
+#else
+#define EC_SYSTEM_OPENER "xdg-open"
+#endif
+
+bool ec_host_open_url(const char *url) { return ec_spawn(EC_SYSTEM_OPENER, url); }
+
+bool ec_host_run_program(const char *program, const char *argument) {
+    return ec_spawn(program && *program ? program : EC_SYSTEM_OPENER, argument);
+}
+
+size_t ec_host_drives(ec_host_drive *out, size_t cap) {
+    if (!cap) return 0;                             /* the one root there is: the system has no drive letters */
+    memset(&out[0], 0, sizeof out[0]);
+    snprintf(out[0].root, sizeof out[0].root, "/");
+    return 1;
+}
+
+/* ------------------------------------------------------------- printing ---- */
+/* Not there on these systems yet: the pages are laid out for an A4 sheet at
+ * 96 pixels to the inch (that is what the preview shows), and no job can be
+ * started. */
+
+void ec_host_printers(ec_host_name_fn entry, void *user) { (void)entry; (void)user; }
+
+bool ec_host_paper_query(const char *printer, const char *font_file, int size, ec_host_paper *out) {
+    (void)printer;
+    (void)font_file;
+    (void)size;
+    memset(out, 0, sizeof *out);
+    out->width = 794;                                /* A4: 210 by 297 millimetres */
+    out->height = 1123;
+    out->dpi = 96;
+    out->cell_w = 7;                                 /* a fixed-pitch font of about 10 points */
+    out->line_h = 14;
+    return true;
+}
+
+void *ec_host_print_start(const ec_host_print_job *job, char *error, size_t cap) {
+    (void)job;
+    snprintf(error, cap, "Printing is not available on this system yet.");
+    return NULL;
+}
+
+bool ec_host_page_print(void *job, const ec_host_page *page) { (void)job; (void)page; return false; }
+void ec_host_print_end(void *job, bool cancel) { (void)job; (void)cancel; }
+bool ec_host_print_setup(void *window) { (void)window; return false; }
+
+static const ec_host_printing ec_printing = { ec_host_printers, ec_host_paper_query, ec_host_print_start, ec_host_page_print, ec_host_print_end };
+
+const ec_host_printing *ec_host_print_interface(void) { return &ec_printing; }

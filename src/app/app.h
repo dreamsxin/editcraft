@@ -29,6 +29,12 @@
 #include "app/directories.h"
 #include "app/workspace_session.h"
 #include "app/usertools.h"
+#include "app/browser.h"
+#include "app/suggest.h"
+#include "app/hex.h"
+#include "app/print.h"
+#include "app/folding.h"
+#include "app/record.h"
 #include "app/host.h"
 #include "core/ec_doc.h"
 #include "core/ec_view.h"
@@ -59,9 +65,20 @@ typedef struct ec_document {
     ec_lex_cache lex;           /* what the lexer remembers of each line; follows the document when the tab moves */
     bool log_watch;             /* Document > Log File Watch: the file is looked at every second and read again when it has changed (watch.c) */
     ec_filechange_document file_changes;
+    bool hex;                   /* Edit > Hex Viewer: the document is shown as the bytes of its file, not as its text (hex.c) */
+    bool split;                 /* Window > Splitter > Split: the document is shown in two panes, each with a view of its own (editor.c) */
+    bool split_active;          /* which pane `view` is in: the upper one, or (true) the lower one; `other` is in the other */
+    float split_at;             /* where the bar between them is, from the top: 0 to 1 */
+    ec_view other;              /* the other pane's view; nothing in it unless the window is split */
     ec_host_stamp stamp;        /* the document's file as it was last looked at */
     bool has_stamp;
+    ec_remote *remote;          /* a file on an FTP server, edited as its local copy (uploads.c); NULL for a file of the disk */
 } ec_document;
+
+/* The encodings the Encoding dialog offers (Reload As, Convert Encoding), and
+ * Open Remote with "Automatic" before them. */
+extern const ec_enc ec_encoding_choices[];
+enum { EC_ENCODING_CHOICES = 5 };
 
 /* A question the interface is asking: may the changes of a document be
  * thrown away? The scope says what is being closed. */
@@ -87,12 +104,17 @@ typedef struct ec_find {
  * until OK (docopts.c). */
 typedef struct ec_doc_options {
     bool wrap_open, tab_open, go_line_open, go_column_open;
+    bool go_offset;                  /* Go to Line/Offset was asked for in the Hex Viewer: the number is an offset in the bytes */
     bool wrap_on, wrap_save;          /* Word Wrap Options */
     int wrap_method;                  /* 0: at the window edge; 1: after the format column */
     char wrap_col[12];
     bool insert_spaces, auto_indent;  /* Tab/Indent */
     char tab_size[12], indent_open[4], indent_close[4], end_statement[4];
     int tab_type;                     /* the file type Tab/Indent is about (a document without one is Text) */
+    bool markers_open;                /* Document > Column Marker > Set Column Marker */
+    char marker_col[EC_TYPE_MARKER_MAX][8];   /* what its Marker 1..20 fields hold: a column, or nothing */
+    bool marker_show;                 /* Show markers */
+    int marker_type;                  /* the file type the markers are for (as tab_type) */
     char go_line[24], go_column[24];  /* what the Go To dialogs are asked for */
     bool sort_open;                   /* Tools > Sort */
     int sort_order;                   /* Order: 0 ascending, 1 descending */
@@ -127,13 +149,21 @@ typedef struct ec_app {
 
     /* what is shown, and how */
     bool show_user_toolbar;
+    bool show_browser_toolbar;  /* View > Toolbars/Views > Browser Toolbar (browser.c) */
     bool show_toolbar, show_status_bar, show_tabs, show_line_numbers, show_ruler, zoom_ctrl_wheel;
     bool full_screen_on;       /* View > Full Screen: the window covers its monitor */
     bool allow_virtual_space, fixed_column_paste;
+    bool lock_insert;          /* Edit > Others > Lock Insert Mode: the Insert key does not switch to overtype */
+    bool allow_drag_drop;      /* Edit > Others > Allow Drag & Drop: the selection can be dragged to another place in the document */
+    bool copy_on_mouse_select, paste_on_right_click, copy_on_selection_only;   /* Edit > Clipboard (editor.c, app.c) */
     bool show_syntax, show_brace;   /* syntax colours; the bracket that goes with the one at the caret */
+    bool show_url, show_word, show_indent_guide;   /* View: URLs and addresses in their own colour; the other occurrences of the word at the caret; the lines at the tab stops */
+    bool folding;               /* View > Code Folding > Use Code Folding: the folds of the documents hide the lines of their blocks (folding.c) */
     bool show_ws_tabs, show_ws_spaces, show_ws_break;   /* View > White Spaces: the marks for tabs, spaces and line breaks */
     float font_size;           /* of the editor, in points */
     char font_file[EC_PATH_MAX];   /* the file the editor's font was loaded from (View > Screen Font > Set Font); empty for the built-in one */
+    float printer_font_size;    /* the printer's own font (View > Printer Font > Set Printer Font), for printing while the screen font is not mirrored */
+    char printer_font_file[EC_PATH_MAX];
     int editor_font;           /* the interface library's font the editor's text is drawn with: CUI_FONT_MONO, or one loaded from font_file */
     int font_fallback;         /* what was added to the built-in fonts for CJK, and is added to a font of the editor's own; -1 when there is none */
     int format_col;            /* the Format column: split, reformat and align to it (EditPlus: 80) */
@@ -175,6 +205,13 @@ typedef struct ec_app {
     ec_directories directories;
     ec_workspace_session workspace_session;
     ec_user_tools user_tools;
+    ec_browser browser;        /* View in Browser: where its temporary copies are (browser.c) */
+    ec_suggest suggest;        /* Edit > Suggest: the list under the caret (suggest.c) */
+    ec_hex hex;                /* Edit > Hex Viewer: the bytes that are shown (hex.c) */
+    ec_print print;            /* File > Print and its relations, and the Print page (print.c) */
+    const ec_host_printing *printing;   /* the host's printers: the self-test puts a stand-in here */
+    ec_record record;           /* Tools > Record: what was recorded, and the playback going on (record.c) */
+    struct { bool on, dragging; float at; } split_placing;   /* Window > Splitter > Split: the bar is being placed, with the pointer or the keys (editor.c) */
     int output_jump;
     bool editor_focus_request;
     cui_id editor_id;
@@ -201,9 +238,15 @@ typedef struct ec_app {
     bool (*pick_file)(struct ec_app *a, bool saving, char *path, size_t cap);
     bool (*pick_workspace)(struct ec_app *a, bool saving, char *path, size_t cap);
     bool (*pick_folder)(struct ec_app *a, char *path, size_t cap);
+    bool (*pick_recording)(struct ec_app *a, bool saving, char *path, size_t cap);   /* Record > Export / Import Recording; pick_file where there is none */
     void (*set_title)(struct ec_app *a, const char *title);
     void (*quit)(struct ec_app *a);
     void (*full_screen)(struct ec_app *a, bool on);   /* View > Full Screen; NULL where the window cannot do it */
+    void (*open_url)(struct ec_app *a, const char *url);   /* Search > Go to URL and Ctrl+double-click: the system's browser or mail program; NULL where it cannot be done */
+    /* View in Browser: the browser `program` (NULL: the system's own) is given the address. NULL where it cannot be done. */
+    void (*open_in_browser)(struct ec_app *a, const char *program, const char *url);
+    /* Printer Setup (the Print page, the Print dialog): the system's own dialog. NULL where there is none. */
+    bool (*print_setup)(struct ec_app *a);
 } ec_app;
 
 void ec_app_init(ec_app *a, const char *config_dir);
@@ -215,6 +258,9 @@ void ec_app_frame(cui_ctx *ui, ec_app *a);
 /* Documents */
 int ec_app_new(ec_app *a);                        /* a new untitled document, shown; its index */
 bool ec_app_open(ec_app *a, const char *path);    /* opens a file, or shows it when it is open already */
+/* As ec_app_open, read as `enc` ((ec_enc)-1: as its BOM and its file type say) and not put among the recent
+ * files: for the local copy of a remote file. false, with the reason in `error`, when it cannot be read. */
+bool ec_app_open_as(ec_app *a, const char *path, ec_enc enc, char *error, size_t cap);
 /* Read an editable file with the type's encoding default for files without
  * a BOM. An explicit encoding is used exactly as Reload As specifies. */
 bool ec_app_load_file(ec_doc *doc, const char *path, ec_enc enc, char *error, size_t cap);
@@ -229,6 +275,9 @@ void ec_app_close_tab(ec_app *a, int index);      /* closes a tab, asking about 
 void ec_app_close_picked(ec_app *a);
 void ec_app_answer(ec_app *a, int answer);        /* the answer to that question: 1 save the changes, 2 throw them away, 3 close nothing */
 bool ec_app_save(ec_app *a, int index);           /* saves; asks for a name when the document has none */
+/* The text Save writes, to `path`, which the document takes as its file from now on: what Save As does
+ * once a file was chosen, and what Save As Remote does for the local copy (uploads.c). */
+bool ec_app_save_to(ec_app *a, int index, const char *path);
 /* Save Copy As: asks for a file and writes the document to it; the document keeps its name and its changes. */
 bool ec_app_save_copy(ec_app *a, int index);
 /* Build the text that would be written by Save, before encoding. */
@@ -269,6 +318,10 @@ void ec_app_quit(ec_app *a);                      /* closes the window, through 
  * asked about as File > Exit does. Returns false, and the window stays open:
  * the program closes it itself once every document has been answered for. */
 bool ec_app_close_requested(ec_app *a);
+/* Opens a URL or an e-mail address with the program the system keeps for it
+ * (Go to URL, Ctrl+double-click). A www. address is given its http://. false
+ * when it is too long or there is no way to open one. */
+bool ec_app_open_url(ec_app *a, const char *text, size_t len);
 
 /* The parts of the frame. */
 void ec_menu_bar(cui_ctx *ui, ec_app *a);
@@ -277,9 +330,22 @@ void ec_user_toolbar(cui_ctx *ui, ec_app *a);
 void ec_doc_tabs(cui_ctx *ui, ec_app *a);
 void ec_status_bar(cui_ctx *ui, ec_app *a);
 void ec_editor(cui_ctx *ui, ec_app *a);
+/* The colour a kind of token is drawn in, as the editor draws the document, as
+ * 0x00BBGGRR (-1: plain text). Printing paints its pages with it. */
+uint32_t ec_editor_kind_rgb(cui_ctx *ui, const ec_app *a, const ec_document *doc, int kind);
 /* A key pressed while the editor has the keyboard: true when the editor takes it. */
 bool ec_editor_handles(int mods, int key);
 bool ec_editor_key(ec_view *v, int mods, int key);
+/* Window > Splitter (editor.c): Split places the bar between two panes of the
+ * document shown; Next Pane and Previous Pane go from one to the other. */
+void ec_split_command(ec_app *a);
+void ec_split_key(ec_app *a, int key, int mods);      /* while the bar is placed: Up, Down, Enter and Esc */
+bool ec_split_next(ec_app *a);
+/* The other pane's view is let go: the window is one pane again (as a document
+ * closes, or its text is replaced). */
+void ec_split_end(ec_document *doc);
+/* A view made ready for the editor: the document's, or its other pane's. */
+void ec_view_start(ec_app *a, ec_view *v, ec_doc *d);
 
 /* Find and Replace (find.c). */
 void ec_find_init(void);                           /* once at start-up: tells the core its regular expression engine */
@@ -300,6 +366,7 @@ bool ec_find_matcher(ec_app *a, const ec_document *d, ec_matcher *m);
 /* The small dialogs of the Document, Search, File and Tools menus (docopts.c). */
 void ec_wrap_options_open(ec_app *a, ec_document *d);   /* Word Wrap Options, showing the document's settings */
 void ec_tab_options_open(ec_app *a, ec_document *d);    /* Tab/Indent, showing the document's settings */
+void ec_markers_open(ec_app *a, ec_document *d);        /* Document > Column Marker > Set Column Marker, showing the file type's */
 void ec_go_line_open(ec_app *a);                        /* Search > Go To > Go to Line/Offset */
 void ec_go_column_open(ec_app *a);                      /* Search > Go To > Go to Column */
 void ec_sort_open(ec_app *a);                           /* Tools > Sort, with the options it was left with */

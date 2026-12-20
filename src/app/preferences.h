@@ -17,6 +17,30 @@ typedef struct ec_function_profile {
     bool partial;
 } ec_function_profile;
 
+/* The Tools page: what View in Browser shows the document with (browser.c) */
+typedef struct ec_tools_prefs {
+    char browser[4][EC_PATH_MAX];   /* Browser 1..4: the program that shows the document; empty: the system's own browser */
+    char web_root[EC_PATH_MAX];     /* Web server root directory: a document in it is shown as an address on the server, not as a file */
+    char web_host[128];             /* Web server IP or host name; empty: localhost */
+    bool temp_file;                 /* Use temporary file in browser preview: a copy is shown, and the document is not saved */
+} ec_tools_prefs;
+
+/* The Print page: how documents are printed (print.c). */
+#define EC_PRINT_TEXT_MAX 96        /* room for a header and for a footer */
+
+typedef struct ec_print_prefs {
+    int margin[4];               /* Left, Right, Top, Bottom, in millimetres */
+    bool draw_margin;            /* Draw margin in preview */
+    char header[EC_PRINT_TEXT_MAX], footer[EC_PRINT_TEXT_MAX];   /* their text, with the macros of the header and the footer */
+    int first_page;              /* Beginning page number */
+    bool separate_line;          /* Draw separating line */
+    bool ignore_header;          /* Ignore header/footer */
+    bool ignore_color;           /* Ignore text color */
+    bool always_wrap;            /* Always apply word wrap */
+    bool hide_numbers;           /* Hide line numbers */
+    bool mirror;                 /* Fonts page: Printer font mirrors screen font */
+} ec_print_prefs;
+
 typedef struct ec_preferences {
     bool reload_files, reload_buffers, create_document;
     int eol, encoding;
@@ -28,6 +52,8 @@ typedef struct ec_preferences {
     ec_layout_prefs layout;
     ec_colors colors;
     ec_filechange_options file_changes;
+    ec_tools_prefs tools;
+    ec_print_prefs print;
 } ec_preferences;
 
 typedef struct ec_preferences_dialog {
@@ -63,10 +89,15 @@ typedef struct ec_preferences_dialog {
     int function_type;
     unsigned function_edit_generation;
     char function_pattern[EC_FUNCTION_PATTERN_MAX], function_error[96];
+    char margin[4][8], first_page[8];   /* the Print page's numbers, as its fields hold them */
+    char print_error[96];
+    unsigned print_generation;          /* counts the openings: the page's controls are new each time */
 } ec_preferences_dialog;
 
 struct ec_app;
 void ec_preferences_open(struct ec_app *a);
+/* on the page Print Setup opens, as in EditPlus */
+void ec_preferences_open_print(struct ec_app *a);
 void ec_preferences_open_templates(struct ec_app *a);
 void ec_preferences_open_layout(struct ec_app *a);
 void ec_preferences_panel(cui_ctx *ui, struct ec_app *a);

@@ -253,6 +253,162 @@ size_t ec_doc_mark_lines(ec_doc *d, const ec_matcher *m) {
     return count;
 }
 
+/* --------------------------------------------------- URLs and e-mail addresses ---- */
+/* What View > URL Highlighting colours and Go to URL opens. A URL is
+ * scheme://… (any scheme; mailto: without the slashes) or www.…; an address is
+ * someone@host.domain. One ends at the first blank, control character, quote
+ * or angle bracket, and then loses the punctuation that follows it: a full
+ * stop, a comma, a closing parenthesis it did not open. */
+
+/* a byte of a URL or of an address: not a blank, a control character, a quote or an angle bracket */
+static bool ec__url_char(unsigned char c) { return c > ' ' && c != '"' && c != '\'' && c != '<' && c != '>' && c != 0x7F; }
+
+static bool ec__ascii_alpha(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static bool ec__ascii_alnum(unsigned char c) { return ec__ascii_alpha(c) || (c >= '0' && c <= '9'); }
+
+/* what may stand before the @ of an address; a URL begins with one of these too */
+static bool ec__local_char(unsigned char c) { return ec__ascii_alnum(c) || c == '.' || c == '_' || c == '%' || c == '+' || c == '-'; }
+
+/* a scheme at `i`: letters, then letters, digits, + - and ., then :// (or a
+ * colon alone, for mailto). `body` is where what comes after it begins. */
+static bool ec__scheme_at(const char *text, size_t len, size_t i, size_t *body) {
+    size_t p = i;
+    if (p >= len || !ec__ascii_alpha((unsigned char)text[p])) return false;
+    while (p < len && ec__ascii_alpha((unsigned char)text[p])) p++;
+    while (p < len && (ec__ascii_alnum((unsigned char)text[p]) || text[p] == '+' || text[p] == '-' || text[p] == '.')) p++;
+    if (p >= len || text[p] != ':') return false;
+    if (p + 2 < len && text[p + 1] == '/' && text[p + 2] == '/') { *body = p + 3; return true; }
+    if (p - i == 6 && memcmp(text + i, "mailto", 6) == 0) { *body = p + 1; return true; }
+    return false;
+}
+
+/* the URL or the address that begins at `i`, where a character a URL may
+ * begin with stands and none did before it */
+static bool ec__url_at(const char *text, size_t len, size_t i, size_t *end) {
+    size_t s, e, k, opens = 0, closes = 0, dot;
+    bool scheme = ec__scheme_at(text, len, i, &s);
+    if (!scheme && i + 4 < len && ec__lower((unsigned char)text[i]) == 'w' && ec__lower((unsigned char)text[i + 1]) == 'w' &&
+        ec__lower((unsigned char)text[i + 2]) == 'w' && text[i + 3] == '.') { s = i + 4; scheme = true; }   /* www.… */
+    if (scheme) {
+        if (s >= len || !ec__url_char((unsigned char)text[s])) return false;   /* nothing follows the scheme: not a URL */
+        e = s;
+        while (e < len && ec__url_char((unsigned char)text[e])) e++;
+        while (e > s && strchr(".,;:!?'", text[e - 1])) e--;   /* the punctuation that follows */
+        for (k = i; k < e; k++) {
+            if (text[k] == '(') opens++;
+            else if (text[k] == ')') closes++;
+        }
+        while (e > s && closes > opens && text[e - 1] == ')') { e--; closes--; }   /* a parenthesis it did not open */
+        *end = e;
+        return true;
+    }
+    /* an address: someone@host.domain, the last part of the host being letters, two or more */
+    s = i;
+    while (s < len && ec__local_char((unsigned char)text[s])) s++;
+    if (s == i || s >= len || text[s] != '@') return false;
+    s++;
+    dot = s;
+    if (s >= len || !ec__ascii_alnum((unsigned char)text[s])) return false;
+    while (s < len && (ec__ascii_alnum((unsigned char)text[s]) || text[s] == '.' || text[s] == '-')) s++;
+    while (s > dot && !ec__ascii_alnum((unsigned char)text[s - 1])) s--;   /* a full stop or a dash that follows */
+    k = s;
+    while (k > dot && text[k - 1] != '.') k--;
+    if (s - k < 2) return false;                            /* no domain, or a one-letter ending */
+    for (; k < s; k++) if (!ec__ascii_alpha((unsigned char)text[k])) return false;
+    *end = s;
+    return true;
+}
+
+bool ec_search_url(const char *text, size_t len, size_t from, size_t *pos, size_t *n) {
+    size_t i = from > len ? len : from, e = 0;   /* e: set by ec__url_at before it is read */
+    while (i < len) {
+        if (ec__local_char((unsigned char)text[i]) && (i == 0 || !ec__local_char((unsigned char)text[i - 1])) &&
+            ec__url_at(text, len, i, &e)) {
+            *pos = i;
+            *n = e - i;
+            return true;
+        }
+        i++;
+    }
+    return false;
+}
+
+bool ec_search_url_at(const char *text, size_t len, size_t pos, size_t *start, size_t *end) {
+    size_t i = 0, s = 0, n = 0;
+    if (pos > len) return false;                       /* past the end of the line: in none of them */
+    while (ec_search_url(text, len, i, &s, &n)) {
+        if (pos < s) return false;
+        if (pos <= s + n) {                                /* at its end counts as in it: a pointer's click lands on either side */
+            *start = s;
+            *end = s + n;
+            return true;
+        }
+        i = s + n;
+    }
+    return false;
+}
+
+/* The URL Go to URL opens from `from`: the one `from` is in or at the end of,
+ * else the first one at or after it; with `wrap`, the first one of the
+ * document when there is none, as far back as `from`. */
+bool ec_doc_find_url(const ec_doc *d, size_t from, bool wrap, size_t *pos, size_t *n) {
+    ec__buf b;
+    size_t lines = ec_doc_line_count(d), own, ls, len, p, k, s, e;
+    bool found = false;
+    if (from > d->len) from = d->len;
+    own = ec_doc_line_of(d, from);
+    if (ec_doc_url_at(d, from, &s, &e)) {              /* the one it is in: what comes back is where it begins and ends */
+        *pos = s;
+        *n = e - s;
+        return true;
+    }
+    ec__buf_init(&b);
+    for (size_t pass = 0; pass < 2 && !found; pass++) {
+        if (pass && (!wrap || own == 0)) break;
+        for (size_t line = pass ? 0 : own; line < lines && (pass ? line <= own : 1); line++) {
+            ls = ec_doc_line_start(d, line);
+            len = ec__line(&b, d, line);
+            if (len == (size_t)-1) break;
+            if (ec_search_url(b.p, len, line == own ? (pass ? 0 : from - ls) : 0, &p, &k)) {
+                if (pass && line == own && ls + p + k > from) break;   /* on `from`'s own line: only what lies before it */
+                found = true;
+                *pos = ls + p;
+                *n = k;
+                break;
+            }
+        }
+    }
+    ec__buf_free(&b);
+    return found;
+}
+
+void ec_search_each_word(const char *text, size_t len, ec_search_word_fn fn, void *user) {
+    size_t i = 0;
+    while (i < len) {
+        size_t start;
+        while (i < len && !ec__word_char((unsigned char)text[i])) i++;
+        start = i;
+        while (i < len && ec__word_char((unsigned char)text[i])) i++;
+        if (i > start && !fn(text + start, i - start, user)) return;
+    }
+}
+
+/* The URL or address `pos` is in or at the end of. */
+bool ec_doc_url_at(const ec_doc *d, size_t pos, size_t *start, size_t *end) {
+    ec__buf b;
+    size_t line, ls, len, s = 0, e = 0;
+    bool found;
+    if (pos > d->len) pos = d->len;
+    line = ec_doc_line_of(d, pos);
+    ls = ec_doc_line_start(d, line);
+    ec__buf_init(&b);
+    len = ec__line(&b, d, line);
+    found = len != (size_t)-1 && ec_search_url_at(b.p, len, pos - ls, &s, &e);
+    if (found) { *start = ls + s; *end = ls + e; }
+    ec__buf_free(&b);
+    return found;
+}
+
 /* ------------------------------------------------------------- replacing ---- */
 
 /* where a position on a line that became `w` bytes long (it was `len`) lands */

@@ -307,17 +307,21 @@ static void ec__caret_row(const ec_view *v, size_t *line, size_t *row) {
 }
 
 void ec_view_up(ec_view *v, bool extend) {
-    size_t line, row;
+    size_t line, row, step;
+    const ec_fold_map *folds = ec_fold_view(v);
     ec__caret_row(v, &line, &row);
-    if (row > 0) ec__vertical(v, line, row - 1, extend);
-    else if (line > 0) ec__vertical(v, line - 1, ec_view_row_count(v, line - 1) - 1, extend);
+    if (row > 0) { ec__vertical(v, line, row - 1, extend); return; }
+    step = ec_fold_prev(folds, v->doc, line);        /* the line before it that is shown */
+    if (step < ec_doc_line_count(v->doc)) ec__vertical(v, step, ec_view_row_count(v, step) - 1, extend);
 }
 
 void ec_view_down(ec_view *v, bool extend) {
-    size_t line, row;
+    size_t line, row, step;
+    const ec_fold_map *folds = ec_fold_view(v);
     ec__caret_row(v, &line, &row);
-    if (row + 1 < ec_view_row_count(v, line)) ec__vertical(v, line, row + 1, extend);
-    else if (line + 1 < ec_doc_line_count(v->doc)) ec__vertical(v, line + 1, 0, extend);
+    if (row + 1 < ec_view_row_count(v, line)) { ec__vertical(v, line, row + 1, extend); return; }
+    step = ec_fold_next(folds, v->doc, line);        /* the line after it that is shown */
+    if (step < ec_doc_line_count(v->doc)) ec__vertical(v, step, 0, extend);
 }
 
 static size_t ec__first_non_blank(const ec_doc *d, size_t from, size_t to) {
@@ -406,32 +410,36 @@ void ec_view_select_all(ec_view *v) { ec_view_select(v, 0, v->doc->len); }
 /* -------------------------------------------------------- scrolling */
 
 void ec_view_scroll_lines(ec_view *v, int lines) {
-    size_t n = ec_doc_line_count(v->doc);
-    if (v->wrap != EC_WRAP_OFF) {                  /* by the rows the lines are shown on */
-        ec_view_rows_move(v, v->top_line, v->top_row, lines, &v->top_line, &v->top_row);
-        return;
-    }
-    long top = (long)v->top_line + lines;
-    v->top_line = (size_t)(top < 0 ? 0 : top >= (long)n ? n - 1 : top);
+    /* by the rows shown: without word wrap a line is one, and the lines a fold hides are passed over */
+    ec_view_rows_move(v, v->top_line, v->wrap != EC_WRAP_OFF ? v->top_row : 0, lines, &v->top_line, &v->top_row);
+}
+
+void ec_view_top_shown(ec_view *v) {
+    size_t n = ec_doc_line_count(v->doc), step;
+    const ec_fold_map *folds = ec_fold_view(v);
+    if (v->top_line >= n) v->top_line = n ? n - 1 : 0;
+    if (!ec_fold_hidden(folds, v->doc, v->top_line)) return;
+    step = ec_fold_next(folds, v->doc, v->top_line); /* the next line that is shown, or the last one before it */
+    v->top_line = step < n ? step : ec_fold_prev(folds, v->doc, v->top_line);
     v->top_row = 0;
 }
 
 void ec_view_scroll_to_line(ec_view *v, size_t line) {
-    size_t n = ec_doc_line_count(v->doc);
-    v->top_line = line < n ? line : n - 1;
+    v->top_line = line;
     v->top_row = 0;
+    ec_view_top_shown(v);
 }
 
 void ec_view_scroll_x(ec_view *v, int px) { v->scroll_x = px > 0 ? px : 0; }
 
 void ec_view_ensure_visible(ec_view *v) {
-    size_t line = ec_view_caret_line(v), n = ec_doc_line_count(v->doc);
+    size_t line = ec_view_caret_line(v);
     size_t row = ec_view_caret_row(v);
     int vis = ec_view_visible_lines(v);
     long off = ec_view_rows_between(v, v->top_line, v->top_row, line, row);   /* rows from the top to the caret; negative when it is above */
     if (off < 0) { v->top_line = line; v->top_row = row; }
     else if (vis > 0 && off >= vis) ec_view_rows_move(v, line, row, -(vis - 1), &v->top_line, &v->top_row);
-    if (v->top_line + 1 > n) { v->top_line = n - 1; v->top_row = 0; }
+    ec_view_top_shown(v);                          /* within the document, and a line that is shown */
     if (v->top_row && v->top_row >= ec_view_row_count(v, v->top_line)) v->top_row = 0;   /* the top line has fewer rows than it did */
     if (v->wrap == EC_WRAP_WINDOW && !ec_view_virtual_cells(v)) v->scroll_x = 0;       /* every row is as wide as the window */
     else if (v->m.char_w > 0 && v->m.view_w > v->m.char_w) {
@@ -446,11 +454,11 @@ void ec_view_ensure_visible(ec_view *v) {
 }
 
 void ec_view_center(ec_view *v) {
-    size_t n = ec_doc_line_count(v->doc), line, row;
+    size_t line, row;
     long half = (long)(ec_view_visible_lines(v) / 2);
     ec__caret_row(v, &line, &row);
     ec_view_rows_move(v, line, row, -half, &v->top_line, &v->top_row);
-    if (v->top_line + 1 > n) { v->top_line = n - 1; v->top_row = 0; }
+    ec_view_top_shown(v);
 }
 
 /* ---------------------------------------------------------- editing */
@@ -1034,6 +1042,83 @@ bool ec_view_duplicate_line(ec_view *v) {
     v->want_col = -1;
     ec__sync(v);
     return true;
+}
+
+/* Copy and Cut with nothing selected (EditPlus, while Copy on Selection Only
+ * is off): the current line, its line break included. Cut takes the line away
+ * as Delete Line does. The empty last line of a document that ends with a
+ * line break is not one: there is nothing to copy or take. */
+bool ec_view_copy_line(ec_view *v) {
+    size_t line = ec_view_caret_line(v), len;
+    char *text;
+    if (!v->clip.set) return false;
+    if (line + 1 >= ec_doc_line_count(v->doc) && ec_view_line_len(v, line) == 0) return false;
+    text = (char *)malloc(ec_view_line_len(v, line) + 2 + 1);
+    if (!text) return false;
+    len = ec__line_text(v->doc, line, text);
+    v->clip.set(v->clip.user, text, len);
+    free(text);
+    return true;
+}
+
+bool ec_view_cut_line(ec_view *v) {
+    const ec_doc *d = v->doc;
+    size_t line = ec_view_caret_line(v), n = ec_doc_line_count(d), a, b;
+    if (d->read_only || !v->clip.set) return false;
+    a = ec_doc_line_start(d, line);
+    b = ec_doc_line_end(d, line);
+    if (line + 1 >= n && line > 0) a = ec_doc_line_end(d, line - 1) - (size_t)ec_doc_line_term(d, line - 1);   /* the last line: take the break before it */
+    if (a == b) return false;
+    return ec_view_copy_line(v) && ec__kill(v, a, b);
+}
+
+/* Drag and drop: the selection, or a copy of it, goes to `pos` */
+bool ec_view_drop_selection(ec_view *v, size_t pos, bool copy) {
+    ec_doc *d = v->doc;
+    size_t a, b, len, at;
+    char *text;
+    bool ok;
+    if (d->read_only || ec_view_column_mode(v) != EC_COLUMN_NONE) return false;
+    ec_view_sel(v, &a, &b);
+    if (a == b || (pos >= a && pos <= b)) return false; /* nothing selected, or dropped onto itself or its own edges */
+    if (pos > d->len) pos = d->len;
+    len = b - a;
+    text = ec_doc_slice(d, a, b);
+    if (!text) return false;
+    ec_view_clip_cancel(v);                           /* the places it remembers are of the text as it was */
+    ec__sync(v);
+    ec_doc_break_undo(d);
+    ec_doc_begin_step(d);
+    /* what is dropped goes in first: should taking the original away fail
+     * then, the text is copied, not lost */
+    ok = ec_doc_insert(d, pos, text, len);
+    if (ok && !copy) ok = ec_doc_delete(d, pos >= b ? a : a + len, len);
+    ec_doc_end_step(d);
+    free(text);
+    at = pos;
+    if (pos >= b) at = copy ? pos : pos - len;         /* where what was dropped lies now */
+    v->caret = v->anchor = at > d->len ? d->len : at;
+    v->virtual_cells = 0;
+    v->want_col = -1;
+    if (ok) v->caret = v->anchor + len;                /* what was dropped is the selection */
+    ec__sync(v);
+    ec_doc_break_undo(d);                              /* the next step begins with this selection, not the one before the drop */
+    return ok;
+}
+
+bool ec_view_word_at(const ec_view *v, size_t pos, size_t *a, size_t *b) {
+    const ec_doc *d = v->doc;
+    size_t p, q;
+    if (!d->len) return false;
+    if (pos > d->len) pos = d->len;
+    p = q = pos;
+    if (pos < d->len && ec__class(d, pos) == 1) {     /* in a word: the run goes on to the right */
+        while (q < d->len && ec__class(d, q) == 1) q = ec_doc_next(d, q);
+    } else if (pos == 0 || ec__class(d, ec_doc_prev(d, pos)) != 1) return false;   /* blanks, punctuation, a line break */
+    while (p > 0 && ec__class(d, ec_doc_prev(d, p)) == 1) p = ec_doc_prev(d, p);
+    *a = p;
+    *b = q;
+    return p < q;
 }
 
 /* move the lines of the selection (or the caret's line) over their neighbour */

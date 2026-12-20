@@ -50,6 +50,9 @@ typedef struct ec_doc {
     bool sel_valid;       /* a selection has been reported */
     size_t *markers;      /* marked lines as byte offsets (the start of the line when marked), ascending; they follow their lines through edits and undo */
     size_t nmarkers, marker_cap;
+    size_t *folds;        /* code folding: the lines whose block is collapsed, kept as the markers are */
+    size_t nfold, fold_cap;
+    size_t fold_seq;      /* counts changes to the folds: what is made from them is made again */
     uint64_t edit_seq;    /* counts changes to the text: edits, undo, redo, clear */
     size_t edit_line;     /* the line the last change began in: the lines before it are as they were */
 } ec_doc;
@@ -91,6 +94,18 @@ bool ec_doc_marker_prev(const ec_doc *d, size_t from, size_t *line);   /* the la
 size_t ec_doc_marker_count(const ec_doc *d);
 /* the marked lines, ascending, into `out` (at most cap; returns how many) */
 size_t ec_doc_markers_get(const ec_doc *d, size_t *out, size_t cap);
+
+/* ---- folds (code folding) ----
+ * A fold sits on a line as a marker does, and follows it through edits and
+ * undo. Which lines a fold hides is for ec_fold.c to say: the lines of the
+ * block the folded line begins. */
+bool ec_doc_fold_set(ec_doc *d, size_t line, bool on);   /* false when there was no room for one more */
+bool ec_doc_fold_toggle(ec_doc *d, size_t line);         /* true when it is set afterwards; false also when there was no room */
+void ec_doc_folds_clear(ec_doc *d);
+bool ec_doc_fold_has(const ec_doc *d, size_t line);
+size_t ec_doc_fold_count(const ec_doc *d);
+/* the folded lines, ascending, into `out` (at most cap; returns how many) */
+size_t ec_doc_folds_get(const ec_doc *d, size_t *out, size_t cap);
 bool ec_doc_undo(ec_doc *d, ec_sel *sel);
 bool ec_doc_redo(ec_doc *d, ec_sel *sel);
 
@@ -133,6 +148,11 @@ bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap);
 /* The same, with other text in place of the document's (ec_view_wrap.c:
  * Save wrapped lines with CR/LF). The document is not changed, only marked saved. */
 bool ec_doc_save_text(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap);
+/* The bytes a file of `text` has in the document's encoding, byte order mark
+ * included: what Save would write (Edit > Hex Viewer shows them). malloc'd;
+ * NULL when the text cannot be written in this encoding on this system, or
+ * out of memory. */
+unsigned char *ec_doc_encode_text(const ec_doc *d, const char *text, size_t len, size_t *n);
 
 /* The system code page codec (EC_ENC_SYSTEM). The core has none of its own;
  * the platform layer registers one at start-up. */

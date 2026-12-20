@@ -314,6 +314,13 @@ static bool ec__apply(ec_doc *d, size_t pos, size_t del_len, const char *text, s
             d->markers[k] = o < pos ? o : (o < b ? pos : (size_t)((ptrdiff_t)o + diff));
         }
     }
+    if (d->nfold) {                                    /* the folds sit on lines as the markers do */
+        ptrdiff_t diff = (ptrdiff_t)n - (ptrdiff_t)del_len;
+        for (size_t k = 0; k < d->nfold; k++) {
+            size_t o = d->folds[k];
+            d->folds[k] = o < pos ? o : (o < b ? pos : (size_t)((ptrdiff_t)o + diff));
+        }
+    }
 
     ec__move_gap(d, pos);
     char *del = NULL;
@@ -359,6 +366,7 @@ void ec_doc_clear(ec_doc *d) {
     d->gap_len = d->cap;
     d->modified = false;
     d->nmarkers = 0;                 /* the text is gone; the markers on it go too */
+    d->nfold = 0;                    /* and the folds */
     ec__rebuild_lines(d);
     d->edit_seq++;                   /* nothing of the old text is left anywhere */
     d->edit_line = 0;
@@ -369,6 +377,7 @@ void ec_doc_free(ec_doc *d) {
     free(d->buf);
     free(d->lines);
     free(d->markers);
+    free(d->folds);
     free(d->path);
     free(d->name);
     memset(d, 0, sizeof *d);
@@ -887,6 +896,79 @@ size_t ec_doc_markers_get(const ec_doc *d, size_t *out, size_t cap) {
     size_t n = 0;
     for (size_t k = 0; k < d->nmarkers && n < cap; k++) {
         size_t l = ec__marker_line(d, d->markers[k]);
+        size_t at = 0;                                /* keep the list of lines sorted and without doubles */
+        while (at < n && out[at] < l) at++;
+        if (at < n && out[at] == l) continue;
+        memmove(out + at + 1, out + at, (n - at) * sizeof *out);
+        out[at] = l;
+        n++;
+    }
+    return n;
+}
+
+/* ------------------------------------------------------------- folds */
+
+/* the first fold offset at or after `offset` */
+static size_t ec__fold_at_offset(const ec_doc *d, size_t offset) {
+    size_t lo = 0, hi = d->nfold;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (d->folds[mid] < offset) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static bool ec__folds_reserve(ec_doc *d, size_t need) {
+    if (need <= d->fold_cap) return true;
+    size_t cap = d->fold_cap ? d->fold_cap * 2 : 16;
+    while (cap < need) cap *= 2;
+    size_t *p = (size_t *)realloc(d->folds, cap * sizeof *p);
+    if (!p) return false;
+    d->folds = p;
+    d->fold_cap = cap;
+    return true;
+}
+
+bool ec_doc_fold_set(ec_doc *d, size_t line, bool on) {
+    size_t off = ec_doc_line_start(d, line), at = ec__fold_at_offset(d, off);
+    if ((at < d->nfold && d->folds[at] == off) == on) return true;
+    if (!on) {
+        memmove(d->folds + at, d->folds + at + 1, (d->nfold - at - 1) * sizeof *d->folds);
+        d->nfold--;
+    } else {
+        if (!ec__folds_reserve(d, d->nfold + 1)) return false;
+        memmove(d->folds + at + 1, d->folds + at, (d->nfold - at) * sizeof *d->folds);
+        d->folds[at] = off;
+        d->nfold++;
+    }
+    d->fold_seq++;
+    return true;
+}
+
+bool ec_doc_fold_toggle(ec_doc *d, size_t line) {
+    size_t off = ec_doc_line_start(d, line), at = ec__fold_at_offset(d, off);
+    if (at < d->nfold && d->folds[at] == off) { ec_doc_fold_set(d, line, false); return false; }
+    return ec_doc_fold_set(d, line, true);
+}
+
+void ec_doc_folds_clear(ec_doc *d) {
+    if (!d->nfold) return;
+    d->nfold = 0;
+    d->fold_seq++;
+}
+
+bool ec_doc_fold_has(const ec_doc *d, size_t line) {
+    size_t at = ec__fold_at_offset(d, ec_doc_line_start(d, line));
+    return at < d->nfold && d->folds[at] < ec_doc_line_end(d, line);   /* a fold whose line drifted onto this one counts too */
+}
+
+size_t ec_doc_fold_count(const ec_doc *d) { return d->nfold; }
+
+size_t ec_doc_folds_get(const ec_doc *d, size_t *out, size_t cap) {
+    size_t n = 0;
+    for (size_t k = 0; k < d->nfold && n < cap; k++) {
+        size_t l = ec__marker_line(d, d->folds[k]);
         size_t at = 0;                                /* keep the list of lines sorted and without doubles */
         while (at < n && out[at] < l) at++;
         if (at < n && out[at] == l) continue;

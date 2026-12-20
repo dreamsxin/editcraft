@@ -1,18 +1,23 @@
 /* ec_host for Windows: the system code page, the configuration directory,
- * the command line, and a font for the scripts the built-in fonts lack. */
+ * the command line, a font for the scripts the built-in fonts lack, and
+ * printing. */
 #include "app/host.h"
 #include "core/ec_doc.h"
+#include "core/ec_font.h"
 
 #include <windows.h>
 #include <objbase.h>
 #include <sddl.h>
 #include <shellapi.h>
+#include <commdlg.h>
 
 #include <fcntl.h>
 #include <io.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 static wchar_t *ec_wide_path(const char *path) {
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
@@ -79,6 +84,20 @@ bool ec_host_make_dir(const char *path) {
     return ok && attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+/* MoveFileEx with the patience a scanner asks for: one may hold a file that was
+ * just written, or the one it goes over, a moment without sharing delete. The
+ * errors waited for are those that go away by themselves; the others are the
+ * caller's at once (a destination that is there, when it is not replaced). */
+static bool ec_move_file(const wchar_t *from, const wchar_t *to, DWORD flags, bool replacing) {
+    for (int attempt = 0; ; attempt++) {
+        DWORD error;
+        if (MoveFileExW(from, to, flags)) return true;
+        error = GetLastError();
+        if (attempt >= 7 || !(error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || (replacing && error == ERROR_ACCESS_DENIED))) return false;
+        Sleep(15);
+    }
+}
+
 bool ec_host_publish(const char *path, const char *temp, const char *data, size_t len, bool replace) {
     wchar_t *dest = ec_wide_path(path), *stage = ec_wide_path(temp);
     FILE *out = dest && stage ? _wfopen(stage, L"wbx") : NULL;
@@ -86,7 +105,7 @@ bool ec_host_publish(const char *path, const char *temp, const char *data, size_
     if (out) {
         ok = fwrite(data, 1, len, out) == len;
         if (fclose(out) != 0) ok = false;
-        if (ok) ok = MoveFileExW(stage, dest, replace ? MOVEFILE_REPLACE_EXISTING : 0) != 0;
+        if (ok) ok = ec_move_file(stage, dest, replace ? MOVEFILE_REPLACE_EXISTING : 0, replace);
         if (!ok) DeleteFileW(stage);
     }
     free(dest);
@@ -103,7 +122,7 @@ bool ec_host_exists(const char *path) {
 
 bool ec_host_rename(const char *from, const char *to) {
     wchar_t *a = ec_wide_path(from), *b = ec_wide_path(to);
-    bool ok = a && b && MoveFileExW(a, b, 0) != 0;   /* without MOVEFILE_REPLACE_EXISTING: a file that is there stays */
+    bool ok = a && b && ec_move_file(a, b, 0, false);   /* without MOVEFILE_REPLACE_EXISTING: a file that is there stays */
     free(a);
     free(b);
     return ok;
@@ -114,16 +133,7 @@ FILE *ec_host_open_write(const char *path) { return ec_open_utf8(path, "wb"); }
 bool ec_host_replace(const char *from, const char *to) {
     wchar_t *a = ec_wide_path(from), *b = ec_wide_path(to);
     bool ok = false;
-    if (a && b) {
-        /* A scanner may briefly hold a published file without sharing delete.
-         * Preserve atomic replacement and leave real path errors to the caller. */
-        for (int attempt = 0; attempt < 8; attempt++) {
-            if (MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING)) { ok = true; break; }
-            DWORD error = GetLastError();
-            if (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION && error != ERROR_ACCESS_DENIED) break;
-            if (attempt < 7) Sleep(15);
-        }
-    }
+    if (a && b) ok = ec_move_file(a, b, MOVEFILE_REPLACE_EXISTING, true);   /* atomic, and it waits for a scanner */
     free(a);
     free(b);
     return ok;
@@ -168,6 +178,60 @@ void ec_host_full_screen(void *window, bool on) {
         else SetWindowPos(w, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
         ec_window_saved = false;
     }
+}
+
+bool ec_host_open_url(const char *url) {
+    wchar_t *wide = ec_wide_path(url);
+    HINSTANCE opened = wide ? ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) : (HINSTANCE)0;
+    free(wide);
+    return (INT_PTR)opened > 32;                    /* as ShellExecute reports success */
+}
+
+bool ec_host_run_program(const char *program, const char *argument) {
+    wchar_t *arg = argument ? ec_wide_path(argument) : NULL, *exe = NULL, *parameters = NULL;
+    HINSTANCE run;
+    if (!arg) return false;
+    if (program && *program) {
+        exe = ec_wide_path(program);
+        if (!exe) { free(arg); return false; }
+        parameters = arg;
+        if (wcschr(arg, L' ')) {                    /* an argument with a blank in it is still one word to the browser */
+            size_t n = wcslen(arg);
+            parameters = (wchar_t *)malloc((n + 3) * sizeof *parameters);
+            if (parameters) {
+                parameters[0] = L'"';
+                wmemcpy(parameters + 1, arg, n);
+                parameters[n + 1] = L'"';
+                parameters[n + 2] = 0;
+            } else parameters = arg;
+        }
+    }
+    run = ShellExecuteW(NULL, L"open", exe ? exe : arg, exe ? parameters : NULL, NULL, SW_SHOWNORMAL);
+    if (parameters != arg) free(parameters);
+    free(exe);
+    free(arg);
+    return (INT_PTR)run > 32;
+}
+
+size_t ec_host_drives(ec_host_drive *out, size_t cap) {
+    DWORD letters = GetLogicalDrives();
+    size_t n = 0;
+    for (int letter = 0; letter < EC_HOST_DRIVES_MAX && n < cap; letter++) {
+        wchar_t root[4] = { (wchar_t)(L'A' + letter), L':', L'\\', 0 };
+        WCHAR name[64];
+        UINT kind = GetDriveTypeW(root);
+        if (!(letters & (1u << letter)) || kind == DRIVE_NO_ROOT_DIR || kind == DRIVE_UNKNOWN) continue;   /* no medium in it */
+        memset(&out[n], 0, sizeof out[n]);
+        snprintf(out[n].root, sizeof out[n].root, "%c:\\", 'A' + letter);
+        /* asking a removable drive with no medium in it for its name can take a while */
+        if (kind != DRIVE_REMOVABLE && GetVolumeInformationW(root, name, (DWORD)(sizeof name / sizeof *name), NULL, NULL, NULL, NULL, 0) && name[0]) {
+            char *label = ec_utf8_path(name);
+            if (label) snprintf(out[n].label, sizeof out[n].label, "%s", label);
+            free(label);
+        }
+        n++;
+    }
+    return n;
 }
 
 FILE *ec_host_open_read(const char *path) {
@@ -565,3 +629,364 @@ bool ec_host_file_stamp(const char *path, ec_host_stamp *stamp) {
     free(wide);
     return ok;
 }
+
+bool ec_host_stamp_time(ec_host_stamp stamp, int fields[6]) {
+    FILETIME utc, local;
+    SYSTEMTIME t;
+    ULARGE_INTEGER value;
+    value.QuadPart = stamp.written;
+    utc.dwLowDateTime = value.LowPart;
+    utc.dwHighDateTime = value.HighPart;
+    if (!stamp.written || !FileTimeToLocalFileTime(&utc, &local) || !FileTimeToSystemTime(&local, &t)) return false;
+    fields[0] = t.wYear;
+    fields[1] = (int)t.wMonth;
+    fields[2] = (int)t.wDay;
+    fields[3] = (int)t.wHour;
+    fields[4] = (int)t.wMinute;
+    fields[5] = (int)t.wSecond;
+    return true;
+}
+
+/* ------------------------------------------------------------- printing ---- */
+
+/* what Printer Setup chose: the printer, its port and the way the paper lies */
+static DEVMODEW *ec_setup_mode;
+static wchar_t *ec_setup_device, *ec_setup_port;
+
+/* the context of a printer: the one asked for, else what Printer Setup
+ * chose, else the system's default one */
+static HDC ec_printer_dc(const wchar_t *printer) {
+    wchar_t *name = NULL;
+    HDC dc = NULL;
+    DWORD size = 0;
+    if (printer) dc = CreateDCW(L"WINSPOOL", printer, NULL, NULL);
+    else if (ec_setup_device) dc = CreateDCW(L"WINSPOOL", ec_setup_device, ec_setup_port, ec_setup_mode);
+    else {
+        GetDefaultPrinterW(NULL, &size);
+        if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && (name = (wchar_t *)malloc((size_t)size * sizeof *name)) != NULL) {
+            if (GetDefaultPrinterW(name, &size)) dc = CreateDCW(L"WINSPOOL", name, NULL, NULL);
+            free(name);
+        }
+    }
+    return dc;
+}
+
+/* The font the pages are set in: the first face of the file, added for this
+ * process alone (it is `added`, to be taken off again), else a fixed-pitch
+ * font of the system's. The size is the one the screen gives the font. */
+static HFONT ec_print_font(HDC dc, const char *font_file, int size, wchar_t **added) {
+    LOGFONTW lf;
+    HFONT font;
+    memset(&lf, 0, sizeof lf);
+    lf.lfHeight = -MulDiv(size, GetDeviceCaps(dc, LOGPIXELSY), 96);
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
+    wcscpy(lf.lfFaceName, L"Courier New");
+    if (font_file && *font_file) {
+        FILE *fp = ec_host_open_read(font_file);
+        ec_font_info info;
+        if (fp) {
+            if (ec_font_info_read_file(fp, 0, &info)) {
+                wchar_t *family = ec_wide(info.family);
+                if (family) {
+                    wcsncpy(lf.lfFaceName, family, LF_FACESIZE - 1);
+                    lf.lfFaceName[LF_FACESIZE - 1] = 0;
+                    free(family);
+                }
+            }
+            fclose(fp);
+        }
+        *added = ec_wide_path(font_file);
+        if (!*added || AddFontResourceExW(*added, FR_PRIVATE, NULL) == 0) {   /* not a font the system can set: its own then */
+            free(*added);
+            *added = NULL;
+            wcscpy(lf.lfFaceName, L"Courier New");
+        }
+    }
+    font = CreateFontIndirectW(&lf);
+    if (!font) {
+        if (*added) RemoveFontResourceExW(*added, FR_PRIVATE, NULL);
+        free(*added);
+        *added = NULL;
+    }
+    return font;
+}
+
+static void ec_print_font_drop(HDC dc, HFONT font, HFONT previous, wchar_t *added) {
+    if (previous) SelectObject(dc, previous);
+    if (font) DeleteObject(font);
+    if (added) {
+        RemoveFontResourceExW(added, FR_PRIVATE, NULL);
+        free(added);
+    }
+}
+
+/* the paper and what the printer leaves free of it, in its pixels; on the
+ * screen, where there is no printer: an A4 page */
+static void ec_print_paper(HDC dc, ec_host_paper *out) {
+    out->dpi = (float)GetDeviceCaps(dc, LOGPIXELSX);
+    out->width = (float)GetDeviceCaps(dc, PHYSICALWIDTH);
+    out->height = (float)GetDeviceCaps(dc, PHYSICALHEIGHT);
+    out->left = (float)GetDeviceCaps(dc, PHYSICALOFFSETX);
+    out->top = (float)GetDeviceCaps(dc, PHYSICALOFFSETY);
+    out->right = out->width - (float)GetDeviceCaps(dc, HORZRES) - out->left;
+    out->bottom = out->height - (float)GetDeviceCaps(dc, VERTRES) - out->top;
+    if (out->width <= 0 || out->height <= 0) {
+        int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+        out->width = (float)MulDiv(210, dpi, 254);
+        out->height = (float)MulDiv(297, dpi, 254);
+        out->left = out->top = out->right = out->bottom = 0;
+    }
+    if (out->right < 0) out->right = 0;
+    if (out->bottom < 0) out->bottom = 0;
+}
+
+void ec_host_printers(ec_host_name_fn entry, void *user) {
+    DWORD needed = 0, count = 0;
+    EnumPrintersW(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, NULL, 2, NULL, 0, &needed, &count);
+    if (!needed) return;
+    {
+        BYTE *buffer = (BYTE *)malloc(needed);
+        if (buffer && EnumPrintersW(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, NULL, 2, buffer, needed, &needed, &count)) {
+            PRINTER_INFO_2W *info = (PRINTER_INFO_2W *)buffer;
+            for (DWORD i = 0; i < count; i++) {
+                char *name = ec_utf8(info[i].pPrinterName);
+                bool go_on = name ? entry(name, (info[i].Attributes & PRINTER_ATTRIBUTE_DEFAULT) != 0, user) : true;
+                free(name);
+                if (!go_on) break;
+            }
+        }
+        free(buffer);
+    }
+}
+
+bool ec_host_paper_query(const char *printer, const char *font_file, int size, ec_host_paper *out) {
+    wchar_t *wide = printer ? ec_wide_path(printer) : NULL;
+    HDC dc = printer ? (wide ? ec_printer_dc(wide) : NULL) : ec_printer_dc(NULL);
+    HFONT font, previous = NULL;
+    wchar_t *added = NULL;
+    SIZE m;
+    TEXTMETRICW tm;
+    bool ok = false;
+    free(wide);
+    if (!dc) dc = CreateICW(L"DISPLAY", NULL, NULL, NULL);   /* no such printer: the screen's paper */
+    if (!dc) return false;
+    memset(out, 0, sizeof *out);
+    ec_print_paper(dc, out);
+    font = ec_print_font(dc, font_file, size, &added);
+    if (font) previous = (HFONT)SelectObject(dc, font);
+    if (GetTextExtentPoint32W(dc, L"M", 1, &m) && GetTextMetricsW(dc, &tm)) {
+        out->cell_w = (float)m.cx;
+        out->line_h = (float)(tm.tmHeight + tm.tmExternalLeading);
+        ok = out->cell_w > 0 && out->line_h > 0;
+    }
+    ec_print_font_drop(dc, font, previous, added);
+    DeleteDC(dc);
+    return ok;
+}
+
+typedef struct ec_print_job {
+    HDC dc;
+    HFONT font, previous;
+    wchar_t *added;
+    float cell_w;
+    int copies;
+    bool failed;
+} ec_print_job;
+
+void *ec_host_print_start(const ec_host_print_job *job, char *error, size_t cap) {
+    ec_print_job *j = (ec_print_job *)calloc(1, sizeof *j);
+    wchar_t *wide = job->printer ? ec_wide_path(job->printer) : NULL;
+    wchar_t *title = ec_wide(job->title && *job->title ? job->title : "EditCraft");
+    DOCINFOW info;
+    SIZE m;
+    if (error && cap) error[0] = 0;
+    if (!j) {
+        snprintf(error, cap, "Out of memory.");
+        free(wide);
+        free(title);
+        return NULL;
+    }
+    j->dc = job->printer ? (wide ? ec_printer_dc(wide) : NULL) : ec_printer_dc(NULL);
+    free(wide);
+    if (!j->dc) {
+        snprintf(error, cap, "The printer could not be opened.");
+        free(j);
+        free(title);
+        return NULL;
+    }
+    j->copies = job->copies > 0 ? job->copies : 1;
+    j->font = ec_print_font(j->dc, job->font_file, job->font_size, &j->added);
+    if (j->font) j->previous = (HFONT)SelectObject(j->dc, j->font);
+    SetBkMode(j->dc, TRANSPARENT);
+    if (!GetTextExtentPoint32W(j->dc, L"M", 1, &m) || m.cx <= 0) m.cx = 1;
+    j->cell_w = (float)m.cx;
+    memset(&info, 0, sizeof info);
+    info.cbSize = sizeof info;
+    info.lpszDocName = title ? title : L"EditCraft";
+    if (StartDocW(j->dc, &info) <= 0) {
+        snprintf(error, cap, "The print job could not be started.");
+        ec_print_font_drop(j->dc, j->font, j->previous, j->added);
+        DeleteDC(j->dc);
+        free(j);
+        free(title);
+        return NULL;
+    }
+    free(title);                                      /* the name was taken down when the job began */
+    return j;
+}
+
+/* the rules between the text and its header and footer */
+static void ec_print_rules(HDC dc, const ec_host_page *page) {
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(144, 144, 144)), previous;
+    previous = (HPEN)SelectObject(dc, pen);
+    if (page->header[0][0] || page->header[1][0] || page->header[2][0]) {
+        MoveToEx(dc, (int)floorf(page->x0), (int)floorf(page->header_y + page->line_h) - 1, NULL);
+        LineTo(dc, (int)floorf(page->x1), (int)floorf(page->header_y + page->line_h) - 1);
+    }
+    if (page->footer[0][0] || page->footer[1][0] || page->footer[2][0]) {
+        MoveToEx(dc, (int)floorf(page->x0), (int)floorf(page->footer_y), NULL);
+        LineTo(dc, (int)floorf(page->x1), (int)floorf(page->footer_y));
+    }
+    SelectObject(dc, previous);
+    DeleteObject(pen);
+}
+
+/* a line of the header or of the footer: its parts from the left, the middle and the right */
+static void ec_print_parts(HDC dc, const char *const part[3], float x0, float x1, float y) {
+    for (int k = 0; k < 3; k++) {
+        int len = part[k] ? (int)strlen(part[k]) : 0, units;
+        wchar_t *wide;
+        SIZE m;
+        float x = x0;
+        if (!len) continue;
+        units = MultiByteToWideChar(CP_UTF8, 0, part[k], len, NULL, 0);
+        if (units < 1) continue;
+        wide = (wchar_t *)malloc((size_t)units * sizeof *wide);
+        if (!wide) continue;
+        MultiByteToWideChar(CP_UTF8, 0, part[k], len, wide, units);
+        if (GetTextExtentPoint32W(dc, wide, units, &m)) {
+            if (k == 1) x = x0 + ((x1 - x0) - (float)m.cx) * 0.5f;
+            else if (k == 2) x = x1 - (float)m.cx;
+            SetTextColor(dc, RGB(64, 64, 64));
+            ExtTextOutW(dc, (int)floorf(x), (int)floorf(y), 0, NULL, wide, units, NULL);
+        }
+        free(wide);
+    }
+}
+
+bool ec_host_page_print(void *handle, const ec_host_page *page) {
+    ec_print_job *j = (ec_print_job *)handle;
+    wchar_t *wide = NULL;
+    int *dx = NULL;
+    size_t cap = 0;
+    bool ok = j != NULL;
+    if (!ok) return false;
+    for (int copy = 0; ok && copy < j->copies; copy++) {
+        ok = StartPage(j->dc) > 0;
+        if (ok && page) {
+            if (page->separate_line) ec_print_rules(j->dc, page);
+            ec_print_parts(j->dc, page->header, page->x0, page->x1, page->header_y);
+            ec_print_parts(j->dc, page->footer, page->x0, page->x1, page->footer_y);
+        }
+        for (size_t i = 0; ok && page && i < page->count; i++) {
+            const ec_host_print_text *t = &page->text[i];
+            size_t n = 0, p = 0;
+            while (ok && p < (size_t)t->len) {
+                size_t next = ec_utf8_next(t->text, (size_t)t->len, p);
+                int units = MultiByteToWideChar(CP_UTF8, 0, t->text + p, (int)(next - p), NULL, 0), u;
+                if (units < 1) units = 1;
+                if (n + (size_t)units + 2 > cap) {    /* room for this character, and for the next ones */
+                    size_t bigger = cap ? cap * 2 : 64;
+                    wchar_t *w = (wchar_t *)realloc(wide, bigger * sizeof *w);
+                    int *d;
+                    if (!w) { ok = false; break; }
+                    wide = w;
+                    d = (int *)realloc(dx, bigger * sizeof *d);
+                    if (!d) { ok = false; break; }
+                    dx = d;
+                    cap = bigger;
+                }
+                MultiByteToWideChar(CP_UTF8, 0, t->text + p, (int)(next - p), wide + n, units);
+                dx[n] = (int)(t->cells * j->cell_w + 0.5f);   /* a character is set as wide as its cells, whatever the font's own advance */
+                for (u = 1; u < units; u++) dx[n + u] = 0;
+                n += (size_t)units;
+                p = next;
+            }
+            if (ok && n) {
+                SetTextColor(j->dc, (COLORREF)t->color);
+                ok = ExtTextOutW(j->dc, (int)floorf(t->x), (int)floorf(t->y), 0, NULL, wide, (int)n, dx) != 0;
+            }
+        }
+        if (ok) ok = EndPage(j->dc) > 0;
+    }
+    free(wide);
+    free(dx);
+    if (!ok) j->failed = true;
+    return ok;
+}
+
+void ec_host_print_end(void *handle, bool cancel) {
+    ec_print_job *j = (ec_print_job *)handle;
+    if (!j) return;
+    if (cancel || j->failed) AbortDoc(j->dc);
+    else EndDoc(j->dc);
+    ec_print_font_drop(j->dc, j->font, j->previous, j->added);
+    DeleteDC(j->dc);
+    free(j);
+}
+
+static wchar_t *ec_wide_dup(const wchar_t *w) {
+    size_t n = (wcslen(w) + 1) * sizeof *w;
+    wchar_t *copy = (wchar_t *)malloc(n);
+    if (copy) memcpy(copy, w, n);
+    return copy;
+}
+
+bool ec_host_print_setup(void *window) {
+    PRINTDLGW dialog;
+    DEVMODEW *mode = NULL;
+    wchar_t *device = NULL, *port = NULL;
+    bool chosen;
+    memset(&dialog, 0, sizeof dialog);
+    dialog.lStructSize = sizeof dialog;
+    dialog.hwndOwner = (HWND)window;
+    dialog.Flags = PD_PRINTSETUP | PD_RETURNDC;
+    chosen = PrintDlgW(&dialog) != 0;
+    if (chosen && dialog.hDevMode) {
+        DEVMODEW *source = (DEVMODEW *)GlobalLock(dialog.hDevMode);
+        if (source) {
+            mode = (DEVMODEW *)malloc(source->dmSize + source->dmDriverExtra);
+            if (mode) memcpy(mode, source, source->dmSize + source->dmDriverExtra);
+            GlobalUnlock(dialog.hDevMode);
+        }
+    }
+    if (chosen && dialog.hDevNames) {
+        DEVNAMES *names = (DEVNAMES *)GlobalLock(dialog.hDevNames);   /* its strings are wide for PrintDlgW */
+        if (names) {
+            device = ec_wide_dup((const wchar_t *)names + names->wDeviceOffset);
+            port = ec_wide_dup((const wchar_t *)names + names->wOutputOffset);
+            GlobalUnlock(dialog.hDevNames);
+        }
+    }
+    if (dialog.hDevMode) GlobalFree(dialog.hDevMode);
+    if (dialog.hDevNames) GlobalFree(dialog.hDevNames);
+    if (dialog.hDC) DeleteDC(dialog.hDC);
+    if (chosen && mode && device && port) {           /* what was chosen is what the printers are asked for from now on */
+        free(ec_setup_mode);
+        free(ec_setup_device);
+        free(ec_setup_port);
+        ec_setup_mode = mode;
+        ec_setup_device = device;
+        ec_setup_port = port;
+    } else {
+        free(mode);
+        free(device);
+        free(port);
+    }
+    return chosen;
+}
+
+static const ec_host_printing ec_printing = { ec_host_printers, ec_host_paper_query, ec_host_print_start, ec_host_page_print, ec_host_print_end };
+
+const ec_host_printing *ec_host_print_interface(void) { return &ec_printing; }

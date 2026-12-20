@@ -15,6 +15,13 @@ enum { EC_WRAP_MIN_CELLS = 8 };   /* a row holds at least this many cells, howev
 void ec_view_rows_free(ec_view *v) {
     free(v->rows.row);
     memset(&v->rows, 0, sizeof v->rows);
+    ec_fold_map_free(&v->folds);                   /* the lines it showed were of the old text too */
+}
+
+void ec_view_folding(ec_view *v, bool use) {
+    if (v->folds.use == use) return;
+    v->folds.use = use;
+    v->folds.valid = false;
 }
 
 void ec_view_set_wrap(ec_view *v, ec_wrap wrap) {
@@ -69,18 +76,15 @@ static int ec__width(const ec_doc *d, size_t i, int col, int ts) {
     return w > 0 ? w : 0;
 }
 
-/* The line as rows of at most `limit` cells. Each row is pushed when the
- * next one begins, so that it knows where what it shows ends. When nothing
- * more can be allocated the line stays as the rows made so far, the last of
- * them running on to the end of the line. */
-static bool ec__layout(const ec_view *v, ec_wrap_rows *r, size_t line) {
-    const ec_doc *d = v->doc;
-    size_t a = ec_doc_line_start(d, line);
-    size_t b = ec_doc_line_end(d, line) - (size_t)ec_doc_line_term(d, line);
-    int ts = v->tab_size > 0 ? v->tab_size : 4, limit = ec_view_wrap_limit(v);
+/* The text [a,b) as rows of at most `limit` cells, with tabs stopping at every
+ * `ts` cells. Each row is pushed when the next one begins, so that it knows
+ * where what it shows ends. When nothing more can be allocated the text stays
+ * as the rows made so far, the last of them running on to the end. */
+bool ec_view_layout_rows(const ec_doc *d, size_t a, size_t b, int limit, int ts, ec_wrap_rows *r) {
     size_t i = a, from = a, blank = 0;
     int col = 0, at = 0, blank_col = 0;
     bool ok = true;
+    if (limit < 1) limit = 1;
     if (ts > EC_WRAP_MAX_TAB) ts = EC_WRAP_MAX_TAB;
     r->n = 0;
     while (ok) {
@@ -122,6 +126,14 @@ static bool ec__layout(const ec_view *v, ec_wrap_rows *r, size_t line) {
         i = ec_doc_next(d, i);
     }
     return ok;
+}
+
+/* the line as rows of at most `limit` cells */
+static bool ec__layout(const ec_view *v, ec_wrap_rows *r, size_t line) {
+    const ec_doc *d = v->doc;
+    size_t a = ec_doc_line_start(d, line);
+    size_t b = ec_doc_line_end(d, line) - (size_t)ec_doc_line_term(d, line);
+    return ec_view_layout_rows(d, a, b, ec_view_wrap_limit(v), v->tab_size > 0 ? v->tab_size : 4, r);
 }
 
 /* the rows of a line, laid out again when the document, the line or the
@@ -255,17 +267,35 @@ int ec_view_caret_x(const ec_view *v) {
     return cells > INT_MAX - x ? INT_MAX : x + cells;
 }
 
+/* From the row `row` of the line `line`, `rows` rows on (negative: back) among
+ * the rows shown: the lines a collapsed fold hides are passed over. A line
+ * that is not shown is as good as the next one that is, or the last one before it. */
 void ec_view_rows_move(const ec_view *v, size_t line, size_t row, long rows, size_t *out_line, size_t *out_row) {
-    size_t n = ec_doc_line_count(v->doc);
-    if (line >= n) { line = n ? n - 1 : 0; row = 0; }
+    size_t n = ec_doc_line_count(v->doc), step;
+    const ec_fold_map *folds = ec_fold_view(v);
+    if (line >= n) { line = n ? ec_fold_line_at(folds, v->doc, ec_fold_count(folds, v->doc) - 1) : 0; row = 0; }
+    if (ec_fold_hidden(folds, v->doc, line)) {
+        step = ec_fold_next(folds, v->doc, line);
+        line = step < n ? step : ec_fold_prev(folds, v->doc, line);
+        row = 0;
+    }
     for (; rows < 0 && !(line == 0 && row == 0); rows++) {
         if (row > 0) row--;
-        else row = ec_view_row_count(v, --line) - 1;
+        else {
+            step = ec_fold_prev(folds, v->doc, line);
+            if (step >= n) break;                        /* nothing is shown above */
+            line = step;
+            row = ec_view_row_count(v, line) - 1;
+        }
     }
     while (rows > 0) {
         if (row + 1 < ec_view_row_count(v, line)) row++;
-        else if (line + 1 < n) { line++; row = 0; }
-        else break;                                           /* the last row of the document */
+        else {
+            step = ec_fold_next(folds, v->doc, line);
+            if (step >= n) break;                        /* the last row of the document */
+            line = step;
+            row = 0;
+        }
         rows--;
     }
     *out_line = line;
@@ -274,10 +304,18 @@ void ec_view_rows_move(const ec_view *v, size_t line, size_t row, long rows, siz
 
 long ec_view_rows_between(const ec_view *v, size_t line, size_t row, size_t to_line, size_t to_row) {
     long count = 0;
+    const ec_fold_map *folds = ec_fold_view(v);
+    size_t n = ec_doc_line_count(v->doc), step;
     if (to_line < line || (to_line == line && to_row < row)) {
         return -ec_view_rows_between(v, to_line, to_row, line, row);
     }
-    for (; line < to_line; line++) count += (long)ec_view_row_count(v, line) - (long)row, row = 0;
+    if (ec_fold_hidden(folds, v->doc, line)) {          /* a line that is not shown has no rows on the screen: count from the next one that is */
+        step = ec_fold_next(folds, v->doc, line);
+        if (step >= n || step > to_line) return 0;
+        line = step;
+        row = 0;
+    }
+    for (; line < to_line; line = ec_fold_next(folds, v->doc, line)) count += (long)ec_view_row_count(v, line) - (long)row, row = 0;
     return count + (long)to_row - (long)row;
 }
 

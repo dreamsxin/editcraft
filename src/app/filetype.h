@@ -133,6 +133,11 @@ const ec_type_options *ec_file_type_options(int type);
  * until the settings are changed. */
 const ec_tab_indent *ec_file_type_tab_indent(int type);
 bool ec_file_type_set_tab_indent(int type, const ec_tab_indent *settings);
+/* Document > Column Marker changes the live settings of a file type in the
+ * same way (Set Column Marker, Show Column Marker). The columns are 1-based,
+ * as in ec_type_options; 0 is an unused marker. */
+const int *ec_file_type_column_markers(int type, bool *show);
+bool ec_file_type_set_column_markers(int type, const int *columns, bool show);
 
 /* The default Syntax directory is config_dir/syntax. Bare resource names
  * search EC_SYNTAX_DIR, Syntax/MyFiles, Syntax, then exe_dir/assets/syntax.

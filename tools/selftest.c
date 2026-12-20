@@ -250,7 +250,7 @@ static void test_shortcuts(void) {
         { "Alt+,", EC_SEARCH_GO_BACK }, { "Alt+.", EC_SEARCH_GO_FORWARD }, { "F9", EC_SEARCH_MARKER_TOGGLE }, { "F4", EC_SEARCH_MARKER_NEXT },
         { "Ctrl+]", EC_SEARCH_MATCH_BRACE }, { "Ctrl+Shift+]", EC_SEARCH_SELECT_BRACE }, { "Ctrl+[", EC_SEARCH_MATCH_TAG },
         { "Ctrl+Shift+[", EC_SEARCH_SELECT_TAG }, { "Alt+F11", EC_SEARCH_NEXT_FUNCTION }, { "Alt+Shift+F11", EC_SEARCH_PREV_FUNCTION },
-        { "Ctrl+Shift+W", EC_DOC_WORD_WRAP }, { "Ctrl+Q", EC_TOOLS_RECORD }, { "Alt+1", EC_TOOLS_RECORD_PLAYBACK }, { "Ctrl+1", EC_TOOLS_USER_TOOLS },
+        { "Ctrl+Shift+W", EC_DOC_WORD_WRAP }, { "Ctrl+Q", EC_TOOLS_RECORD }, { "Alt+1", EC_TOOLS_RECORD_PLAYBACK }, { "Alt+5", EC_TOOLS_RECORD_PLAYBACK }, { "Alt+0", EC_TOOLS_RECORD_PLAYBACK }, { "Ctrl+1", EC_TOOLS_USER_TOOLS },
         { "Ctrl+Tab", EC_WINDOW_NEXT }, { "Ctrl+Shift+Tab", EC_WINDOW_PREV }, { "F12", EC_WINDOW_LAST_VISITED },
         { "F6", EC_WINDOW_NEXT_PANE }, { "F11", EC_WINDOW_LIST }, { "Shift+F1", EC_HELP_CONTEXT },
     };
@@ -2759,7 +2759,7 @@ static void test_set_font(void) {
     CHECK(second.font_size == 16 && strcmp(second.font_file, app.font_file) == 0 && second.editor_font == CUI_FONT_MONO);   /* not loaded until the library has its context */
     ec_app_font_restore(&second, ui);
     CHECK(second.editor_font != CUI_FONT_MONO && second.editor_font != app.editor_font);
-    ec_set_font_open(&second);                                   /* the list is made here, as at the first Set Font of a start */
+    ec_set_font_open(&second, false);                                   /* the list is made here, as at the first Set Font of a start */
     CHECK(second.fonts.open && second.fonts.count == app.fonts.count && second.fonts.sel == row + 1);   /* the font the start came up with is the one chosen */
     second.fonts.open = false;
     snprintf(second.font_file, sizeof second.font_file, "%s%cgone.ttf", config, EC_SEP);
@@ -3544,6 +3544,11 @@ static void test_exit(void) {
 #include "selftest_p0m2.h"
 #include "selftest_tool_options.h"
 #include "selftest_uploads.h"
+#include "selftest_p1m2.h"
+#include "selftest_p1m2_print.h"
+#include "selftest_p1m2_fold.h"
+#include "selftest_p1m2_record.h"
+#include "selftest_p1m2_remote.h"
 
 int main(int argc, char **argv) {
     int fixture = tool_options_fixture(argc, argv);
@@ -3637,7 +3642,21 @@ int main(int argc, char **argv) {
     test_new_html_encoding();
     test_marker_commands();
     test_char_code_encoding();
+    test_edit_switches();
+    test_drag_drop();
+    test_page_break_and_highlights();
+    test_go_to_url();
+    test_column_markers();
+    test_view_in_browser();
+    test_drive_list_and_filter();
+    test_suggest();
+    test_hex_viewer();
+    test_splitter();
+    test_printing();
+    test_folding();
+    test_recording();
     test_uploads();
+    test_remote_files();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

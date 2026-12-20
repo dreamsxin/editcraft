@@ -48,6 +48,17 @@ static ec_file_type ec_types[EC_FILE_TYPE_MAX];
 static size_t ec_profile_index[EC_FILE_TYPE_MAX], ec_ntypes;
 static ec_type_indent ec_indent[EC_FILE_TYPE_MAX];
 static size_t ec_nindent;
+
+/* Document > Column Marker is a runtime override too, for the same reason. */
+typedef struct ec_type_markers {
+    char name[EC_FILE_TYPE_NAME_MAX];
+    int columns[EC_TYPE_MARKER_MAX];
+    bool show;
+    int builtin;
+} ec_type_markers;
+
+static ec_type_markers ec_markers[EC_FILE_TYPE_MAX];
+static size_t ec_nmarkers;
 static char *ec_config_dir, *ec_syntax_dir, *ec_exe_dir;
 
 typedef enum ec_resource_kind { EC_RESOURCE_STX, EC_RESOURCE_ACP } ec_resource_kind;
@@ -221,6 +232,39 @@ bool ec_file_type_set_tab_indent(int type, const ec_tab_indent *settings) {
         snprintf(entry->name, sizeof entry->name, "%s", profile->fields.name);
     }
     entry->settings = *settings;
+    return true;
+}
+
+static ec_type_markers *ec_find_markers(const ec_type_profile *profile) {
+    for (size_t i = 0; i < ec_nmarkers; i++) {
+        ec_type_markers *entry = &ec_markers[i];
+        if (entry->builtin == profile->builtin && (entry->builtin >= 0 || ec_ieq(entry->name, profile->fields.name)))
+            return entry;
+    }
+    return NULL;
+}
+
+const int *ec_file_type_column_markers(int type, bool *show) {
+    const ec_type_profile *profile = ec_profile_at(type);
+    const ec_type_markers *entry = ec_find_markers(profile);
+    if (show) *show = entry ? entry->show : profile->options.show_markers;
+    return entry ? entry->columns : profile->options.markers;
+}
+
+bool ec_file_type_set_column_markers(int type, const int *columns, bool show) {
+    const ec_type_profile *profile = ec_profile_at(type);
+    ec_type_markers *entry = ec_find_markers(profile);
+    if (!columns) return false;
+    for (int i = 0; i < EC_TYPE_MARKER_MAX; i++)
+        if (columns[i] < 0 || columns[i] > EC_TYPE_COLUMN_MAX) return false;
+    if (!entry) {
+        if (ec_nmarkers == EC_FILE_TYPE_MAX) return false;
+        entry = &ec_markers[ec_nmarkers++];
+        entry->builtin = profile->builtin;
+        snprintf(entry->name, sizeof entry->name, "%s", profile->fields.name);
+    }
+    memcpy(entry->columns, columns, sizeof entry->columns);
+    entry->show = show;
     return true;
 }
 
@@ -707,22 +751,39 @@ static bool ec_indent_same(const ec_tab_indent *a, const ec_tab_indent *b) {
            a->indent_open == b->indent_open && a->indent_close == b->indent_close && a->end_statement == b->end_statement;
 }
 
-static const ec_type_profile *ec_find_profile(const ec_type_profiles *profiles, const ec_type_indent *entry) {
+static const ec_type_profile *ec_find_profile(const ec_type_profiles *profiles, const int builtin, const char *name) {
     for (size_t i = 0; i < profiles->count; i++) {
         const ec_type_profile *p = &profiles->types[i];
-        if (p->builtin == entry->builtin && (p->builtin >= 0 || ec_ieq(p->fields.name, entry->name))) return p;
+        if (p->builtin == builtin && (builtin >= 0 || ec_ieq(p->fields.name, name))) return p;
     }
     return NULL;
+}
+
+static bool ec_markers_same(const ec_type_options *a, const ec_type_options *b) {
+    if (a->show_markers != b->show_markers) return false;
+    return memcmp(a->markers, b->markers, sizeof a->markers) == 0;
 }
 
 static void ec_keep_runtime_indent(const ec_type_profiles *profiles) {
     size_t kept = 0;
     for (size_t i = 0; i < ec_nindent; i++) {
-        const ec_type_profile *old = ec_find_profile(&ec_profiles, &ec_indent[i]);
-        const ec_type_profile *next = ec_find_profile(profiles, &ec_indent[i]);
+        const ec_type_profile *old = ec_find_profile(&ec_profiles, ec_indent[i].builtin, ec_indent[i].name);
+        const ec_type_profile *next = ec_find_profile(profiles, ec_indent[i].builtin, ec_indent[i].name);
         if (old && next && ec_indent_same(&old->options.indent, &next->options.indent)) ec_indent[kept++] = ec_indent[i];
     }
     ec_nindent = kept;
+}
+
+/* An override is kept only while the saved default it was made from is still
+ * the default: a column the Settings & Syntax page sets is meant. */
+static void ec_keep_runtime_markers(const ec_type_profiles *profiles) {
+    size_t kept = 0;
+    for (size_t i = 0; i < ec_nmarkers; i++) {
+        const ec_type_profile *old = ec_find_profile(&ec_profiles, ec_markers[i].builtin, ec_markers[i].name);
+        const ec_type_profile *next = ec_find_profile(profiles, ec_markers[i].builtin, ec_markers[i].name);
+        if (old && next && ec_markers_same(&old->options, &next->options)) ec_markers[kept++] = ec_markers[i];
+    }
+    ec_nmarkers = kept;
 }
 
 static void ec_resources_clear(void) {
@@ -741,6 +802,7 @@ bool ec_file_types_set_profiles(const ec_type_profiles *profiles, char *err, siz
         return false;
     }
     ec_keep_runtime_indent(profiles);
+    ec_keep_runtime_markers(profiles);
     ec_profiles = *profiles;
     ec_rebuild_types();
     ec_resources_clear();
@@ -803,6 +865,7 @@ void ec_file_types_init_paths(const char *config_dir, const char *syntax_dir, co
     ec_syntax_dir = syntax_dir ? strdup(syntax_dir) : NULL;
     ec_exe_dir = exe_dir ? strdup(exe_dir) : NULL;
     ec_nindent = 0;
+    ec_nmarkers = 0;
     ec_resources_clear();
     ec_profiles_defaults(&ec_profiles);
     char *path = ec_config_dir ? ec_path_join(ec_config_dir, "filetypes.tsv") : NULL;

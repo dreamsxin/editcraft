@@ -281,6 +281,114 @@ static void test_replace(void) {
     CHECK(ec_view_replace(&g_v, &m, "X", 1, true) == -1);
 }
 
+/* the first URL or address in `text` is `want` */
+static bool url_is(const char *text, const char *want) {
+    size_t pos = 99, n = 99, at = where(text, want);
+    bool ok = at != (size_t)-1 && ec_search_url(text, strlen(text), 0, &pos, &n) && pos == at && n == strlen(want);
+    if (!ok) fprintf(stderr, "  URLs of \"%s\": got %lu + %lu, want \"%s\" at %lu\n", text, (unsigned long)pos, (unsigned long)n, want, (unsigned long)at);
+    return ok;
+}
+
+/* every URL and address of `text`, separated by spaces, is `all` */
+static bool urls_are(const char *text, const char *all) {
+    size_t i = 0, pos, n;
+    char got[256] = "";
+    while (ec_search_url(text, strlen(text), i, &pos, &n)) {
+        if (got[0]) strncat(got, " ", sizeof got - strlen(got) - 1);
+        strncat(got, text + pos, n < sizeof got - strlen(got) - 1 ? n : sizeof got - strlen(got) - 1);
+        i = pos + n;
+    }
+    if (strcmp(got, all) != 0) { fprintf(stderr, "  URLs of \"%s\": got \"%s\", want \"%s\"\n", text, got, all); return false; }
+    return true;
+}
+
+static void test_urls(void) {
+    size_t pos = 0, n = 0, a = 0, b = 0;
+    static const char text[] = "first https://a.b/one x@y.co\nnone here\nsee www.c.d, end\n";
+    CHECK(url_is("see https://example.com/path?q=1 now", "https://example.com/path?q=1"));
+    CHECK(url_is("(https://en.wikipedia.org/wiki/Foo_(bar))", "https://en.wikipedia.org/wiki/Foo_(bar)"));   /* a parenthesis it opened stays */
+    CHECK(url_is("https://example.com/x)", "https://example.com/x"));            /* one it did not open goes */
+    CHECK(url_is("Visit www.example.com.", "www.example.com"));
+    CHECK(url_is("it ends with a comma, https://a.b,", "https://a.b"));
+    CHECK(url_is("<a href=\"https://a.b/x\">link</a>", "https://a.b/x"));
+    CHECK(url_is("ftp://user:pass@host/resource;type=i next", "ftp://user:pass@host/resource;type=i"));
+    CHECK(url_is("mailto:a@b.com", "mailto:a@b.com"));
+    CHECK(url_is("\xe4\xb8\xad\xe6\x96\x87 https://example.com/\xe8\xb7\xaf\xe5\xbe\x84 \xe5\x90\x8e", "https://example.com/\xe8\xb7\xaf\xe5\xbe\x84"));   /* 中文, before and in the URL */
+    CHECK(url_is("mail me: someone@mail.example.com.", "someone@mail.example.com"));
+    CHECK(url_is("John.Smith+tag@sub.host.co.uk;", "John.Smith+tag@sub.host.co.uk"));
+    CHECK(url_is("(info@host.org)", "info@host.org"));
+    CHECK(urls_are("one https://a.b/1 two www.c.d three a@b.co, four", "https://a.b/1 www.c.d a@b.co"));   /* several in one line */
+    CHECK(urls_are("no url here, just a@b and a.b/c", ""));                         /* no domain, no scheme */
+    CHECK(urls_are("http:// www. HTTP://", ""));                                    /* nothing follows */
+    CHECK(urls_are("", ""));
+    /* from a place */
+    CHECK(!ec_search_url("www.a.b www.c.d", 15, 17, &pos, &n));
+    CHECK(ec_search_url("www.a.b www.c.d", 15, 8, &pos, &n) && n == 7);             /* from inside the first: the second */
+    /* the one a position is in, or at the end of */
+    CHECK(ec_search_url_at("see https://a.b/x now", 18, where("see https://a.b/x now", "https"), &a, &b) && b - a == 13);
+    CHECK(ec_search_url_at("see https://a.b/x now", 18, where("see https://a.b/x now", "/x"), &a, &b) && b - a == 13);
+    CHECK(ec_search_url_at("see https://a.b/x now", 18, where("see https://a.b/x now", "/x") + 2, &a, &b) && b - a == 13);
+    CHECK(!ec_search_url_at("see https://a.b/x now", 18, where("see https://a.b/x now", " https"), &a, &b));
+    CHECK(!ec_search_url_at("see https://a.b/x now", 18, where("see https://a.b/x now", "now"), &a, &b));
+    CHECK(ec_search_url_at("see https://a.b/x now", 18, where("see https://a.b/x now", " now"), &a, &b) && b - a == 13);   /* the place just after it */
+    CHECK(ec_search_url_at("see www.a.b", 11, 11, &a, &b) && b - a == 7);
+    CHECK(!ec_search_url_at("see www.a.b", 11, 12, &a, &b));                         /* past the end of the line: on its line break, in none of them */
+    /* in a document */
+    open_doc(text);
+    CHECK(ec_doc_find_url(&g_doc, 0, false, &pos, &n) && pos == where(text, "https") && n == strlen("https://a.b/one"));
+    CHECK(ec_doc_find_url(&g_doc, where(text, "a.b/one") + 2, false, &pos, &n) && pos == where(text, "https"));   /* the caret inside it */
+    CHECK(ec_doc_find_url(&g_doc, where(text, "one") + 3, false, &pos, &n) && pos == where(text, "https"));        /* at its end */
+    CHECK(ec_doc_find_url(&g_doc, where(text, "x@y.co") + 1, false, &pos, &n) && pos == where(text, "x@y.co") && n == 6);
+    CHECK(ec_doc_find_url(&g_doc, where(text, "none"), false, &pos, &n) && pos == where(text, "www.c.d") && n == 7);
+    CHECK(!ec_doc_find_url(&g_doc, where(text, " end"), false, &pos, &n));      /* nothing after it */
+    CHECK(ec_doc_find_url(&g_doc, where(text, " end"), true, &pos, &n) && pos == where(text, "https"));     /* round the document */
+    CHECK(ec_doc_find_url(&g_doc, where(text, "first") + 1, true, &pos, &n) && pos == where(text, "https"));   /* the first after the caret, not one before it */
+    CHECK(ec_doc_url_at(&g_doc, where(text, "www.c") + 2, &a, &b) && a == where(text, "www.c.d") && b == a + 7);
+    CHECK(!ec_doc_url_at(&g_doc, where(text, "see"), &a, &b));
+    open_doc("no address at all");
+    CHECK(!ec_doc_find_url(&g_doc, 0, true, &pos, &n) && !ec_doc_url_at(&g_doc, 3, &a, &b));
+}
+
+/* every word of `text`, separated by spaces */
+typedef struct word_sink { char out[256]; size_t seen, stop_after; } word_sink;
+
+static bool sink_word(const char *word, size_t n, void *user) {
+    word_sink *s = (word_sink *)user;
+    size_t used = strlen(s->out);
+    s->seen++;
+    if (used && used + 1 < sizeof s->out) { s->out[used++] = ' '; s->out[used] = 0; }
+    if (n > sizeof s->out - used - 1) n = sizeof s->out - used - 1;
+    memcpy(s->out + used, word, n);
+    s->out[used + n] = 0;
+    return s->stop_after == 0 || s->seen < s->stop_after;
+}
+
+static bool words_are(const char *text, const char *all) {
+    word_sink s;
+    memset(&s, 0, sizeof s);
+    ec_search_each_word(text, strlen(text), sink_word, &s);
+    if (strcmp(s.out, all) != 0) {
+        fprintf(stderr, "  words of \"%s\": got \"%s\" (%lu), want \"%s\"\n", text, s.out, (unsigned long)s.seen, all);
+        return false;
+    }
+    return true;
+}
+
+/* Edit > Suggest: what a word is, as Select Word takes one to be */
+static void test_words(void) {
+    CHECK(words_are("one two2 three_one\n\xe5\x8f\x98\xe9\x87\x8f two2 two.", "one two2 three_one \xe5\x8f\x98\xe9\x87\x8f two2 two"));
+    CHECK(words_are("", "") && words_are(" ...  \t\r\n", "") && words_are("x", "x") && words_are("  x  ", "x"));
+    CHECK(words_are("a-b c.d e/f", "a b c d e f"));                 /* punctuation parts words */
+    CHECK(words_are("Total total TOTAL", "Total total TOTAL"));      /* case and order are kept: choosing is the caller's */
+    {
+        word_sink s;
+        memset(&s, 0, sizeof s);
+        s.stop_after = 2;                                           /* false from the callback stops after the second */
+        ec_search_each_word("a b c d e", 9, sink_word, &s);
+        CHECK(s.seen == 2 && strcmp(s.out, "a b") == 0);
+    }
+}
+
 int main(void) {
     ec_test_start();
     ec_search_set_regex(stub_regex);
@@ -289,6 +397,8 @@ int main(void) {
     test_regex();
     test_replace_all();
     test_replace();
+    test_urls();
+    test_words();
     ec_doc_free(&g_doc);
     return TEST_RESULT("ec_search");
 }
