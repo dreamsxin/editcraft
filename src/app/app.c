@@ -116,7 +116,7 @@ void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 /* the dialogs a command opens (step 1 of a frame), by the flags they set */
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
-    return a->multi.open || a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
+    return a->projects.open || a->projects.edit.open || a->multi.open || a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
         || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open || a->print.dialog
         || a->winlist.open || a->datetime.open || a->help.open || a->directories.open || a->cliptext.dialog || ec_uploads_dialog_open(a) ||
         a->ask == EC_ASK_RELOAD_WORKSPACE || ec_user_tools_dialog_open(a) || ec_filechanges_dialog_open(a) || ec_record_dialog_open(a);
@@ -782,6 +782,7 @@ static void ec_close_scope(ec_app *a, int scope) {
         int target = -1;
         for (int i = 0; i < a->count && target < 0; i++) {
             bool in = scope == EC_ASK_CLOSE ? i == a->ask_target : scope == EC_ASK_CLOSE_OTHERS ? i != a->keep
+                  : scope == EC_ASK_CLOSE_PROJECT ? ec_projects_closing(a, a->docs[i].serial)
                   : scope == EC_ASK_CLOSE_PICKED ? ec_winlist_picked(a, i) : true;
             if (in) target = i;
         }
@@ -813,6 +814,11 @@ void ec_app_close_tab(ec_app *a, int index) {
     a->ask_target = index;
     a->discard = -1;
     ec_close_scope(a, EC_ASK_CLOSE);
+}
+
+void ec_app_close_project(ec_app *a) {
+    a->discard = -1;
+    ec_close_scope(a, EC_ASK_CLOSE_PROJECT);
 }
 
 void ec_app_close_picked(ec_app *a) {
@@ -1029,6 +1035,7 @@ bool ec_app_run(ec_app *a, int cmd) {
         ec_user_tools_run(a, cmd - EC_TOOLS_USER_TOOLS);
         return true;
     }
+    if (cmd >= EC_PROJECT_SELECT && cmd <= EC_PROJECT_FILE) return ec_projects_command(a, cmd);
     if (ec_find_command(a, cmd)) return true;       /* Find, Replace and the Find Next family are the panel's own */
     switch (cmd) {
     case EC_FILE_FTP_UPLOAD: ec_uploads_open_current(a); break;
@@ -1956,8 +1963,8 @@ static void ec_no_document(cui_ctx *ui, ec_app *a) {
 
 /* --------------------------------------------------------------- frame ---- */
 void ec_app_frame(cui_ctx *ui, ec_app *a) {
-    static char title[EC_PATH_MAX + 64];
-    char wanted[EC_PATH_MAX + 64];
+    static char title[EC_PATH_MAX + 192];
+    char wanted[EC_PATH_MAX + 192];
     ec_document *d;
     ec_ui = ui;
     if (!a->hook_set) { cui_set_input_hook(ui, ec_input, a); a->hook_set = true; }
@@ -1979,6 +1986,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
         ec_colors_apply_theme(ui, NULL, &a->prefs.colors);
     ec_doc_options_pending(a);
     ec_multi_pending(a);
+    ec_projects_pending(a);
     ec_print_pending(a, ui);                       /* the next pages of a job go to the printer; Printer Setup that was asked for */
     ec_fonts_pending(a, ui);
     ec_winlist_pending(a);
@@ -2063,6 +2071,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_functions_dialog(ui, a);
     ec_doc_options_dialogs(ui, a);
     if (a->multi.open) ec_multi_dialog(ui, a);
+    if (a->projects.open || a->projects.edit.open) ec_projects_dialog(ui, a);
     if (a->fonts.open) ec_font_dialog(ui, a);
     if (a->print.dialog) ec_print_dialog(ui, a);
     if (a->winlist.open) ec_winlist_dialog(ui, a);
@@ -2081,14 +2090,17 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     if (a->inspect.path) ec_inspect_stage(ui, a);
 
     if (a->set_title) {
+        const ec_project *project = ec_projects_active(a);
+        const char *label = project && project->show_title ? project->name : "";
         if (d) {
             char address[600];
             const char *name;
             if (d->remote && a->prefs.layout.title_full_path) { ec_remote_url(d, address, sizeof address); name = address; }   /* a file of the server: where it is there */
             else name = a->prefs.layout.title_full_path && d->doc.path ? d->doc.path : d->doc.name;
-            snprintf(wanted, sizeof wanted, "%s%s - EditCraft", name ? name : "Untitled", d->doc.modified ? " *" : "");
+            snprintf(wanted, sizeof wanted, "%s%s - %s%sEditCraft", name ? name : "Untitled", d->doc.modified ? " *" : "",
+                     label, *label ? " - " : "");
         }
-        else snprintf(wanted, sizeof wanted, "EditCraft");
+        else snprintf(wanted, sizeof wanted, "%s%sEditCraft", label, *label ? " - " : "");
         if (strcmp(wanted, title) != 0) { snprintf(title, sizeof title, "%s", wanted); a->set_title(a, title); }
     }
 }
@@ -2127,6 +2139,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     const char *active_config = ec_directories_config(&a->directories);
     if (active_config) a->config_dir = ec_strdup(active_config);
     ec_user_tools_init(a);
+    ec_projects_init(a);
     ec_find_init();                                 /* the regular expression engine of the interface library */
     ec_commands_init();
     ec_acp_init(a);
@@ -2150,6 +2163,7 @@ void ec_app_free(ec_app *a) {
     for (int i = 0; i < a->recent_count; i++) free(a->recent[i]);
     ec_workspace_session_free(a);
     ec_user_tools_free(a);
+    ec_projects_free(&a->projects);
     ec_uploads_free(a);
     ec_browser_free(a);
     ec_suggest_free(a);

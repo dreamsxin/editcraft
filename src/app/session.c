@@ -290,9 +290,16 @@ bool ec_session_load(ec_app *a) {
     snprintf(path, sizeof path, "%s%csession.ini", a->config_dir, EC_DIR_SEP);
     ec_colors_settings_load(&a->prefs.colors, a->config_dir);
     if (!ec_ini_open(&ini, path, LONG_MAX)) return false;
+    char project_ini[EC_PATH_MAX] = "";
     bool templates_seen = false;
     int row;
     while ((row = ec_ini_next(&ini)) != 0) {
+        if (strcmp(ini.section, "projects") == 0) {
+            if (row == 1 && !strcmp(ini.key, "file")) ec_projects_register(&a->projects, ini.value);
+            else if (row == 1 && !strcmp(ini.key, "active") && strlen(ini.value) < sizeof project_ini)
+                snprintf(project_ini, sizeof project_ini, "%s", ini.value);
+            continue;
+        }
         if (strcmp(ini.section, "cliptext") == 0) {
             if (row == 1 && strcmp(ini.key, "library") == 0) ec_cliptext_register(&a->cliptext, ini.value);
             else if (row == 1 && strcmp(ini.key, "active") == 0 && strlen(ini.value) < sizeof a->cliptext.restore_path)
@@ -504,6 +511,7 @@ bool ec_session_load(ec_app *a) {
         ec_app_statusf(a, "Back as you left it: the documents with changes have not been saved.");
     for (int i = 0; i < count; i++) free(files[i].path);
     ec_free_entries(recover, recover_count);
+    ec_projects_start(a, *project_ini ? project_ini : NULL, NULL, false);
     return a->count > 0;
 }
 
@@ -633,6 +641,10 @@ bool ec_session_save(ec_app *a) {
             const ec_function_profile *profile = &a->prefs.function_profiles[i];
             fprintf(f, "type=%s\t%d\t%s\n", profile->name, profile->partial ? 1 : 0, profile->pattern);
         }
+    }
+    if (a->projects.book.count && a->projects.count) {
+        fprintf(f, "\n[projects]\nactive=%s\n", a->projects.book.path);
+        for (int i = 0; i < a->projects.count; i++) fprintf(f, "file=%s\n", a->projects.ini[i]);
     }
     if (a->cliptext.count) {
         const ec_cliptext *clips = &a->cliptext;

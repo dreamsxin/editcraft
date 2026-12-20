@@ -1,7 +1,7 @@
 /* EditCraft: the program. It brings the application (ec_app) together with a
  * window of the interface library and the services of the platform.
  *
- *   editcraft [--inspect-file PATH [--inspect-text]] [--] [file ...]
+ *   editcraft [--inspect-file PATH [--inspect-text]] [-pi INI] [-pr NAME | -pl NAME] [--] [file ...]
  *
  * The documents of the last session are opened first, as EditPlus does with
  * its "Reload working files on startup"; the files of the command line follow. */
@@ -39,6 +39,13 @@ static bool pick_file(ec_app *a, bool saving, char *path, size_t cap) {
         .filter_name = saving ? "Text files" : pattern ? "Common Files" : NULL,
         .filter = saving ? "txt;log;md;c;h;cpp;hpp;py;js;html;css;json;ini;xml;ctl" : pattern ? common : NULL,
         .default_name = saving ? "Untitled.txt" : NULL,
+    }, path, cap);
+}
+
+static bool pick_project(ec_app *a, char *path, size_t cap) {
+    (void)a;
+    return cui_app_file_dialog(NULL, &(cui_file_dialog_opts){
+        .kind = CUI_FILE_OPEN, .title = "Project INI File", .filter_name = "Project files", .filter = "ini",
     }, path, cap);
 }
 
@@ -118,6 +125,8 @@ int main(int argc, char **argv) {
     cui_window_placement *placement;
     char *exe, *program, *config;
     const char *inspect_path = NULL;
+    const char *project_ini = NULL, *project_name = NULL;
+    bool load_project = false;
     bool inspect_text = false;
     int first_file = 1;
 
@@ -130,8 +139,12 @@ int main(int argc, char **argv) {
             if (strcmp(arg, "--inspect-file") == 0 && !inspect_path && args[first_file + 1] && args[first_file + 1][0] != '-') {
                 inspect_path = args[++first_file];
             } else if (strcmp(arg, "--inspect-text") == 0) inspect_text = true;
-            else {
-                fputs("Usage: editcraft [--inspect-file PATH [--inspect-text]] [--] [file ...]\n", stderr);
+            else if (!strcmp(arg, "-pi") && args[first_file + 1] && !project_ini) project_ini = args[++first_file];
+            else if ((!strcmp(arg, "-pr") || !strcmp(arg, "-pl")) && args[first_file + 1] && !project_name) {
+                load_project = !strcmp(arg, "-pl");
+                project_name = args[++first_file];
+            } else {
+                fputs("Usage: editcraft [--inspect-file PATH [--inspect-text]] [-pi INI] [-pr NAME | -pl NAME] [--] [file ...]\n", stderr);
                 return 2;
             }
         }
@@ -158,6 +171,7 @@ int main(int argc, char **argv) {
     free(exe);
     a.pick_file = pick_file;
     a.pick_workspace = pick_workspace;
+    a.pick_project = pick_project;
     a.pick_folder = pick_folder;
     a.pick_recording = pick_recording;
     a.set_title = set_title;
@@ -169,6 +183,11 @@ int main(int argc, char **argv) {
 
     /* the documents of the last session, then the files asked for */
     ec_session_load(&a);
+    if ((project_ini || project_name) && !ec_projects_start(&a, project_ini, project_name, load_project)) {
+        fprintf(stderr, "Could not select project: %s\n", a.status);
+        ec_app_free(&a);
+        return 2;
+    }
     if (args) {
         for (int i = first_file; args[i]; i++) if (args[i][0]) ec_app_open(&a, args[i]);
     }

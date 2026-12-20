@@ -375,6 +375,14 @@ static bool ec_tool_expand(ec_tool_context *ctx, ec_tool_args *args, ec_tool_buf
     else if (ec_tool_is(key, n, "FileExt")) value = dot ? dot + 1 : "";
     else if (ec_tool_is(key, n, "FilePathNoDrv")) value = ec_tool_no_drive(file);
     else if (ec_tool_is(key, n, "FileDirNoDrv")) value = ec_tool_no_drive(dir);
+    else if (ec_tool_is(key, n, "ProjectName")) {
+        const ec_project *project = ec_projects_active(ctx->a);
+        value = project ? project->name : "";
+    } else if (ec_tool_is(key, n, "ProjectDir")) {
+        owned = ec_projects_directory(ctx->a);
+        if (!owned) { snprintf(error, cap, "Could not resolve the project directory."); return false; }
+        value = owned;
+    }
     else if (ec_tool_is(key, n, "AppDir")) value = ctx->app_dir ? ctx->app_dir : "";
     else if (ec_tool_is(key, n, "CurLine") || ec_tool_is(key, n, "CurCol")) {
         if (!d) value = "";

@@ -15,6 +15,7 @@
 #include "app/commands.h"
 #include "app/filetype.h"
 #include "app/workspace.h"
+#include "app/projects.h"
 #include "app/side.h"
 #include "app/cliptext.h"
 #include "app/functions_list.h"
@@ -84,7 +85,7 @@ enum { EC_ENCODING_CHOICES = 5 };
 
 /* A question the interface is asking: may the changes of a document be
  * thrown away? The scope says what is being closed. */
-typedef enum ec_ask { EC_ASK_NONE = 0, EC_ASK_CLOSE, EC_ASK_CLOSE_ALL, EC_ASK_CLOSE_OTHERS, EC_ASK_EXIT, EC_ASK_CLOSE_PICKED, EC_ASK_RELOAD_WORKSPACE } ec_ask;
+typedef enum ec_ask { EC_ASK_NONE = 0, EC_ASK_CLOSE, EC_ASK_CLOSE_ALL, EC_ASK_CLOSE_OTHERS, EC_ASK_EXIT, EC_ASK_CLOSE_PICKED, EC_ASK_CLOSE_PROJECT, EC_ASK_RELOAD_WORKSPACE } ec_ask;
 
 /* What Find looks for, and the panel it is asked in (find.c). */
 typedef struct ec_find {
@@ -213,6 +214,7 @@ typedef struct ec_app {
     ec_find find;
     ec_doc_options doc_options;
     ec_multi multi;
+    ec_projects projects;
     ec_find_files find_files;
     ec_output output;
     ec_side side;
@@ -263,6 +265,7 @@ typedef struct ec_app {
 
     /* the host: the window and the dialogs that are not drawn by the interface library */
     bool (*pick_file)(struct ec_app *a, bool saving, char *path, size_t cap);
+    bool (*pick_project)(struct ec_app *a, char *path, size_t cap);
     bool (*pick_workspace)(struct ec_app *a, bool saving, char *path, size_t cap);
     bool (*pick_folder)(struct ec_app *a, char *path, size_t cap);
     bool (*pick_recording)(struct ec_app *a, bool saving, char *path, size_t cap);   /* Record > Export / Import Recording; pick_file where there is none */

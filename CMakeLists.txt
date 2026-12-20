@@ -91,6 +91,9 @@ add_library(editcraft_app STATIC
     src/app/filetype.c
     src/app/find.c
     src/app/workspace.c
+    src/app/project_store.c
+    src/app/project_edit.c
+    src/app/projects.c
     src/app/side.c
     src/app/cliptext.c
     src/app/functions_list.c

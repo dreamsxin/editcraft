@@ -3552,6 +3552,9 @@ static void test_exit(void) {
 #include "selftest_p1m3.h"
 #include "selftest_p1m3_acp.h"
 #include "selftest_p1m3_multi.h"
+#include "selftest_project_store.h"
+#include "selftest_project_edit.h"
+#include "selftest_projects.h"
 
 int main(int argc, char **argv) {
     int fixture = tool_options_fixture(argc, argv);
@@ -3672,6 +3675,9 @@ int main(int argc, char **argv) {
     test_auto_completion();
     test_clip_suggestions();
     test_multi_documents();
+    test_project_store();
+    test_project_edit();
+    test_projects();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

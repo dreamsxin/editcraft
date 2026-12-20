@@ -309,7 +309,7 @@ static void test_user_tools(void) {
     if (app.user_tools.entry >= 0) {
         tool_control("tool menu text", app.user_tools.entry, "Fixture output");
         tool_control("tool command", app.user_tools.entry, program);
-        tool_control("tool argument", app.user_tools.entry, "--fixture-user-tool $(CurSel)");
+        tool_control("tool argument", app.user_tools.entry, "--fixture-user-tool $(CurSel)|$(ProjectName)|$(ProjectDir)");
         tool_control("tool initial directory", app.user_tools.entry, config);
         shot("75-configure-user-tools");
         tool_control("OK", -1, NULL);
@@ -332,7 +332,8 @@ static void test_user_tools(void) {
         CHECK(!app.user_tools.job && app.output.count > 0 && app.output.show);
         bool seen = false;
         for (int i = 0; i < app.output.count; i++) {
-            if (app.output.rows[i].text && strstr(app.output.rows[i].text, "literal & $(FilePath)")) seen = true;
+            if (app.output.rows[i].text && strstr(app.output.rows[i].text, "literal & $(FilePath)|Default|") &&
+                strstr(app.output.rows[i].text, ec_path_name(config))) seen = true;
         }
         CHECK(seen);
         shot("76-user-tool-output");

@@ -308,7 +308,7 @@ void ec_layout_tabs(cui_ctx *ui, ec_app *a) {
     /* Keep room for the editor and its other chrome on short windows. */
     int row_limit = (int)((viewport.y * 0.48f - EC_TAB_PAD) / (height + gap));
     if (row_limit < 1) row_limit = 1;
-    float width = viewport.x - 2 * EC_TAB_PAD - rail;
+    float width = viewport.x - 2 * EC_TAB_PAD - rail - theme->control_md - gap;
     float *widths = count ? cui_frame_alloc(ui, (size_t)count * sizeof *widths) : NULL;
     if (count && !widths) return;
     for (int i = 0; i < count; i++) {
@@ -352,6 +352,7 @@ void ec_layout_tabs(cui_ctx *ui, ec_app *a) {
     }
 
     cui_row(ui, .id = strip_id, .width = CUI_FILL, .gap = gap, .pad_x = EC_TAB_PAD, .pad_y = 3, .align = CUI_ALIGN_START) {
+        ec_project_tab_menu(ui, a);
         cui_column(ui, .width = CUI_FILL, .gap = gap) {
             for (int row = 0, start = 0; row < rows; start = row_ends[row++]) {
                 int first = row + 1 == rows ? page_start : start;

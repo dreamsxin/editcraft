@@ -331,18 +331,18 @@
     X(EC_TOOLS_USER_TOOL_19, "User Tool 19", G, NULL, 1) \
     X(EC_TOOLS_USER_TOOL_20, "User Tool 20", G, NULL, 1) \
     /* Project */ \
-    X(EC_PROJECT_SELECT, "Select Project", G, NULL, 0) \
-    X(EC_PROJECT_ADD, "Add to Project", G, NULL, 0) \
-    X(EC_PROJECT_REMOVE, "Remove from Project", G, NULL, 0) \
-    X(EC_PROJECT_ADD_ALL, "Add All to Project", G, NULL, 0) \
-    X(EC_PROJECT_LOAD, "Load Project", G, NULL, 0) \
-    X(EC_PROJECT_CLOSE, "Close Project", G, NULL, 0) \
-    X(EC_PROJECT_NEXT, "Next Project", G, NULL, 0) \
-    X(EC_PROJECT_PREV, "Prev Project", G, NULL, 0) \
-    X(EC_PROJECT_INI_FILE, "Project INI File", G, NULL, 0) \
-    X(EC_PROJECT_INI_DESCRIPTION, "INI File Description", G, NULL, 0) \
-    X(EC_PROJECT_EDIT, "Edit Projects", G, NULL, 0) \
-    X(EC_PROJECT_FILE, "Project File", G, NULL, 0) \
+    X(EC_PROJECT_SELECT, "Select Project", G, NULL, 1) \
+    X(EC_PROJECT_ADD, "Add to Project", G, NULL, 1) \
+    X(EC_PROJECT_REMOVE, "Remove from Project", G, NULL, 1) \
+    X(EC_PROJECT_ADD_ALL, "Add All to Project", G, NULL, 1) \
+    X(EC_PROJECT_LOAD, "Load Project", G, NULL, 1) \
+    X(EC_PROJECT_CLOSE, "Close Project", G, NULL, 1) \
+    X(EC_PROJECT_NEXT, "Next Project", G, NULL, 1) \
+    X(EC_PROJECT_PREV, "Prev Project", G, NULL, 1) \
+    X(EC_PROJECT_INI_FILE, "Project INI File", G, NULL, 1) \
+    X(EC_PROJECT_INI_DESCRIPTION, "INI File Description", G, NULL, 1) \
+    X(EC_PROJECT_EDIT, "Edit Projects", G, NULL, 1) \
+    X(EC_PROJECT_FILE, "Project File", G, NULL, 1) \
     /* Window */ \
     X(EC_WINDOW_NEXT, "Next", G, "Ctrl+Tab", 1) \
     X(EC_WINDOW_PREV, "Previous", G, "Ctrl+Shift+Tab", 1) \

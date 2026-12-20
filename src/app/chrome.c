@@ -21,6 +21,18 @@ static bool ec_can_run(ec_app *a, int cmd) {
     bool doc = d != NULL, ro = doc && d->doc.read_only;
     bool sel = doc && (ec_view_has_sel(&d->view) || ec_view_column_range(&d->view, &first, &left, &last, &right));
     if (!info->ready || (doc && ec_app_column_blocks(&d->view, cmd)) || ec_hex_blocks(a, cmd)) return false;
+    if (cmd >= EC_PROJECT_SELECT && cmd <= EC_PROJECT_FILE) {
+        const ec_project *project = ec_projects_active(a);
+        if (cmd == EC_PROJECT_INI_FILE) return true;
+        if (!project || a->ask != EC_ASK_NONE) return false;
+        switch (cmd) {
+        case EC_PROJECT_ADD: case EC_PROJECT_REMOVE: return doc && d->doc.path && !d->remote;
+        case EC_PROJECT_ADD_ALL: return a->count > 0;
+        case EC_PROJECT_NEXT: case EC_PROJECT_PREV: return a->projects.book.count > 1;
+        case EC_PROJECT_FILE: case EC_PROJECT_LOAD: case EC_PROJECT_CLOSE: return project->count > 0;
+        default: return true;
+        }
+    }
     switch (cmd) {
     case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_GO_CLIPTEXT_LIST: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
     case EC_VIEW_GO_DRIVE_LIST: case EC_VIEW_GO_CUSTOM_FILTER:
@@ -359,6 +371,28 @@ void ec_toolbar(cui_ctx *ui, ec_app *a) {
 }
 
 /* ------------------------------------------------------------ the tabs ---- */
+void ec_project_tab_menu(cui_ctx *ui, ec_app *a) {
+    cui_push_id(ui, "tab project menu");
+    cui_menu(ui, "Project", .icon = CUI_ICON_FOLDER, .icon_only = true, .variant = CUI_BUTTON_GHOST, .width = 250) {
+        a->menu_open = true;
+        for (int i = 0; i < ec_menu_count; i++) if (!strcmp(ec_menus[i].title, "Project"))
+            ec_rows(ui, a, &ec_menus[i], 0, ec_menus[i].count);
+    }
+    cui_context_menu(ui, "project list") {
+        a->menu_open = true;
+        const ec_project_book *book = &a->projects.book;
+        for (int i = 0; i < book->count; i++) {
+            cui_push_id_int(ui, i);
+            if (cui_menu_item(ui, book->projects[i].name, .checked = i == book->active)) {
+                a->projects.select_pending = i + 1;
+                cui_request_wakeup(ui, 0);
+            }
+            cui_pop_id(ui);
+        }
+    }
+    cui_pop_id(ui);
+}
+
 void ec_doc_tabs(cui_ctx *ui, ec_app *a) {
     if (!ec_layout_tabs_native(&a->prefs.layout)) { ec_layout_tabs(ui, a); return; }
     static cui_doc_tab tabs[EC_TABS_MAX];
@@ -374,6 +408,7 @@ void ec_doc_tabs(cui_ctx *ui, ec_app *a) {
         tabs[i].dirty = a->docs[i].doc.modified;
     }
     cui_row(ui, .gap = 4, .pad_x = 6, .pad_y = 3, .align = CUI_ALIGN_CENTER) {
+        ec_project_tab_menu(ui, a);
         r = cui_doc_tabs(ui, "docs", tabs, count, &selected);
         if (cui_icon_button(ui, CUI_ICON_PLUS, .tooltip = "New document", .shortcut = "Ctrl+N")) ec_app_post_command(EC_FILE_NEW_TEXT);
     }
