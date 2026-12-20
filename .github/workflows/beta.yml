@@ -1,6 +1,8 @@
 name: EditCraft Windows Beta 1
 on:
   push:
+    branches: [wp-21-p0-m2]
+    paths: [.github/workflows/beta.yml]
     tags: ['v0.1.0-beta.1']
 
 permissions:
@@ -8,7 +10,7 @@ permissions:
 
 jobs:
   windows:
-    if: github.repository == 'dreamsxin/editcraft'
+    if: github.repository == 'dreamsxin/editcraft' && (github.ref_type == 'tag' || github.event.head_commit.message == 'Publish EditCraft v0.1.0-beta.1 from the verified tag')
     runs-on: windows-2022
     timeout-minutes: 20
     permissions:
@@ -16,7 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/v0.1.0-beta.1
           persist-credentials: false
+      - name: Verify release source
+        run: |
+          if ((git rev-parse HEAD) -ne '16f011f2360322ccb99f96346032c2e17fe4a970') { throw 'Unexpected tag target' }
       - name: Configure x64 with the static runtime
         run: cmake -S . -B build-beta -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
       - name: Build
@@ -30,7 +36,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = 'v0.1.0-beta.1'
           $version = $tag.Substring(1)
           $zip = "build-beta/EditCraft-$version-windows-x64-portable.zip"
           $digest = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
