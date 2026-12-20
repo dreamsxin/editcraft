@@ -257,6 +257,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a);
 
 /* Documents */
 int ec_app_new(ec_app *a);                        /* a new untitled document, shown; its index */
+bool ec_app_has_header_source(const ec_document *d);
 bool ec_app_open(ec_app *a, const char *path);    /* opens a file, or shows it when it is open already */
 /* As ec_app_open, read as `enc` ((ec_enc)-1: as its BOM and its file type say) and not put among the recent
  * files: for the local copy of a remote file. false, with the reason in `error`, when it cannot be read. */

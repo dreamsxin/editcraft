@@ -2,6 +2,7 @@
 #include "app/app.h"
 #include "app/host.h"
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -368,6 +369,41 @@ static bool ec_open_file(ec_app *a, const char *path, ec_enc enc, bool recent, c
 }
 
 bool ec_app_open(ec_app *a, const char *path) { return ec_open_file(a, path, (ec_enc)-1, true, NULL, 0); }
+
+bool ec_app_has_header_source(const ec_document *d) {
+    if (!d || d->remote || !d->doc.path) return false;
+    const char *name = ec_path_name(d->doc.path), *dot = strrchr(name, '.');
+    char ext[4];
+    if (!dot || dot == name || strlen(dot + 1) >= sizeof ext) return false;
+    for (size_t i = 0; ; i++) {
+        ext[i] = (char)tolower((unsigned char)dot[i + 1]);
+        if (!ext[i]) break;
+    }
+    return !strcmp(ext, "c") || !strcmp(ext, "cpp") || !strcmp(ext, "cc") || !strcmp(ext, "cxx") || !strcmp(ext, "ino");
+}
+
+static bool ec_open_header(ec_app *a, const ec_document *d) {
+    static const char *const headers[] = { ".h", ".hpp", ".hh", ".hxx" };
+    char path[EC_PATH_MAX];
+    if (!ec_app_has_header_source(d)) { ec_status(a, "Open Header needs a local C or C++ source file."); return false; }
+    size_t stem = (size_t)(strrchr(d->doc.path, '.') - d->doc.path);
+    if (stem > sizeof path - sizeof ".hpp") { ec_status(a, "The header path is too long."); return false; }
+    memcpy(path, d->doc.path, stem);
+    for (size_t i = 0; i < sizeof headers / sizeof headers[0]; i++) {
+        strcpy(path + stem, headers[i]);
+        /* An open buffer may have unsaved changes, even if its file has disappeared. */
+        for (int j = 0; j < a->count; j++) {
+            const char *open = a->docs[j].doc.path;
+            if (open && ec_host_filechange_same_path(open, path)) {
+                ec_app_activate(a, j);
+                return true;
+            }
+        }
+        if (ec_host_filechange_probe(path, false).presence == EC_FILECHANGE_PRESENT) return ec_app_open(a, path);
+    }
+    ec_app_statusf(a, "No matching header in the folder of %s.", d->doc.name);
+    return false;
+}
 
 bool ec_app_open_as(ec_app *a, const char *path, ec_enc enc, char *error, size_t cap) { return ec_open_file(a, path, enc, false, error, cap); }
 
@@ -1000,6 +1036,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_FILE_SAVE_ALL: ec_save_all(a); break;
     case EC_FILE_SAVE_COPY_AS: done = ec_app_save_copy(a, a->active); break;
     case EC_FILE_SAVE_AS: done = ec_save_document(a, a->active, true, true); break;
+    case EC_FILE_OPEN_HEADER: done = ec_open_header(a, d); break;
     case EC_FILE_COPY_NAME:
         if (d && d->doc.path) { cui_set_clipboard_text(ec_ui, d->doc.path); ec_app_statusf(a, "Copied %s", d->doc.path); }
         else ec_status(a, "The document has no file name yet.");
@@ -1037,6 +1074,17 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_EDIT_REDO_ALL: for (; v && ec_doc_can_redo(&d->doc);) ec_view_redo(v); break;
     /* With nothing selected, Copy and Cut take the current line, unless Copy on Selection Only is on */
     case EC_EDIT_CUT: done = v && (ec_view_cut(v) || (!a->copy_on_selection_only && ec_view_cut_line(v))); break;
+    case EC_EDIT_COPY_URL: {
+        size_t start = 0, end = 0;
+        done = d && !ec_view_virtual_cells(v) && ec_doc_url_at(&d->doc, v->caret, &start, &end);
+        if (!done) { ec_status(a, "Place the caret on a URL or e-mail address."); break; }
+        char *url = ec_doc_slice(&d->doc, start, end);
+        if (!url) { ec_status(a, "Out of memory."); done = false; break; }
+        cui_set_clipboard_text(ec_ui, url);
+        free(url);
+        ec_status(a, "Copied the address.");
+        break;
+    }
     case EC_EDIT_COPY: done = v && (ec_view_copy(v) || (!a->copy_on_selection_only && ec_view_copy_line(v))); break;
     case EC_EDIT_CUT_APPEND: done = v && ec_view_cut_append(v); break;
     case EC_EDIT_COPY_APPEND: done = v && ec_view_copy_append(v); break;

@@ -1,6 +1,6 @@
 # AGENTS.md — EditCraft 工作区说明
 
-EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-20）：M0、M1 已验收。02 §2 的 P0·M2（31/31）与 P1·M2（44/44）菜单行均已就绪，命令表 271/356 个 ID 就绪，Windows Debug/Release 各八套测试通过。WP-22 已接入 Suggest、Hex Viewer、分栏、浏览器预览、打印、折叠、键击录制和远端文件。多输入点、换行布局下的列选区、ACP 缩写展开、真实打印与完整跨平台验证仍待完成。启动 <200 ms 尚未稳定达标。权威进度与兼容缺口见 `docs/07-实施路线.md` §3、§6。
+EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-20）：M0、M1 已验收。02 §2 的 P0·M2（31/31）与 P1·M2（44/44）菜单行均已就绪，Windows x64 `v0.1.0-beta.1` 已预发布。WP-23 首批已实现 Open Header 和 Copy URL，P1·M3 6/53 行就绪，命令表 273/356 个 ID 就绪，Windows Debug/Release 各八套测试通过。WP-22 已接入 Suggest、Hex Viewer、分栏、浏览器预览、打印、折叠、键击录制和远端文件。多输入点、换行布局下的列选区、ACP 缩写展开、真实打印与完整跨平台验证仍待完成。启动 <200 ms 尚未稳定达标。权威进度与兼容缺口见 `docs/07-实施路线.md` §3、§6。
 
 ## 构建与测试（Git Bash / Win32）
 

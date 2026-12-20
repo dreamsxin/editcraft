@@ -3549,6 +3549,7 @@ static void test_exit(void) {
 #include "selftest_p1m2_fold.h"
 #include "selftest_p1m2_record.h"
 #include "selftest_p1m2_remote.h"
+#include "selftest_p1m3.h"
 
 int main(int argc, char **argv) {
     int fixture = tool_options_fixture(argc, argv);
@@ -3657,6 +3658,8 @@ int main(int argc, char **argv) {
     test_recording();
     test_uploads();
     test_remote_files();
+    test_open_header();
+    test_copy_url();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

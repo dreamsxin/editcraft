@@ -37,6 +37,8 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_FILE_NEW_TEMPLATE: return a->prefs.templates.count > 0;
     /* with nothing selected they take the current line, unless Copy on Selection Only is on */
     case EC_EDIT_CUT: return doc && !ro && (sel || !a->copy_on_selection_only);
+    case EC_FILE_OPEN_HEADER: return ec_app_has_header_source(d);
+    case EC_EDIT_COPY_URL: return doc;
     case EC_EDIT_COPY: return doc && (sel || !a->copy_on_selection_only);
     case EC_EDIT_INSERT_PAGE_BREAK: return doc && !ro;
     case EC_EDIT_SUGGEST_DOCUMENT: case EC_EDIT_SUGGEST_OPEN_FILES: return doc && !ro;

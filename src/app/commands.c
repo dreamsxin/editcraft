@@ -50,7 +50,7 @@
     X(EC_FILE_SVN_SHOW_LOG_DIR, "Show Log Dir", G, NULL, 0) \
     X(EC_FILE_SVN_USE_TORTOISEGIT, "Use TortoiseGit", G, NULL, 0) \
     X(EC_FILE_SVN_USE_TORTOISESVN, "Use TortoiseSVN", G, NULL, 0) \
-    X(EC_FILE_OPEN_HEADER, "Open Header", G, "Ctrl+Shift+H", 0) \
+    X(EC_FILE_OPEN_HEADER, "Open Header", G, "Ctrl+Shift+H", 1) \
     X(EC_FILE_GO_TO_FILE, "Go to File", G, "F7", 0) \
     X(EC_FILE_CLOSE_OTHERS, "Close Others", G, NULL, 1) \
     X(EC_FILE_RENAME, "Rename", G, NULL, 1) \
@@ -99,7 +99,7 @@
     X(EC_EDIT_COPY_MARKED_LINES, "Copy Marked Lines", E, NULL, 1) \
     X(EC_EDIT_PASTE_AS_COLUMN, "Paste as Column", E, NULL, 1) \
     X(EC_EDIT_COPY_AS_HTML, "Copy as HTML", E, NULL, 0) \
-    X(EC_EDIT_COPY_URL, "Copy URL", E, NULL, 0) \
+    X(EC_EDIT_COPY_URL, "Copy URL", E, NULL, 1) \
     X(EC_EDIT_UNDO_ALL, "Undo All", E, NULL, 1) \
     X(EC_EDIT_REDO_ALL, "Redo All", E, NULL, 1) \
     X(EC_EDIT_UNDO_REDO_LAST_SAVE, "Undo/Redo to Last Save", E, NULL, 0) \
