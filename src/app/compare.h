@@ -1,4 +1,5 @@
-/* File > Git/SVN > Compare Files: read-only snapshots of two open tabs. */
+/* Compare live text tabs. A merge is queued against the two snapshots;
+ * only the target buffer changes, never its file on disk. */
 #ifndef EC_COMPARE_H
 #define EC_COMPARE_H
 
@@ -10,10 +11,13 @@ struct ec_app;
 
 typedef struct ec_compare {
     bool open, pending, bare_cr;
+    bool inline_view, show_all, ignore_eol;
     unsigned generation;
     uint64_t serial[2], seq[2];
+    uint64_t undo_serial, undo_seq;
+    int current, action;
     char *text[2];
-    const char *error;
+    const char *error, *notice;
     cui_diff_result result;
 } ec_compare;
 

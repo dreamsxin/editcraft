@@ -116,7 +116,7 @@ void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 /* the dialogs a command opens (step 1 of a frame), by the flags they set */
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
-    return a->spell.open || a->compare.open || a->vcs.open || a->git_cli.open ||
+    return a->web_search.open || a->spell.open || a->compare.open || a->vcs.open || a->git_cli.open ||
         a->preferences.open || a->tags.open || a->tags.choosing || a->projects.open || a->projects.edit.open || a->multi.open || a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
         || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open || a->print.dialog
         || a->winlist.open || a->datetime.open || a->help.open || a->directories.open || a->cliptext.dialog || ec_uploads_dialog_open(a) ||
@@ -1480,6 +1480,7 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
     case EC_SEARCH_MATCH_TAG: done = d && ec_view_match_tag(&d->view); if (!done) ec_app_statusf(a, "No tag to match here."); break;
     case EC_SEARCH_SELECT_TAG: done = d && ec_view_select_tag(&d->view); if (!done) ec_app_statusf(a, "No tag to match here."); break;
+    case EC_SEARCH_WEB: return ec_search_web_open(a);
     case EC_SEARCH_GO_URL:
         /* the URL the caret is in, else the next one, round the document: it
          * is selected and opened. Pressed again it goes on to the next one,
@@ -1690,7 +1691,7 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
 
     /* ---- Help ---- */
-    case EC_HELP_TOPICS: case EC_HELP_KEYBOARD_MAP: case EC_HELP_FEEDBACK:
+    case EC_HELP_CONTEXT: case EC_HELP_TOPICS: case EC_HELP_KEYBOARD_MAP: case EC_HELP_FEEDBACK:
         ec_help_open(a, cmd);
         break;
     case EC_HELP_ABOUT: a->about_open = true; break;
@@ -1743,6 +1744,7 @@ static bool ec_editor_takes_keys(const ec_app *a) {
 static bool ec_route(cui_ctx *ui, const cui_input_event *ev, ec_app *a);
 static bool ec_input(cui_ctx *ui, const cui_input_event *ev, void *user) {
     ec_app *a = (ec_app *)user;
+    if (ec_help_input(ui, ev, a)) return true;
     bool took = ec_route(ui, ev, a);
     ec_record_take(a, ev, took);                    /* recorded while Record Keystrokes is on; the user's own input stops a playback */
     return took;
@@ -1774,7 +1776,7 @@ static bool ec_route(cui_ctx *ui, const cui_input_event *ev, ec_app *a) {
         bool show_command = !a->menu_open && !a->dialog_open &&
             (cmd == EC_SEARCH_FIND_IN_FILES || cmd == EC_VIEW_GO_OUTPUT_WINDOW || cmd == EC_VIEW_OUTPUT_WINDOW ||
              cmd == EC_VIEW_DIRECTORY_WINDOW || cmd == EC_VIEW_CLIPTEXT_WINDOW || cmd == EC_VIEW_GO_CLIPTEXT_LIST || cmd == EC_VIEW_GO_SIDE_PANEL ||
-             cmd == EC_HELP_TOPICS || cmd == EC_VIEW_FUNCTION_LIST || cmd == EC_SEARCH_GO_FUNCTION_LIST ||
+             cmd == EC_HELP_CONTEXT || cmd == EC_HELP_TOPICS || cmd == EC_VIEW_FUNCTION_LIST || cmd == EC_SEARCH_GO_FUNCTION_LIST ||
              cmd == EC_SEARCH_NEXT_FUNCTION || cmd == EC_SEARCH_PREV_FUNCTION);
         bool stop_recording = a->record.on && cmd == EC_TOOLS_RECORD;   /* the key that ends a recording is the application's, whoever has the keyboard */
         if (!ec_editor_takes_keys(a) && !find_cmd && !show_command && !stop_recording) return false;
@@ -2016,8 +2018,20 @@ static void ec_fill_dialog(cui_ctx *ui, ec_app *a) {
 
 static void ec_about_dialog(cui_ctx *ui, ec_app *a) {
     a->dialog_open = true;
-    cui_dialog(ui, "About EditCraft", &a->about_open,
-               .description = "EditCraft " EC_VERSION_STRING "  |  A text editor built with CUI.") {
+    if (!a->wordmark) {
+        char *dir = ec_host_exe_dir();
+        char *path = dir ? ec_path_join(dir, "assets/wordmark.png") : NULL;
+        if (path) a->wordmark = cui_image_load(ui, path, NULL, NULL);
+        free(path);
+        free(dir);
+    }
+    cui_dialog(ui, "About EditCraft", &a->about_open, .width = 400) {
+        if (a->wordmark) {
+            cui_row(ui, .width = CUI_FILL, .justify = CUI_JUSTIFY_CENTER) {
+                cui_image(ui, a->wordmark, .width = CUI_PX(320), .height = CUI_PX(86), .radius = 6);
+            }
+        }
+        cui_text(ui, "EditCraft " EC_VERSION_STRING "  |  A text editor built with CUI.");
         cui_dialog_footer(ui) { if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) a->about_open = false; }
     }
 }
@@ -2049,6 +2063,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_workspace_session_pending(a);
     ec_directories_pending(a);
     ec_help_pending(a);
+    ec_search_web_pending(a);
     ec_uploads_pending(ui, a);
     ec_git_pending(ui, a);
     ec_vcs_pending(ui, a);
@@ -2140,6 +2155,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_ask_dialog(ui, a);
     if (a->about_open) ec_about_dialog(ui, a);
     if (a->help.open) ec_help_dialog(ui, a);
+    if (a->web_search.open) ec_search_web_dialog(ui, a);
     ec_uploads_dialogs(ui, a);
     if (a->directories.open) ec_directories_dialog(ui, a);
     if (a->git_cli.open) ec_git_dialog(ui, a);

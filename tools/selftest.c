@@ -440,7 +440,7 @@ static void test_commands(void) {
     }
 
     /* a command that is not in this build says so and does nothing */
-    CHECK(!ec_app_run(&app, EC_SEARCH_WEB));
+    CHECK(!ec_app_run(&app, EC_FILE_SEND_MAIL));
     CHECK(strstr(app.status, "not in this build") != NULL);
 }
 
@@ -3388,6 +3388,19 @@ static void test_monitor_clipboard(void) {
     run(2);
 }
 
+static void test_about(void) {
+    run_keyed(EC_HELP_ABOUT);
+    run(4);
+    CHECK(app.about_open && app.dialog_open);
+#ifdef EC_TEST_WORDMARK
+    CHECK(app.wordmark != 0);
+#endif
+    shot("128-about-editcraft");
+    plain_click("About EditCraft", "OK");
+    unbind_key();
+    CHECK(!app.about_open && !app.dialog_open);
+}
+
 static void test_help(void) {
     float x, y;
     unsigned generation;
@@ -3566,6 +3579,9 @@ static void test_exit(void) {
 #include "selftest_vcs.h"
 #include "selftest_spell_options.h"
 #include "selftest_git_cli.h"
+#include "selftest_compare_merge.h"
+#include "selftest_search_web.h"
+#include "selftest_context_help.h"
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--fixture-generate-tags")) {
@@ -3708,10 +3724,15 @@ int main(int argc, char **argv) {
     test_spell_options();
     test_vcs();
     test_git_cli();
+    test_compare_merge();
+    test_search_web();
+    test_context_help();
+    test_about();
     test_exit();
     test_exit_without_workspace();
     test_close_request();
     test_workspace_session();
+    cui_image_destroy(ui, app.wordmark);
     ec_app_free(&app);
 
     printf("%d checks, %d failed\n", checks, failed);

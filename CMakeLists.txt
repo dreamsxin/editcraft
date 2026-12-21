@@ -122,6 +122,7 @@ add_library(editcraft_app STATIC
     src/app/git_cli.c
     src/platform/git_host.c
     src/app/compare.c
+    src/app/search_web.c
     src/app/spell.c
     src/app/spell_dict.c
     src/app/suggest.c
@@ -211,6 +212,9 @@ if(EC_BUILD_SELFTEST AND EC_BUILD_APP)
     # the self-test lists the fonts of the source tree's font folder, not the system's: what it finds must be the same everywhere
     target_compile_definitions(ec_selftest PRIVATE EC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     ec_copy_assets(ec_selftest)
+    if(CUI_STB_IMAGE)
+        target_compile_definitions(ec_selftest PRIVATE EC_TEST_WORDMARK)
+    endif()
     if(EC_BUILD_TESTS)
         add_test(NAME selftest COMMAND ec_selftest)
     endif()

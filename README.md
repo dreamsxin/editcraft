@@ -1,8 +1,18 @@
-# EditCraft
+# <img src="assets/wordmark.png" alt="EditCraft" width="360">
 
 EditCraft 是一个用 C99 和 [CUI](https://github.com/yappologistic/CUI) 编写的桌面文本与代码编辑器，菜单和快捷键参考 EditPlus 6.1。既可以在窗口中编辑代码，也可以让 Agent 通过 **`editcraft-cli` 直接查找和修改磁盘文件**。CLI 无需启动图形界面，不依赖鼠标、键盘模拟或常驻服务。
 
-> 本页描述当前开发分支。已发布的 [Windows x64 Beta 1](https://github.com/dreamsxin/editcraft/releases/tag/v0.1.0-beta.1) 不含文件编辑子命令。请使用当前源码构建的 CLI，用 `editcraft-cli --help` 确认支持 `read`、`find`、`create`、`edit`、`replace`。
+## 版本与功能范围
+
+下表按 2026-12-21 的代码核对。构建号可能相同，判断 CLI 能力时请查看 `editcraft-cli --help` 输出。
+
+| 从哪里取得 | 这个版本能做什么 |
+| --- | --- |
+| [Windows x64 Beta 1](https://github.com/dreamsxin/editcraft/releases/tag/v0.1.0-beta.1) | 基础编辑、查找替换、折叠、打印预览、用户工具、FTP / 显式 FTPS。CLI 仅有 `--version` 和 `inspect`。 |
+| [开发分支基线 `07f49a1`](https://github.com/dreamsxin/editcraft/tree/07f49a14998bf4a1b13ce4e8d1644843ffb336ff) | 增加 Agent 文件编辑 CLI、项目、Ctags、HTML 工具、系统 Git、拼写检查和只读的 Compare Files。下文的 Agent 示例适用于此基线及后续版本。 |
+| WP-24 首批开发版 | 增加差异块双向复制、Search Web 和 Context Help，补齐源码与自检文件，使用新的 EditCraft 程序图标。 |
+
+[功能规格 §9](docs/02-功能规格.md#9-后续功能与验收条件) 列出后续需求及验收条件。[实施路线 §3](docs/07-实施路线.md#3-工作包) 记录交付范围和验证结果。
 
 ## Agent 快速上手
 
@@ -122,9 +132,29 @@ HTML Tidy 需将 `EDITCRAFT_TIDY` 设为可信可执行文件的绝对路径。A
 
 桌面菜单直接调用系统 Git。Agent 可先用 `editcraft-cli` 修改文件，再在仓库中运行 `git diff -- 文件名` 审查结果。
 
+### 比较和合并两个页签（WP-24 首批）
+
+打开两份文本后，选择 **File > Git/SVN > Compare Files**。这里比较的是内存中的文本，不要求文件已经保存，也不要求安装 Git 或 Beyond Compare。
+
+1. 用 Left / Right 选择页签，或点 Swap 交换两侧。用 Previous / Next 跳到差异块，也可以直接点中差异行。
+2. 用 Inline 改为行内显示，Show All 展开未变化的行。Ignore EOL 忽略 CRLF、LF 和末尾换行的差异，复制时使用目标文档的换行格式。
+3. **Copy to Right** 将左侧选中的差异块复制到右侧，**Copy to Left** 方向相反。源侧为空会删除目标块。只修改目标页签，不写入磁盘。
+4. 点击 Undo Copy 撤销最近一次复制，或关闭比较窗口，在目标页签按 `Ctrl+Z`。检查结果后再保存。只读目标及近似差异不允许合并。
+
+### 查找与帮助（WP-24 首批）
+
+- `Shift+F8`（Search Web）：预览选区或光标处的词，可以编辑查询。按 Search 才会通过浏览器将查询发送给 DuckDuckGo。请勿发送敏感信息。
+- `Shift+F1`（Context Help）：点击控件或菜单，或按要了解的快捷键，查看本地说明而不执行该操作。`Esc` 取消。
+
 ### 拼写检查
 
 Tools > Spell Check 检查当前文档。Windows 默认使用系统拼写 API。如果没有安装相应语言，请在 Options > Spell checker 取消 Use system Spell Checker API，用 Language 1 / Language 2 选择本地 UTF-8 词表（每行一个英文单词）。支持跳过网址、邮箱、全大写词、混合大小写词和 HTML 标签。Add 与 Add uncap 写入 EditCraft 自己的 `spell-user.txt`，不修改系统词典。
+
+## 后续功能（尚未实现）
+
+- **文件比较**。计划增加空白、大小写、空行和正则忽略规则、手动对齐、差异导航条和大文件比较。目录递归比较与三方合并单独验收。
+- **Agent CLI**。候选命令 `diff`、`compare-dir`、`merge` 用于结构化比较和合并。按行编辑、正则替换与批量文件预览也在规划中。当前自动化脚本请使用上面的五个文件命令。
+- **编辑和迁移**。任意位置的多光标、自动换行下的列选区、Emmet、设置导入向导和 SFTP 仍有待开发。真实打印和完整的 macOS/Linux 验证仍待进行。
 
 ## 源码构建
 
@@ -138,6 +168,10 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 只构建命令行程序可用 `cmake --build build --config Release --target editcraft_cli`。启动桌面程序用 `./build/Release/editcraft.exe`。在程序旁放置 `config/` 目录可使用便携模式。当前以 Windows 为验证平台，macOS/Linux 的系统集成与验证尚不完整。
+
+### 更新标志和图标
+
+[logo.png](logo.png) 是原始设计图。README 与 About EditCraft 使用上方字标，Windows 程序、命令行程序和托盘使用下方图标。派生资源已纳入仓库，普通构建无需运行转换脚本。原图更新后，在 Windows 仓库根目录执行 `powershell -NoProfile -File tools/make_icons.ps1`，检查 `assets/wordmark.png` 和 `src/platform/editcraft.ico` 后一同提交。
 
 ## 项目文档
 

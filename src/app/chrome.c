@@ -67,6 +67,7 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_EDIT_COPY_AS_HTML: return doc && ec_view_has_sel(&d->view) && ec_view_word_count(&d->view) <= 1;
     case EC_FILE_OPEN_HEADER: return ec_app_has_header_source(d);
     case EC_EDIT_COPY_URL: return doc;
+    case EC_SEARCH_WEB: return doc && a->open_url && !d->hex && !a->print.preview && !a->record.playing;
     case EC_EDIT_COPY: return doc && (sel || !a->copy_on_selection_only);
     case EC_EDIT_INSERT_PAGE_BREAK: return doc && !ro;
     case EC_SEARCH_CTAGS_DEFINITION: return doc && !d->hex && !a->print.preview;

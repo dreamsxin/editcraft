@@ -1,13 +1,13 @@
 # AGENTS.md — EditCraft 工作区说明
 
-EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-21）：M0、M1 已验收。02 §2 的 P0·M2（31/31）与 P1·M2（44/44）菜单行均已就绪，Windows x64 `v0.1.0-beta.1` 已预发布。WP-23 已实现 Open Header、Copy URL、Go to File、Select Word All 与 Copy as HTML，第三批新增过滤粘贴、粘贴缩进和 HTML/JSON 转换。第四批加入行反转、空格合并、数字选择、Sum 和跨文档导航。第五批加入 ACP 展开、Cliptext 补全、Quick Insert 和批量文档设置。第六批接入 Project 菜单和项目 INI。第七批加入 Ctags 导航、补全、分类与项目关联。第八批加入窗口状态、跨行页签、同步滚动、光标指示、文件锁、属性页和保存点。第九批加入 HTML 工具、Permanent Settings、自动运行组和 Agent 文件编辑 CLI。第十批默认调用系统 Git，另支持 Tortoise 后端、页签比较和拼写检查。P1·M3 53/53 行就绪，命令表 341/357 个 ID 就绪，Windows Debug/Release 各十二套测试通过。WP-22 已接入 Suggest、Hex Viewer、分栏、浏览器预览、打印、折叠、键击录制和远端文件。任意位置的多输入点、换行布局下的列选区、真实打印与完整跨平台验证仍待完成。启动 <200 ms 尚未稳定达标。权威进度与兼容缺口见 `docs/07-实施路线.md` §3、§6。
+EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-21）：M0、M1 已验收。02 §2 的 P0·M2（31/31）与 P1·M2（44/44）菜单行均已就绪，Windows x64 `v0.1.0-beta.1` 已预发布。WP-23 已实现 Open Header、Copy URL、Go to File、Select Word All 与 Copy as HTML，第三批新增过滤粘贴、粘贴缩进和 HTML/JSON 转换。第四批加入行反转、空格合并、数字选择、Sum 和跨文档导航。第五批加入 ACP 展开、Cliptext 补全、Quick Insert 和批量文档设置。第六批接入 Project 菜单和项目 INI。第七批加入 Ctags 导航、补全、分类与项目关联。第八批加入窗口状态、跨行页签、同步滚动、光标指示、文件锁、属性页和保存点。第九批加入 HTML 工具、Permanent Settings、自动运行组和 Agent 文件编辑 CLI。第十批默认调用系统 Git，另支持 Tortoise 后端、页签比较和拼写检查。P1·M3 53/53 行就绪，WP-24 首批加入差异块合并、Search Web 和 Context Help，命令表 343/357 个 ID 就绪，Windows Debug/Release 各十二套测试通过。WP-22 已接入 Suggest、Hex Viewer、分栏、浏览器预览、打印、折叠、键击录制和远端文件。任意位置的多输入点、换行布局下的列选区、真实打印与完整跨平台验证仍待完成。启动 <200 ms 尚未稳定达标。权威进度与兼容缺口见 `docs/07-实施路线.md` §3、§6。
 
 ## 构建与测试（Git Bash / Win32）
 
 ```bash
 cmake -S . -B build && cmake --build build --config Debug   # MSVC /W4 零警告是门禁；assets/ 会复制到 build/Debug/
 ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、ec_syntax、ec_search、ec_font、ec_datetime、ec_print、ec_tags、ec_history_limit、spell_dict、cli、selftest 十二套（cli 测试需 Python 3.9+）
-build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 124 张界面 PNG（带截图约三分钟，不带截图目录时整套约数秒）
+build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 128 张界面 PNG（带截图约三分钟，不带截图目录时整套约数秒）
 build/Debug/editcraft.exe [文件...]                           # 真实窗口；程序旁有 config/ 即便携模式
 build/Debug/test_ec_syntax.exe <某个.stx>                     # 打印一个语法文件的解析结果
 powershell -File tools/perf_win32.ps1                         # Debug/Release Win32 性能复测

@@ -210,7 +210,9 @@ static bool ec_tray_notify(HWND hwnd, DWORD action) {
     if (action != NIM_DELETE) {
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = EC_TRAY_MESSAGE;
-        nid.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);   /* shared system icon */
+        nid.hIcon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+        if (!nid.hIcon) nid.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
         if (!nid.hIcon) return false;
         wcscpy(nid.szTip, L"EditCraft: click to show the window again");
     }

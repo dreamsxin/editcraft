@@ -259,6 +259,7 @@ int main(int argc, char **argv) {
     cui_app_placement(app, &a.placement);        /* for the next start */
     ec_host_tray(NULL, false);                   /* the window ends in the tray: its icon goes with it, the window is not shown again */
     ec_session_save(&a);
+    cui_image_destroy(cui_app_ui(app), a.wordmark);
     cui_app_destroy(app);
     ec_app_free(&a);
     return 0;

@@ -228,7 +228,7 @@
     X(EC_SEARCH_FIND_NEXT_WORD, "Find Next Word", E, "Ctrl+F3", 1) \
     X(EC_SEARCH_FIND_PREVIOUS_WORD, "Find Previous Word", E, "Ctrl+Shift+F3", 1) \
     X(EC_SEARCH_FIND_IN_FILES, "Find in Files", E, "Ctrl+Shift+F", 1) \
-    X(EC_SEARCH_WEB, "Search Web", E, "Shift+F8", 0) \
+    X(EC_SEARCH_WEB, "Search Web", E, "Shift+F8", 1) \
     X(EC_SEARCH_GO_LINE, "Go to Line/Offset", E, "Ctrl+G", 1) \
     X(EC_SEARCH_GO_COLUMN, "Go to Column", E, "Ctrl+Shift+G", 1) \
     X(EC_SEARCH_GO_URL, "Go to URL", E, "F8", 1) \
@@ -378,7 +378,7 @@
     X(EC_WINDOW_9, "Window 9", G, NULL, 1) \
     /* Help */ \
     X(EC_HELP_TOPICS, "Help Topics", G, "F1", 1) \
-    X(EC_HELP_CONTEXT, "Context Help", G, "Shift+F1", 0) \
+    X(EC_HELP_CONTEXT, "Context Help", G, "Shift+F1", 1) \
     X(EC_HELP_KEYBOARD_MAP, "Keyboard Map", G, NULL, 1) \
     X(EC_HELP_FEEDBACK, "Feedback and Support", G, NULL, 1) \
     X(EC_HELP_ABOUT, "About EditCraft", G, NULL, 1)

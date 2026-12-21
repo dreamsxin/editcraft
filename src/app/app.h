@@ -19,6 +19,7 @@
 #include "app/tags.h"
 #include "app/spell.h"
 #include "app/compare.h"
+#include "app/search_web.h"
 #include "app/vcs.h"
 #include "app/git_cli.h"
 #include "app/side.h"
@@ -221,6 +222,7 @@ typedef struct ec_app {
     bool field_focused;        /* a text field of the interface has it */
     bool dialog_open;
     bool about_open;
+    cui_texture wordmark;      /* created on first About, released before the renderer */
     bool marker_list_open;      /* the Marker List dialog */
     ec_paste_filter paste_filter;
     bool fill_open, fill_pending;
@@ -236,6 +238,7 @@ typedef struct ec_app {
     ec_vcs vcs;
     ec_git_cli git_cli;
     ec_compare compare;
+    ec_search_web web_search;
     ec_spell spell;
     ec_find_files find_files;
     ec_output output;
