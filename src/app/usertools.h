@@ -22,6 +22,10 @@ typedef struct ec_user_tools {
     bool (*open_help_file)(const char *path);
     int group, entry, request, request_group;
     uint64_t request_serial;
+    /* Session consent and one bounded batch. Never part of user-tools.cfg. */
+    bool auto_enabled;
+    int auto_group, auto_next;
+    uint64_t auto_serial;
     unsigned generation;
     bool open, commit, browse, pattern_open, pre_open;
     bool prompt_open, window_open, has_prompt, has_window, stop_pending;
@@ -44,6 +48,11 @@ const char *ec_user_tools_icon(const struct ec_app *a, int index);
 void ec_user_tools_select(struct ec_app *a, int index);
 void ec_user_tools_run(struct ec_app *a, int index);
 void ec_user_tools_stop(struct ec_app *a);
+/* Only the explicit Enable Auto Run Groups command grants session consent.
+ * Notify once after a new local file is attached (saved=false) or a local
+ * write succeeds (saved=true). Dispatch is deferred to user_tools_pending. */
+void ec_user_tools_toggle_auto(struct ec_app *a);
+void ec_user_tools_event(struct cui_ctx *ui, struct ec_app *a, int index, bool saved);
 
 /* Private platform runner. argv[0] names an executable by its full path.
  * The caller owns argv and input. No command string is passed to a shell.

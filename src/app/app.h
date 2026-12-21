@@ -32,6 +32,8 @@
 #include "app/workspace_session.h"
 #include "app/usertools.h"
 #include "app/browser.h"
+#include "app/html_toolbar.h"
+#include "app/tidy.h"
 #include "app/suggest.h"
 #include "app/multi.h"
 #include "app/hex.h"
@@ -246,6 +248,8 @@ typedef struct ec_app {
     ec_directories directories;
     ec_workspace_session workspace_session;
     ec_user_tools user_tools;
+    ec_html_toolbar html_toolbar;
+    ec_tidy tidy;
     ec_browser browser;        /* View in Browser: where its temporary copies are (browser.c) */
     ec_suggest suggest;        /* Edit > Suggest: the list under the caret (suggest.c) */
     ec_hex hex;                /* Edit > Hex Viewer: the bytes that are shown (hex.c) */

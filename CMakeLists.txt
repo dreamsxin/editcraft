@@ -116,6 +116,8 @@ add_library(editcraft_app STATIC
     src/app/filechanges.c
     src/app/uploads.c
     src/app/browser.c
+    src/app/html_toolbar.c
+    src/app/tidy.c
     src/app/suggest.c
     src/app/tags.c
     src/app/tag_dialog.c
@@ -143,7 +145,7 @@ add_executable(editcraft WIN32 src/app/main.c)
 target_link_libraries(editcraft PRIVATE editcraft_app ec_warnings)
 cui_app_target(editcraft)
 ec_copy_assets(editcraft)
-add_executable(editcraft_cli src/app/cli.c)
+add_executable(editcraft_cli src/app/cli.c src/platform/cli_file.c)
 set_target_properties(editcraft_cli PROPERTIES OUTPUT_NAME editcraft-cli)
 target_link_libraries(editcraft_cli PRIVATE editcraft_app ec_warnings)
 if(WIN32)
@@ -180,6 +182,12 @@ if(EC_BUILD_TESTS)
     target_link_libraries(test_ec_history_limit PRIVATE ec_warnings)
     target_compile_definitions(test_ec_history_limit PRIVATE EC_UNDO_MAX_BYTES=262144)
     add_test(NAME ec_history_limit COMMAND test_ec_history_limit)
+    if(TARGET editcraft_cli)
+        find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME cli COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.py" $<TARGET_FILE:editcraft_cli>)
+        endif()
+    endif()
 endif()
 
 # The application without a window: frames built as the program builds them,

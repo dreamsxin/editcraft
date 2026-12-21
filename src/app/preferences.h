@@ -96,6 +96,7 @@ typedef struct ec_preferences_dialog {
 
 struct ec_app;
 void ec_preferences_open(struct ec_app *a);
+void ec_preferences_open_type(struct ec_app *a, int type);
 /* on the page Print Setup opens, as in EditPlus */
 void ec_preferences_open_print(struct ec_app *a);
 void ec_preferences_open_templates(struct ec_app *a);

@@ -473,7 +473,7 @@ static void ec_preferences_all_types(cui_ctx *ui, ec_preferences_dialog *dlg, fl
 
 /* the pages of the list at the left, in its order: User tools sends on to the
  * dialog of the user tools; Tools and Print are pages of their own */
-enum { EC_PREF_TEMPLATES = 5, EC_PREF_COLORS, EC_PREF_LAYOUT, EC_PREF_USER_TOOLS, EC_PREF_TOOLS, EC_PREF_PRINT };
+enum { EC_PREF_SETTINGS = 4, EC_PREF_TEMPLATES, EC_PREF_COLORS, EC_PREF_LAYOUT, EC_PREF_USER_TOOLS, EC_PREF_TOOLS, EC_PREF_PRINT };
 enum { EC_TEMPLATE_BROWSE = 1, EC_TEMPLATE_OPEN };
 
 static void ec_template_select(ec_preferences_dialog *dlg, int index) {
@@ -581,6 +581,16 @@ void ec_preferences_open(ec_app *a) {
     dlg->open = true;
 }
 
+/* Permanent Settings goes to the matching type's draft, not a copy of the
+ * current tab's temporary overrides. Only OK applies it. */
+void ec_preferences_open_type(ec_app *a, int type) {
+    ec_preferences_open(a);
+    ec_preferences_dialog *dlg = &a->preferences;
+    dlg->page = EC_PREF_SETTINGS;
+    dlg->type_index = ec_prefs_type_from_origin(dlg, type);
+    dlg->all_types = true;
+}
+
 void ec_preferences_open_templates(ec_app *a) {
     ec_preferences_open(a);
     a->preferences.page = EC_PREF_TEMPLATES;
@@ -675,7 +685,7 @@ void ec_preferences_pending(ec_app *a) {
     bool had_explorer_extensions = dlg->associate_in_explorer && ec_file_types_explorer_extensions(NULL, 0) != 0;
     if (dlg->profile_dirty && !ec_prefs_apply_types(a, dlg)) {
         dlg->open = true;
-        dlg->page = 4;
+        dlg->page = EC_PREF_SETTINGS;
         return;
     }
     if (had_explorer_extensions) dlg->explorer_update_pending = true;
@@ -889,7 +899,7 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
                     }
                     break;
                 case 3: ec_preferences_keyboard(ui, dlg, list_height); break;
-                case 4:
+                case EC_PREF_SETTINGS:
                     if (dlg->function_mode) ec_preferences_functions(ui, dlg);
                     else if (dlg->all_types) ec_preferences_all_types(ui, dlg, body_height);
                     else ec_preferences_types(ui, a, height < 500 ? 64 : 96);
@@ -947,7 +957,7 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
                     dlg->page = EC_PREF_TEMPLATES;
                     ec_template_select(dlg, invalid);
                     snprintf(dlg->template_error, sizeof dlg->template_error, "Enter valid menu text and a file path for each template.");
-                } else if (dlg->function_mode && !ec_preferences_function_store(dlg)) dlg->page = 4;
+                } else if (dlg->function_mode && !ec_preferences_function_store(dlg)) dlg->page = EC_PREF_SETTINGS;
                 else if (!ec_layout_draft_apply(&dlg->layout, &dlg->draft.layout)) dlg->page = EC_PREF_LAYOUT;
                 else if (!ec_prefs_print_store(dlg)) dlg->page = EC_PREF_PRINT;   /* a margin or the page number is not a number: said under the page */
                 else { dlg->pending = true; dlg->open = false; cui_request_wakeup(ui, 0); }

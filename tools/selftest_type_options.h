@@ -53,6 +53,14 @@ static void test_type_options_form(const char *acp_path, int file_type) {
     app.preferences.associate_in_explorer = type_options_explorer;
     type_options_explorer_calls = 0;
     type_options_explorer_extensions[0] = 0;
+    run_keyed(EC_DOC_PERMANENT_SETTINGS);
+    run(4);
+    CHECK(app.preferences.open && app.dialog_open && app.preferences.page == 4 && app.preferences.all_types);
+    CHECK(app.preferences.type_origins[app.preferences.type_index] == file_type);
+    CHECK(!app.preferences.profile_dirty);
+    type_options_click("Cancel", 0, false);
+    unbind_key();
+    CHECK(!app.preferences.open && !app.dialog_open);
     for (int save = 0; save <= 1; save++) {
         open_preferences();
         type_options_click("Settings & Syntax", 0x4A570005u, false);

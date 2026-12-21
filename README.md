@@ -1,0 +1,124 @@
+# EditCraft
+
+EditCraft 是一个用 C99 和 [CUI](https://github.com/yappologistic/CUI) 编写的桌面文本与代码编辑器，菜单和快捷键参考 EditPlus 6.1。既可以在窗口中编辑代码，也可以让 Agent 通过 **`editcraft-cli` 直接查找和修改磁盘文件**。CLI 无需启动图形界面，不依赖鼠标、键盘模拟或常驻服务。
+
+> 本页描述当前开发分支。已发布的 [Windows x64 Beta 1](https://github.com/dreamsxin/editcraft/releases/tag/v0.1.0-beta.1) 不含文件编辑子命令。请使用当前源码构建的 CLI，用 `editcraft-cli --help` 确认支持 `read`、`find`、`create`、`edit`、`replace`。
+
+## Agent 快速上手
+
+以下示例使用 Git Bash，假定已按[源码构建](#源码构建)生成 Release 版本。示例在一个新的临时目录中工作，不会覆盖项目文件。
+
+```bash
+cli=./build/Release/editcraft-cli.exe
+dir=$(mktemp -d) || exit 1
+file="$dir/hello.txt"
+printf 'Hello, World!\n' | "$cli" create "$file" --stdin
+"$cli" read "$file"
+"$cli" find "$file" --text World
+"$cli" replace "$file" --old World --new EditCraft --dry-run
+"$cli" replace "$file" --old World --new EditCraft
+"$cli" read "$file"
+```
+
+最后一次 `read` 的 `text` 为 `Hello, EditCraft!\n`。`--dry-run` 只返回预览。`replace` 默认要求恰好一次匹配，避免同名变量或重复段落被意外修改。
+
+### 推荐接入流程：查找 → 预览 → 按版本写入 → 校验
+
+下面的 Python 示例只用标准库。Agent 用参数数组传参，不拼接 shell 命令；多行内容通过标准输入传递。示例故意在中文和 emoji 后面编辑，位置直接取自 CLI，不用字符数猜字节偏移。
+
+```python
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+cli = Path("build/Release/editcraft-cli.exe").resolve()
+
+def call(*args, text=None):
+    p = subprocess.run([str(cli), *map(str, args)], capture_output=True,
+                       input=None if text is None else text.encode("utf-8"), timeout=15)
+    result = json.loads(p.stdout.decode("utf-8"))
+    if p.returncode == 3:
+        raise RuntimeError("文件或匹配条件已变化，请重新读取：" + result["error"])
+    if p.returncode or not result["ok"]:
+        raise RuntimeError(result["error"])
+    return result
+
+with tempfile.TemporaryDirectory() as folder:
+    path = Path(folder) / "任务 清单.md"
+    call("create", path, "--stdin", text="进度 🚀：待办\r\n")
+    found = call("find", path, "--text", "待办")
+    if found["count"] != 1:
+        raise RuntimeError("目标不唯一，停止修改")
+    hit = found["matches"][0]
+    edit = ["edit", path, "--start", hit["start"], "--end", hit["end"],
+            "--if-revision", found["revision"], "--stdin"]
+    preview = call(*edit, "--dry-run", text="完成")
+    if preview["text"] != "进度 🚀：完成\r\n":
+        raise RuntimeError("预览与预期不符")
+    saved = call(*edit, text="完成")
+    actual = call("read", path)
+    assert saved["revision"] == actual["revision"] == preview["result_revision"]
+    print(actual["text"])
+```
+
+### CLI 命令
+
+| 命令 | 行为 |
+| --- | --- |
+| `read FILE [--start N] [--end N]` | 读取全文或指定范围。返回 `text`、`start`、`end`、全文 `bytes`、`bom` 和 `revision`。 |
+| `find FILE --text STRING` | 区分大小写的字面查找，不使用正则。返回不重叠匹配总数 `count`、前 1000 条 `matches`、`truncated` 和 `revision`。未命中是成功的空列表。 |
+| `create FILE --text STRING` | 仅新建文件。父目录须存在；目标已存在则拒绝覆盖。 |
+| `edit FILE --start N --end N --text STRING` | 替换半开区间 `[start,end)`。起止相同即插入；传空文本即删除；在 `bytes` 处插入即追加。 |
+| `replace FILE --old STRING --new STRING [--all]` | 替换唯一匹配；显式加 `--all` 才替换所有匹配。未命中返回冲突。 |
+
+- **输入与位置**：只接受无 NUL 的 UTF-8 文本，文件和结果各不超过 16 MiB。保留原文件的 UTF-8 BOM。`start`、`end` 是从 0 开始的 UTF-8 字节偏移，不含 BOM；不得切开多字节字符或 CRLF。`find` 的 `line`、`column` 从 1 开始，列按 Unicode 码点计，不是屏幕宽度。
+- **多行和特殊字符**：`create`、`edit` 可用 `--stdin` 代替 `--text`，`replace` 可用它代替 `--new`。原样读取至 EOF，不自动添加换行，不转换 CRLF/LF。要删除一段内容，可以传入空的标准输入。
+- **预览和冲突**：三个写命令均支持 `--dry-run`，预览返回改后全文 `text`、`written:false` 和预计的 `result_revision`。对现有文件写入时，推荐始终传 `--if-revision TOKEN`，值取自上一次 `read` 或 `find`。版本不符时应重新读取并重新定位，不要去掉检查强行重试。相同内容不重写。
+- **返回约定**：上述五个命令在 stdout 输出一个 UTF-8 JSON 对象，含 `version:1` 和 `ok`。失败时含 `code`、`error`。退出码：`0` 成功，`1` 文件或权限错误，`2` 参数错误，`3` 版本、匹配或写入冲突，`4` 文本、范围、大小或文件类型不支持。
+- **文件边界**：写入使用同目录排他暂存文件和原子发布，拒绝末端符号链接、硬链接及非普通文件。`revision` 用于检测内容变化，不是身份凭证。外部写入者仍可能在最后一次核对和替换之间修改文件。只给 Agent 授权的工作目录，避免与其他写入者同时修改。
+
+### 和桌面窗口配合
+
+CLI 编辑的是**磁盘文件**，不读取或修改窗口中的未保存缓冲，也不会加入窗口的撤销栈。请先保存手工修改，CLI 写入后再核对文件变化；必要时对干净文档使用 Document > Reload。Windows 下开启 Lock Files 可能阻止 CLI 写入。
+
+如需让 Agent 知道光标和选区位置，可在启动 GUI 时显式启用只读快照：
+
+```powershell
+$state = Join-Path $env:TEMP ("editcraft-" + [guid]::NewGuid() + ".json")
+& .\build\Release\editcraft.exe --inspect-file $state
+# 窗口就绪后读取；脚本调用时应等待文件出现且 status 为 ready
+& .\build\Release\editcraft-cli.exe inspect $state
+```
+
+快照路径必须是尚不存在的新文件。`inspect` 原样输出快照，状态为 `starting`、`ready` 或 `closed`。默认不包含正文；仅当确实需要分享当前行时，启动 GUI 再加 `--inspect-text`（最多 4096 个 UTF-8 字节）。不要将敏感快照加入版本库。详见[快照协议](docs/04-技术架构.md#本地输入状态快照)。
+
+## 桌面编辑功能
+
+| 场景 | 功能 |
+| --- | --- |
+| 日常编辑 | 多文档页签、分栏、自动换行、列选区、Select Word All、复合撤销、返回上次保存点 |
+| 代码阅读 | 语法高亮、代码折叠、括号和标签配对、函数列表、书签、Ctags 定义跳转与补全 |
+| 批量处理 | 正则查找替换、跨文件查找、过滤粘贴、排序、行操作、编码和换行格式转换 |
+| Web 开发 | HTML Toolbar、浏览器预览、实体转换、JSON 格式化、外部 HTML Tidy |
+| 项目与工具 | 项目 INI、User Tools、输出窗口、键击录制、工作区恢复、远端文件编辑 |
+
+HTML Tidy 需将 `EDITCRAFT_TIDY` 设为可信可执行文件的绝对路径。Auto Run Groups 默认为关闭，仅在本次会话中显式启用。CLI 文件操作不会触发 GUI 的自动工具组。
+
+## 源码构建
+
+Windows x64 建议使用 Visual Studio Build Tools（C++ 桌面开发工作负载及 Windows SDK）和 CMake 3.21+。CUI 已内嵌，不需要另行下载。安装 Python 3.9+ 后，CTest 会额外注册 CLI 真实进程测试。
+
+```bash
+cmake -S . -B build -A x64
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+./build/Release/editcraft-cli.exe --help
+```
+
+只构建命令行程序可用 `cmake --build build --config Release --target editcraft_cli`。启动桌面程序用 `./build/Release/editcraft.exe`。在程序旁放置 `config/` 目录可使用便携模式。当前以 Windows 为验证平台，macOS/Linux 的系统集成与验证尚不完整。
+
+## 项目文档
+
+- [文档索引](docs/README.md) · [功能矩阵](docs/02-功能规格.md) · [实施路线与验收记录](docs/07-实施路线.md)
+- [技术架构](docs/04-技术架构.md) · [格式兼容与迁移](docs/05-兼容性与迁移.md) · [CUI 本地修改](third_party/README.md)

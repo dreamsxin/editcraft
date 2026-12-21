@@ -65,6 +65,9 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_EDIT_SUGGEST_TAGS: case EC_EDIT_SUGGEST_CTAGS:
     case EC_EDIT_SUGGEST_CLIPTEXT: case EC_EDIT_SUGGEST_DOCUMENT: case EC_EDIT_SUGGEST_OPEN_FILES: return doc && !ro;
     case EC_EDIT_QUICK_INSERT: return true;
+    case EC_DOC_PERMANENT_SETTINGS: case EC_VIEW_HTML_TOOLBAR: return doc;
+    case EC_EDIT_HTML_TIDY_HTML: case EC_EDIT_HTML_TIDY_XML:
+        return doc && !ro && !d->hex && !a->print.preview && !a->tidy.job && d->doc.len && ec_view_word_count(&d->view) <= 1;
     case EC_DOC_AUTO_COMPLETION: return doc;
     case EC_DOC_FORMAT_MULTIPLE: case EC_DOC_TYPE_MULTIPLE: case EC_EDIT_TABS_TO_SPACES_IN_FILES:
         return a->count > 0;
@@ -161,6 +164,8 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_VIEW_TOOLBAR: return a->show_toolbar;
     case EC_VIEW_USER_TOOLBAR: return a->show_user_toolbar;
     case EC_VIEW_BROWSER_TOOLBAR: return a->show_browser_toolbar;
+    case EC_VIEW_HTML_TOOLBAR: return ec_html_toolbar_visible(a);
+    case EC_TOOLS_AUTO_RUN_GROUPS: return a->user_tools.auto_enabled;
     case EC_VIEW_STATUS_BAR: return a->show_status_bar;
     case EC_VIEW_CLIPTEXT_WINDOW: return a->side.show && a->side.page == EC_SIDE_CLIPTEXT;
     case EC_VIEW_DIRECTORY_WINDOW: return a->side.show && a->side.page == EC_SIDE_DIRECTORY;

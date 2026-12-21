@@ -3558,6 +3558,9 @@ static void test_exit(void) {
 #include "selftest_tag_dialog.h"
 #include "selftest_tags.h"
 #include "selftest_window.h"
+#include "selftest_html_toolbar.h"
+#include "selftest_tidy.h"
+#include "selftest_autorun.h"
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--fixture-generate-tags")) {
@@ -3566,6 +3569,8 @@ int main(int argc, char **argv) {
         bool ok = fputs("generatedSymbol\tgenerated.c\t1;\"\tf\n", f) >= 0;
         return fclose(f) == 0 && ok ? 0 : 1;
     }
+    int tidy_child = tidy_fixture(argc, argv);
+    if (tidy_child >= 0) return tidy_child;
     int fixture = tool_options_fixture(argc, argv);
     if (fixture >= 0) return fixture;
     int upload_child = uploads_fixture(argc, argv);
@@ -3652,6 +3657,7 @@ int main(int argc, char **argv) {
     test_file_change_preferences();
     test_user_tools();
     test_user_tool_options();
+    test_autorun();
     test_colors_and_layout();
     test_advanced_file_types();
     test_new_html_encoding();
@@ -3690,6 +3696,8 @@ int main(int argc, char **argv) {
     test_tag_dialog();
     test_tag_navigation();
     test_window_commands();
+    test_html_toolbar();
+    test_tidy();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

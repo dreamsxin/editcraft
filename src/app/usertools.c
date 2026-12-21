@@ -37,9 +37,16 @@ typedef struct ec_tool_group {
     ec_tool_entry entries[EC_TOOLS_PER_GROUP];
 } ec_tool_group;
 
+/* The public group range is exclusively for menus, shortcuts and projects. */
+enum { ET_OPEN_GROUP = EC_TOOL_GROUPS, ET_SAVE_GROUP, ET_GROUP_COUNT };
+
+static const char *ec_tool_group_record(int group) {
+    return group == ET_OPEN_GROUP ? "auto-open" : group == ET_SAVE_GROUP ? "auto-save" : "group";
+}
+
 struct ec_tool_config {
     int active;
-    ec_tool_group groups[EC_TOOL_GROUPS];
+    ec_tool_group groups[ET_GROUP_COUNT];
 };
 
 typedef struct ec_tool_buffer {
@@ -108,6 +115,8 @@ static bool ec_tool_field(char *dst, size_t cap, const char *src) {
 static void ec_tool_defaults(ec_tool_config *c) {
     memset(c, 0, sizeof *c);
     for (int i = 0; i < EC_TOOL_GROUPS; i++) snprintf(c->groups[i].name, sizeof c->groups[i].name, "Group %d", i + 1);
+    strcpy(c->groups[ET_OPEN_GROUP].name, "On Open");
+    strcpy(c->groups[ET_SAVE_GROUP].name, "On Save");
 }
 
 static void ec_tool_program_defaults(ec_tool_entry *t) {
@@ -141,11 +150,14 @@ static bool ec_tool_read_config(ec_tool_config *c, FILE *file) {
             if (strcmp(fields[0], "EditCraft.UserTools.1") == 0) version = 1;
             else if (strcmp(fields[0], "EditCraft.UserTools.2") == 0) version = 2;
             else if (strcmp(fields[0], "EditCraft.UserTools.3") == 0) version = 3;
+            else if (strcmp(fields[0], "EditCraft.UserTools.4") == 0) version = 4;
             else return false;
             c->active = ec_tool_number(fields[1], EC_TOOL_GROUPS - 1);
             if (c->active < 0) return false;
-        } else if (strcmp(fields[0], "group") == 0) {
-            if (++group >= EC_TOOL_GROUPS || n != 2 || !fields[1][0] ||
+        } else if (n == 2) {
+            /* A missing or reordered header must never turn a manual tool into an automatic one. */
+            if (++group >= (version < 4 ? EC_TOOL_GROUPS : ET_GROUP_COUNT) ||
+                strcmp(fields[0], ec_tool_group_record(group)) != 0 || !fields[1][0] ||
                 !ec_tool_field(c->groups[group].name, sizeof c->groups[group].name, fields[1])) return false;
         } else {
             int kind = ET_PROGRAM;
@@ -184,18 +196,18 @@ static bool ec_tool_read_config(ec_tool_config *c, FILE *file) {
             }
         }
     }
-    return version && group == EC_TOOL_GROUPS - 1 && !ferror(file);
+    return version && group == (version < 4 ? EC_TOOL_GROUPS : ET_GROUP_COUNT) - 1 && !ferror(file);
 }
 
 static bool ec_tool_save_config(const ec_app *a, const ec_tool_config *c) {
     if (!a->config_dir || !*a->config_dir) return true; /* a session without a configuration directory */
     ec_tool_buffer b = { 0 };
     char line[8192];
-    int len = snprintf(line, sizeof line, "EditCraft.UserTools.3\t%d\n", c->active);
+    int len = snprintf(line, sizeof line, "EditCraft.UserTools.4\t%d\n", c->active);
     ec_tool_add(&b, line, (size_t)len, EC_TOOL_OUTPUT_MAX);
-    for (int i = 0; i < EC_TOOL_GROUPS; i++) {
+    for (int i = 0; i < ET_GROUP_COUNT; i++) {
         const ec_tool_group *g = &c->groups[i];
-        len = snprintf(line, sizeof line, "group\t%s\n", g->name);
+        len = snprintf(line, sizeof line, "%s\t%s\n", ec_tool_group_record(i), g->name);
         ec_tool_add(&b, line, (size_t)len, EC_TOOL_OUTPUT_MAX);
         for (int j = 0; j < g->count; j++) {
             const ec_tool_entry *t = &g->entries[j];
@@ -223,13 +235,15 @@ static bool ec_tool_save_config(const ec_app *a, const ec_tool_config *c) {
 void ec_user_tools_init(ec_app *a) {
     ec_user_tools *u = &a->user_tools;
     u->request = -1;
+    u->auto_enabled = false;
+    u->auto_serial = 0;
     /* CUI hands native paths to ShellExecuteW, open or xdg-open. Its POSIX
      * opener is detached, so success there reports dispatch, not viewer exit. */
     if (!u->open_help_file) u->open_help_file = cui_app_open_url;
     u->config = malloc(sizeof *u->config);
     if (!u->config) return;
     ec_tool_defaults(u->config);
-    if (!a->config_dir) return;
+    if (!a->config_dir || !*a->config_dir) return;
     char *path = ec_path_join(a->config_dir, "user-tools.cfg");
     FILE *file = path ? ec_host_open_read(path) : NULL;
     free(path);
@@ -982,7 +996,99 @@ static bool ec_tool_continue(cui_ctx *ui, ec_app *a, ec_tool_job *job, unsigned 
     return false;
 }
 
+void ec_user_tools_toggle_auto(ec_app *a) {
+    ec_user_tools *u = &a->user_tools;
+    if (!u->config) return;
+    if (!u->auto_enabled && (a->record.playing || a->record.injecting)) {
+        ec_app_statusf(a, "Playback cannot enable Auto Run Groups.");
+        return;
+    }
+    u->auto_enabled = !u->auto_enabled;
+    u->auto_serial = 0;
+    ec_app_statusf(a, "%s", u->auto_enabled ? "Auto Run Groups enabled for this session." : "Auto Run Groups disabled.");
+}
+
+void ec_user_tools_event(cui_ctx *ui, ec_app *a, int index, bool saved) {
+    ec_user_tools *u = &a->user_tools;
+    int group = saved ? ET_SAVE_GROUP : ET_OPEN_GROUP;
+    if (!u->auto_enabled || !u->config || !u->config->groups[group].count) return;
+    if (index < 0 || index >= a->count || !a->docs[index].doc.path || a->docs[index].remote) return;
+    /* A manual tool's Save Current/All runs while its request is still set.
+     * Drop nested saves and overlapping events, never replay them later. */
+    if (u->request >= 0 || u->job || u->background || u->auto_serial || u->open || u->commit ||
+        a->record.playing || a->ask == EC_ASK_EXIT) {
+        ec_app_statusf(a, "Auto Run skipped: conflicting operation or User Tool already active.");
+        return;
+    }
+    u->auto_group = group;
+    u->auto_serial = a->docs[index].serial;
+    u->auto_next = 0;
+    if (ui) cui_request_wakeup(ui, 0);
+}
+
+/* Only literal invocations from the in-memory user configuration. Never
+ * inherit the workspace directory or expand project, document or input macros.
+ * As with manual tools the user must trust the named program and its options. */
+static const char *ec_tool_auto_unsupported(const ec_tool_entry *t) {
+    if (t->kind != ET_PROGRAM || t->action != ET_CAPTURE) return "requires a Program with Capture output";
+    if (t->save != ET_SAVE_NONE) return "Save must be None";
+    if (t->pre_command[0] || t->pre_args[0]) return "Pre-run is not supported";
+    if (t->cwd[0]) return "leave Initial directory empty";
+    if (strstr(t->args, "$(") || strstr(t->command, "$(")) return "macros are not supported";
+    if (!ec_tool_full_path(t->command)) return "requires a full executable path";
+#ifdef _WIN32
+    const char *ext = strrchr(ec_path_name(t->command), '.');
+    if (!isalpha((unsigned char)t->command[0]) || t->command[1] != ':' || strchr(t->command + 2, ':') ||
+        !ext || _stricmp(ext, ".exe") != 0) return "requires a drive-rooted .exe path";
+#endif
+    return NULL;
+}
+
+static void ec_tool_auto_pending(cui_ctx *ui, ec_app *a) {
+    ec_user_tools *u = &a->user_tools;
+    if (!u->auto_serial || u->job) return;
+    int index = ec_tool_doc_index(a, u->auto_serial);
+    if (!u->auto_enabled || u->request >= 0 || u->background || u->open || u->commit ||
+        index < 0 || a->docs[index].remote || !a->docs[index].doc.path || a->ask == EC_ASK_EXIT || a->record.playing) {
+        u->auto_serial = 0;
+        ec_app_statusf(a, "Auto Run skipped: document closed or conflicting operation.");
+        return;
+    }
+    const ec_tool_group *g = &u->config->groups[u->auto_group];
+    while (u->auto_next < g->count) {
+        const ec_tool_entry *t = &g->entries[u->auto_next++];
+        const char *reason = ec_tool_auto_unsupported(t);
+        char error[192] = "";
+        if (!reason && !ec_tool_program(t->command, error, sizeof error)) reason = error;
+        if (!reason && ec_host_filechange_same_path(t->command, a->docs[index].doc.path)) reason = "document is the executable";
+        if (reason) {
+            ec_app_statusf(a, "Auto Run skipped %s: %s.", t->label, reason);
+            continue;
+        }
+        /* Use the normal capture process, Stop and output handling, without
+         * entering the manual launcher's save, prompt or filter paths. */
+        ec_tool_context ctx = { .a = a };
+        ec_tool_job *job = calloc(1, sizeof *job);
+        if (job) {
+            job->entry = *t;
+            job->mode = EC_TOOL_CAPTURE;
+            job->cwd = ec_path_parent(t->command);
+            job->args.count = 1;
+            if (job->cwd && ec_tool_tokens(&ctx, &job->args, t->args, false, NULL, error, sizeof error) &&
+                ec_tool_launch_main(ui, a, job, error, sizeof error)) {
+                u->job = job;
+                return;
+            }
+            ec_tool_free_job(job);
+        }
+        ec_tool_launch_error(a, t, false, error);
+        break;
+    }
+    u->auto_serial = 0;
+}
+
 void ec_user_tools_stop(ec_app *a) {
+    a->user_tools.auto_serial = 0;
     if (a->user_tools.job) a->user_tools.stop_pending = true;
 }
 
@@ -998,6 +1104,7 @@ void ec_user_tools_pending(cui_ctx *ui, ec_app *a) {
     }
     if (u->job && ec_tool_host_poll(u->job->process, ec_tool_receive, u->job, &code) &&
         !ec_tool_continue(ui, a, u->job, code)) {
+        if (code || u->job->stopped) u->auto_serial = 0;
         ec_tool_free_job(u->job);
         u->job = NULL;
     }
@@ -1014,7 +1121,7 @@ void ec_user_tools_pending(cui_ctx *ui, ec_app *a) {
         u->commit = false;
         if (ec_tool_save_config(a, u->draft)) {
             /* Keep the in-memory Help entries identical to their saved form. */
-            for (int i = 0; i < EC_TOOL_GROUPS; i++) {
+            for (int i = 0; i < ET_GROUP_COUNT; i++) {
                 ec_tool_group *g = &u->draft->groups[i];
                 for (int j = 0; j < g->count; j++)
                     if (g->entries[j].kind != ET_PROGRAM) ec_tool_program_defaults(&g->entries[j]);
@@ -1022,7 +1129,11 @@ void ec_user_tools_pending(cui_ctx *ui, ec_app *a) {
             ec_tool_config *old = u->config;
             u->config = u->draft;
             u->draft = old;
-            ec_app_statusf(a, "User Tools updated.");
+            /* Approval never carries over to a replacement configuration. */
+            bool enabled = u->auto_enabled;
+            u->auto_enabled = false;
+            u->auto_serial = 0;
+            ec_app_statusf(a, "%s", enabled ? "User Tools updated. Enable Auto Run Groups again to approve the changes." : "User Tools updated.");
         } else {
             snprintf(u->error, sizeof u->error, "Could not save the User Tools configuration.");
             u->open = true;
@@ -1048,6 +1159,7 @@ void ec_user_tools_pending(cui_ctx *ui, ec_app *a) {
             }
         }
     }
+    ec_tool_auto_pending(ui, a);
     if (u->request >= 0 && !u->prompt_open && !u->window_open) {
         const ec_tool_group *g = &u->config->groups[u->request_group];
         if (u->request >= g->count || !ec_tool_start(ui, a, &g->entries[u->request])) u->request = -1;
@@ -1076,7 +1188,7 @@ bool ec_user_tools_dialog_open(const ec_app *a) {
 }
 
 static bool ec_tool_validate(ec_user_tools *u) {
-    for (int i = 0; i < EC_TOOL_GROUPS; i++) {
+    for (int i = 0; i < ET_GROUP_COUNT; i++) {
         ec_tool_group *g = &u->draft->groups[i];
         if (!g->name[0] || !ec_tool_field(g->name, sizeof g->name, g->name)) {
             u->group = i;
@@ -1098,6 +1210,15 @@ static bool ec_tool_validate(ec_user_tools *u) {
                     snprintf(u->error, sizeof u->error, "Tool %d needs Menu text and a full local %s file path.",
                              j + 1, ec_tool_help_extension(t->kind));
                 return false;
+            }
+            if (i >= EC_TOOL_GROUPS) {
+                const char *reason = ec_tool_auto_unsupported(t);
+                if (reason || !ec_tool_program(t->command, u->error, sizeof u->error)) {
+                    u->group = i;
+                    u->entry = j;
+                    if (reason) snprintf(u->error, sizeof u->error, "Auto Run tool %d: %s.", j + 1, reason);
+                    return false;
+                }
             }
             if (!program) continue;
             if (!ec_tool_field(t->args, sizeof t->args, t->args) || !ec_tool_field(t->cwd, sizeof t->cwd, t->cwd) ||
@@ -1222,8 +1343,14 @@ static void ec_tool_config_dialog(cui_ctx *ui, ec_app *a) {
         } else {
             cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_START) {
                 cui_column(ui, .width = CUI_PX(174), .gap = 4) {
+                    static const char *const triggers[] = { "Manual", "Auto Run: Open", "Auto Run: Save" };
                     int group = u->group;
-                    if (cui_select(ui, "tool group", names, EC_TOOL_GROUPS, &group, .label = "User Tool Groups", .width = CUI_FILL)) {
+                    int trigger = group == ET_OPEN_GROUP ? 1 : group == ET_SAVE_GROUP ? 2 : 0;
+                    if (cui_select(ui, "tool trigger", triggers, 3, &trigger, .label = "User Tool Groups", .width = CUI_FILL))
+                        group = trigger == 1 ? ET_OPEN_GROUP : trigger == 2 ? ET_SAVE_GROUP : u->draft->active;
+                    if (group < EC_TOOL_GROUPS)
+                        cui_select(ui, "tool group", names, EC_TOOL_GROUPS, &group, .width = CUI_FILL);
+                    if (group != u->group) {
                         u->group = group;
                         g = &u->draft->groups[group];
                         u->entry = g->count ? 0 : -1;
@@ -1281,10 +1408,12 @@ static void ec_tool_config_dialog(cui_ctx *ui, ec_app *a) {
                     if (u->entry < 0) cui_text(ui, "Add a tool to this group.", .color = CUI_COLOR_TEXT_MUTED);
                     else {
                         ec_tool_entry *t = &g->entries[u->entry];
+                        bool automatic = u->group >= EC_TOOL_GROUPS;
                         cui_push_id_int(ui, u->entry);
                         cui_row(ui, .width = CUI_FILL, .gap = 4) {
                             cui_input(ui, "tool menu text", t->label, sizeof t->label, .label = "Menu text", .width = CUI_FILL);
                             if (cui_select(ui, "tool type", kinds, (int)(sizeof kinds / sizeof kinds[0]), &t->kind,
+                                           .disabled = automatic && t->kind == ET_PROGRAM,
                                            .label = "Type", .width = CUI_PX(122))) u->error[0] = 0;
                         }
                         bool program = t->kind == ET_PROGRAM;
@@ -1298,9 +1427,10 @@ static void ec_tool_config_dialog(cui_ctx *ui, ec_app *a) {
                         }
                         if (program) {
                             cui_input(ui, "tool argument", t->args, sizeof t->args, .label = "Argument", .width = CUI_FILL,
-                                      .placeholder = "$(FilePath) $(CurLine)");
+                                      .placeholder = automatic ? "Literal arguments only" : "$(FilePath) $(CurLine)");
                             int insert = 0;
-                            if (cui_select(ui, "tool macro", macros, (int)(sizeof macros / sizeof macros[0]), &insert,
+                            if (automatic) cui_text(ui, "Trusted programs only. Enable each session via Tools.", .size = 11);
+                            else if (cui_select(ui, "tool macro", macros, (int)(sizeof macros / sizeof macros[0]), &insert,
                                            .width = CUI_PX(134)) && insert > 0) {
                                 size_t len = strlen(t->args), extra = strlen(macros[insert]);
                                 if (len + extra + 1 < sizeof t->args) {
@@ -1310,16 +1440,18 @@ static void ec_tool_config_dialog(cui_ctx *ui, ec_app *a) {
                                 }
                             }
                             cui_input(ui, "tool initial directory", t->cwd, sizeof t->cwd, .label = "Initial directory", .width = CUI_FILL,
-                                      .placeholder = "$(FileDir)");
+                                      .read_only = automatic && !t->cwd[0], .placeholder = automatic ? "Program folder (leave blank)" : "$(FileDir)");
                             cui_row(ui, .width = CUI_FILL, .gap = 4) {
-                                cui_select(ui, "tool action", actions, (int)(sizeof actions / sizeof actions[0]), &t->action, .label = "Action", .width = CUI_FILL);
-                                cui_select(ui, "tool save", saves, (int)(sizeof saves / sizeof saves[0]), &t->save, .label = "Save", .width = CUI_FILL);
+                                cui_select(ui, "tool action", actions, (int)(sizeof actions / sizeof actions[0]), &t->action,
+                                           .disabled = automatic && t->action == ET_CAPTURE, .label = "Action", .width = CUI_FILL);
+                                cui_select(ui, "tool save", saves, (int)(sizeof saves / sizeof saves[0]), &t->save,
+                                           .disabled = automatic && t->save == ET_SAVE_NONE, .label = "Save", .width = CUI_FILL);
                             }
                             if (t->action == ET_FILTER)
                                 cui_select(ui, "tool filter output", filters, (int)(sizeof filters / sizeof filters[0]), &t->filter, .label = "Filter output", .width = CUI_FILL);
                         }
                         cui_row(ui, .width = CUI_FILL, .gap = 4, .align = CUI_ALIGN_END) {
-                            if (program && cui_button(ui, "Pre-run")) {
+                            if (program && cui_button(ui, "Pre-run", .disabled = automatic && !t->pre_command[0] && !t->pre_args[0])) {
                                 u->pre_open = true;
                                 u->error[0] = 0;
                                 u->generation++;

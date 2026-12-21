@@ -116,7 +116,7 @@ void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 /* the dialogs a command opens (step 1 of a frame), by the flags they set */
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
-    return a->tags.open || a->tags.choosing || a->projects.open || a->projects.edit.open || a->multi.open || a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
+    return a->preferences.open || a->tags.open || a->tags.choosing || a->projects.open || a->projects.edit.open || a->multi.open || a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
         || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open || a->print.dialog
         || a->winlist.open || a->datetime.open || a->help.open || a->directories.open || a->cliptext.dialog || ec_uploads_dialog_open(a) ||
         a->ask == EC_ASK_RELOAD_WORKSPACE || ec_user_tools_dialog_open(a) || ec_filechanges_dialog_open(a) || ec_record_dialog_open(a);
@@ -454,6 +454,7 @@ static bool ec_open_file(ec_app *a, const char *path, ec_enc enc, bool recent, c
     if (recent) {                                   /* a file of the disk, as a file of a server's local copy is not: held from here when Lock Files is on */
         if (a->lock_files && !ec_lock_take(a, &a->docs[a->active])) ec_app_statusf(a, "Opened but could not lock %s.", path);
         ec_app_set_recent(a, path);
+        if (a->next_document_serial != before) ec_user_tools_event(ec_ui, a, a->active, false);
     }
     return true;
 }
@@ -568,7 +569,7 @@ bool ec_app_save_to(ec_app *a, int index, const char *path) {
         /* Saving the private copy is not confirmation from the server. */
         d->doc.modified = true;
         ok = ec_uploads_save_remote(a, d, text, len);
-    }
+    } else ec_user_tools_event(ec_ui, a, index, true);
     free(text);
     return ok;
 }
@@ -866,6 +867,7 @@ void ec_app_close_picked(ec_app *a) {
 /* ------------------------------------------------------------ the commands ---- */
 
 void ec_app_quit(ec_app *a) {
+    ec_tidy_free(a);   /* a late result must not edit a document after the exit questions */
     if (a->quit) a->quit(a);
 }
 
@@ -1036,6 +1038,7 @@ bool ec_app_column_blocks(const ec_view *v, int cmd) {
     case EC_EDIT_ALIGN_LEFT: case EC_EDIT_ALIGN_CENTER: case EC_EDIT_ALIGN_RIGHT: case EC_EDIT_ALIGN_EQUAL_SIGNS:
     case EC_EDIT_BASE64_ENCODE: case EC_EDIT_BASE64_DECODE: case EC_EDIT_URL_ENCODE: case EC_EDIT_URL_DECODE:
     case EC_EDIT_STRIP_HTML: case EC_EDIT_ANSI_TO_ENTITY: case EC_EDIT_ENTITY_TO_ANSI:
+    case EC_EDIT_HTML_TIDY_HTML: case EC_EDIT_HTML_TIDY_XML:
     case EC_EDIT_JSON_BEAUTIFY: case EC_EDIT_JSON_UNESCAPE:
     case EC_FILE_GO_TO_FILE: case EC_EDIT_SELECT_WORD_ALL: case EC_EDIT_COPY_AS_HTML:
     case EC_EDIT_CHARACTER_COUNT:
@@ -1085,7 +1088,15 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_FILE_EXPORT_WORKSPACE: case EC_FILE_IMPORT_WORKSPACE: case EC_FILE_RELOAD_WORKSPACE:
         return ec_workspace_session_command(a, cmd);
     case EC_TOOLS_SET_DIRECTORIES: ec_directories_open(a); break;
+    case EC_TOOLS_AUTO_RUN_GROUPS: ec_user_tools_toggle_auto(a); break;
     case EC_TOOLS_CONFIGURE_USER_TOOLS: ec_user_tools_open(a); break;
+    case EC_VIEW_HTML_TOOLBAR: ec_html_toolbar_toggle(a); break;
+    case EC_EDIT_HTML_TIDY_HTML: case EC_EDIT_HTML_TIDY_XML:
+        return ec_tidy_command(a, cmd == EC_EDIT_HTML_TIDY_XML);
+    case EC_DOC_PERMANENT_SETTINGS:
+        if (!d) return false;
+        ec_preferences_open_type(a, d->file_type);
+        break;
     case EC_VIEW_USER_TOOLBAR: a->show_user_toolbar = !a->show_user_toolbar; break;
     case EC_TOOLS_PREFERENCES: ec_preferences_open(a); break;
     case EC_FILE_PRINT: ec_print_open(a); break;                      /* File > Print: the dialog (print.c) */
@@ -2019,6 +2030,8 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_relink(a);
     ec_run_queue(a);
     ec_window_pending(a);
+    ec_html_toolbar_pending(a);
+    ec_tidy_pending(ui, a);
     ec_workspace_session_pending(a);
     ec_directories_pending(a);
     ec_help_pending(a);
@@ -2084,6 +2097,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
                 if (a->show_toolbar) ec_toolbar(ui, a);
                 if (a->show_user_toolbar) ec_user_toolbar(ui, a);
                 if (a->show_browser_toolbar) ec_browser_toolbar(ui, a);
+                ec_html_toolbar_draw(ui, a);
             }
             if (a->show_tabs && a->prefs.layout.document_tabs == EC_LAYOUT_TABS_TOP) ec_doc_tabs(ui, a);
             d = ec_current(a);
@@ -2202,6 +2216,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
 
 void ec_app_free(ec_app *a) {
     ec_paste_filter_close(&a->paste_filter);
+    ec_tidy_free(a);
     ec_window_free(a);                              /* the files are not held any more (Lock Files) */
     for (int i = 0; i < a->count; i++) {
         ec_view_clip_cancel(&a->docs[i].view);

@@ -152,8 +152,8 @@
     X(EC_EDIT_STRIP_HTML, "Strip HTML Tags", E, "Ctrl+Shift+P", 1) \
     X(EC_EDIT_ANSI_TO_ENTITY, "Ansi to HTML Entity", E, NULL, 1) \
     X(EC_EDIT_ENTITY_TO_ANSI, "HTML Entity to Ansi", E, NULL, 1) \
-    X(EC_EDIT_HTML_TIDY_HTML, "HTML Tidy (HTML)", E, NULL, 0) \
-    X(EC_EDIT_HTML_TIDY_XML, "HTML Tidy (XML)", E, NULL, 0) \
+    X(EC_EDIT_HTML_TIDY_HTML, "HTML Tidy (HTML)", E, NULL, 1) \
+    X(EC_EDIT_HTML_TIDY_XML, "HTML Tidy (XML)", E, NULL, 1) \
     X(EC_EDIT_JSON_BEAUTIFY, "JSON Beautifier", E, NULL, 1) \
     X(EC_EDIT_JSON_UNESCAPE, "JSON Unescape", E, NULL, 1) \
     X(EC_EDIT_TRANSPOSE, "Transpose", E, "Ctrl+T", 1) \
@@ -175,7 +175,7 @@
     /* View */ \
     X(EC_VIEW_TOOLBAR, "Toolbar", V, NULL, 1) \
     X(EC_VIEW_USER_TOOLBAR, "User Toolbar", V, NULL, 1) \
-    X(EC_VIEW_HTML_TOOLBAR, "HTML Toolbar", V, NULL, 0) \
+    X(EC_VIEW_HTML_TOOLBAR, "HTML Toolbar", V, NULL, 1) \
     X(EC_VIEW_BROWSER_TOOLBAR, "Browser Toolbar", V, NULL, 1) \
     X(EC_VIEW_STATUS_BAR, "Status Bar", V, NULL, 1) \
     X(EC_VIEW_CLIPTEXT_WINDOW, "Cliptext Window", V, "Alt+Shift+1", 1) \
@@ -274,7 +274,7 @@
     X(EC_DOC_READ_ONLY, "Set Read-Only", V, NULL, 1) \
     X(EC_DOC_RELOAD, "Reload", V, NULL, 1) \
     X(EC_DOC_RELOAD_AS, "Reload As", V, NULL, 1) \
-    X(EC_DOC_PERMANENT_SETTINGS, "Permanent Settings", V, NULL, 0) \
+    X(EC_DOC_PERMANENT_SETTINGS, "Permanent Settings", V, NULL, 1) \
     X(EC_DOC_EOL_PC, "PC (Windows)", V, NULL, 1) \
     X(EC_DOC_EOL_UNIX, "UNIX", V, NULL, 1) \
     X(EC_DOC_EOL_MAC, "Mac", V, NULL, 1) \
@@ -309,7 +309,7 @@
     X(EC_TOOLS_USER_GROUP_8, "User Tool Group 8", G, NULL, 1) \
     X(EC_TOOLS_USER_GROUP_9, "User Tool Group 9", G, NULL, 1) \
     X(EC_TOOLS_USER_GROUP_10, "User Tool Group 10", G, NULL, 1) \
-    X(EC_TOOLS_AUTO_RUN_GROUPS, "Enable Auto Run Groups", G, NULL, 0) \
+    X(EC_TOOLS_AUTO_RUN_GROUPS, "Enable Auto Run Groups", G, NULL, 1) \
     X(EC_TOOLS_USER_TOOLS, "User Tools", G, "Ctrl+1", 1) \
     X(EC_TOOLS_USER_TOOL_2, "User Tool 2", G, "Ctrl+2", 1) \
     X(EC_TOOLS_USER_TOOL_3, "User Tool 3", G, "Ctrl+3", 1) \
