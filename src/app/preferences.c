@@ -9,6 +9,8 @@
 const char *ec_shortcut_display(const ec_app *a, int command) {
     if (command > EC_CMD_NONE && command < EC_CMD_COUNT && a->prefs.shortcuts[command][0])
         return a->prefs.shortcuts[command];
+    if (command == EC_FILE_SVN_COMPARE_FILES && ec_shortcut_lookup(&a->prefs, CUI_MOD_CTRL | CUI_MOD_ALT, CUI_KEY_D) != command)
+        return "";
     return ec_command_key(command);
 }
 
@@ -32,7 +34,11 @@ bool ec_shortcut_set(ec_preferences *p, int command, const char *text, char *err
         return false;
     }
     conflict = ec_command_lookup(mods, key);  /* leave default bindings available for Reset */
-    if (conflict == EC_CMD_NONE) conflict = ec_shortcut_lookup(p, mods, key);
+    /* A custom binding saved before Compare Files gained a default wins. */
+    if (conflict == EC_FILE_SVN_COMPARE_FILES) {
+        conflict = ec_shortcut_lookup(p, mods, key);
+        if (conflict == EC_FILE_SVN_COMPARE_FILES && !p->shortcuts[conflict][0]) conflict = EC_CMD_NONE;
+    } else if (conflict == EC_CMD_NONE) conflict = ec_shortcut_lookup(p, mods, key);
     if (conflict != EC_CMD_NONE && conflict != command) {
         if (error) snprintf(error, cap, "This shortcut is assigned to %s.", ec_command_info(conflict)->label);
         return false;

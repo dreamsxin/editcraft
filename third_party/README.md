@@ -26,8 +26,9 @@ CUI 是本项目的界面库（MIT 许可，见 `cui/LICENSE`；第三方声明�
 | C-7 | 完成 | `cui_hex_view_opts` 末尾新增 `focus`：置位的那些帧里十六进制视图取得键盘，如同被点击过一样（与输入框的 `autofocus` 同一种用法） | 上游的视图只在被点击之后才有键盘。EditPlus 的 Edit > Hex Viewer 把编辑控件换成这个视图，键盘却还停在原处，要再点一下才能用方向键选字节 |
 | C-8 | 完成 | 新增 `cui_diff_compute_anchored` 与 `cui_diff_opts` 尾部的 `anchors`、`anchor_count`。两边零基行号均严格递增，分段共享搜索预算，零对时沿用自动比较 | Compare Files 的手动对齐必须同时约束差异计算和视图，不能靠插入标记文本模拟；不同的配对行各自形成独立块 |
 | C-9 | 完成 | `cui_context_menu_begin` 用前一控件检测右键，按鼠标位置弹出，不把该控件作为下拉按钮传给 `cui__popup_begin` | 之前菜单会继承整个编辑区宽度，且点击同一编辑区内的菜单外空白被当作点击触发按钮，无法关闭 |
+| C-10 | 完成 | `cui_hovered_id` 返回命中 ID；`cui_context_menu_for_begin` 指定触发子控件，配对 `cui_context_menu_end`，目标为 0 时仅续绘 | 原生页签栏最后一个控件并非鼠标命中的页签。多页签共用弹层，不为每个标签分配菜单状态。原 `cui_context_menu_begin` 仍使用前一个控件 |
 
-新增测试：`tests/test_submenu.c`（42 项检查）、`tests/test_text_input.c`（12 项检查）、`tests/test_text_select_all.c`（4 项检查）、`tests/test_close_request.c`（Windows，8 项检查；其他平台报告跳过）；C-7 的 3 项检查加在 `tests/test_main.c` 的十六进制视图部分。C-8 的 `tests/test_main.c:test_diff_anchors` 覆盖重复行、非法锚点、相邻差异、切换和清空行对、缓存及分栏显示。C-9 的 `tests/test_main.c:test_wide_context_menu` 检查宽控件上的菜单尺寸、弹出位置、点回控件关闭和点菜单项执行。
+新增测试：`tests/test_submenu.c`（42 项检查）、`tests/test_text_input.c`（12 项检查）、`tests/test_text_select_all.c`（4 项检查）、`tests/test_close_request.c`（Windows，8 项检查；其他平台报告跳过）；C-7 的 3 项检查加在 `tests/test_main.c` 的十六进制视图部分。C-8 的 `tests/test_main.c:test_diff_anchors` 覆盖重复行、非法锚点、相邻差异、切换和清空行对、缓存及分栏显示。C-9 的 `tests/test_main.c:test_wide_context_menu` 检查宽控件上的菜单尺寸、弹出位置、点回控件关闭和点菜单项执行。C-10 的 `tests/test_main.c:test_shared_context_menu` 验证只由指定目标打开、续绘和菜单项激活。
 
 ### 与上游同步
 

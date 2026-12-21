@@ -122,6 +122,7 @@ add_library(editcraft_app STATIC
     src/app/git_cli.c
     src/platform/git_host.c
     src/app/compare.c
+    src/app/compare_sources.c
     src/app/compare_map.c
     src/app/diff.c
     src/app/toolbar.c

@@ -4,11 +4,14 @@
 #define EC_COMPARE_H
 
 #include "app/diff.h"
+#include "app/compare_sources.h"
 #include <cui/cui.h>
 #include <stdbool.h>
 #include <stdint.h>
 
 struct ec_app;
+
+enum { EC_COMPARE_BYTES = 1024 * 1024, EC_COMPARE_LINES = 10000 };
 
 typedef struct ec_compare {
     bool open, pending;
@@ -21,6 +24,8 @@ typedef struct ec_compare {
     int selected_pair;
     char line[2][16], align_error[256];
     char rule_error[256], build_error[256];
+    uint64_t marked, requested[2]; /* tab menu: stable identities, consumed at frame start */
+    ec_compare_sources sources;
     uint64_t serial[2], seq[2];
     uint64_t undo_serial, undo_seq;
     int current, action;

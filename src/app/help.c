@@ -7,7 +7,7 @@ static const char ec_issues[] = "https://github.com/dreamsxin/editcraft/issues";
 static const struct {
     const char *title, *text;
 } ec_topics[] = {
-    { "Files and workspace", "Use File > Open to open a document, File > Save to write it, and Window > Window List (F11) to switch among open documents. Preferences > File controls which documents are restored on startup. Files with unsaved changes are confirmed before closing." },
+    { "Files and workspace", "Use File > Open to open a document and File > Save to write it. File > Compare Files lets you browse for files on disk or select open text tabs. Switch tabs with Window > Window List (F11). Preferences > File controls which documents reopen on startup. EditCraft asks before closing unsaved changes." },
     { "Editing and selections", "Use Edit > Select for word, line and document selections. Edit > Select > Column Select lets you select a rectangle. Use Document > Word-wrap Options for wrapping, or Tab/Indent to configure the file type's indentation." },
     { "Search and replace", "Open Search > Find (Ctrl+F) or Replace (Ctrl+H). F3 goes to the next occurrence. Find in Files (Ctrl+Shift+F) searches a folder and lists matches in Output Window. Open a result to jump to that line." },
     { "File types and encoding", "Use Document > File Type to change the syntax of the current document. Customize extensions and syntax in Tools > Preferences > Settings & Syntax. Reload As reads the disk file in the chosen encoding. Convert Encoding changes the encoding for the next save." },
@@ -245,7 +245,7 @@ static const char *ec__context_text(int cmd) {
     case EC_FILE_SAVE_ALL: return "Save changes across open documents. Give each untitled document a file name when prompted.";
     case EC_FILE_SAVE_AS: case EC_FILE_SAVE_COPY_AS: return "Save As switches the document to the new file. Save Copy As writes a separate copy and keeps you in the original document.";
     case EC_FILE_CLOSE: case EC_FILE_CLOSE_ALL: case EC_FILE_CLOSE_OTHERS: case EC_WINDOW_CLOSE_ALL: return "Close the selected set of tabs, checking for unsaved changes. Closing a tab does not delete its file.";
-    case EC_FILE_SVN_COMPARE_FILES: return "Compare two text documents side by side. Copy a difference in either direction to update the destination tab. You can undo the change there. The file is not saved automatically.";
+    case EC_FILE_SVN_COMPARE_FILES: return "For each side, select an open text tab or browse for a file on disk. Disk files are read-only here. Copy a difference into a writable tab, then undo or save the change in that tab.";
     case EC_SEARCH_WEB: return "Review the search text before sending it to DuckDuckGo. Confirm to open the search in your browser, or cancel to keep the text local.";
     case EC_FILE_DELETE_FILE: return "Remove the current file from disk after confirmation. Use Close instead if you only want to remove its tab.";
     case EC_FILE_PRINT_PREVIEW: return "Inspect the page layout before printing. Use the preview toolbar to change pages, adjust the zoom or return to editing.";
@@ -304,6 +304,7 @@ static void ec__context_menu(cui_ctx *ui, ec_help *h) {
     const char **names = cui_frame_alloc(ui, sizeof *names * (size_t)menu->count);
     int *commands = cui_frame_alloc(ui, sizeof *commands * (size_t)menu->count);
     const char **parents = cui_frame_alloc(ui, sizeof *parents * (size_t)menu->count);
+    bool listed[EC_CMD_COUNT] = { false };   /* Use the first path when two rows share a command. */
     int count = 0, selected = 0, depth = 0;
     for (int i = 0; i < menu->count; i++) {
         const ec_menu_row *row = &menu->rows[i];
@@ -316,7 +317,8 @@ static void ec__context_menu(cui_ctx *ui, ec_help *h) {
             name = cui_frame_strdup(ui, path);
         }
         if (row->flags & EC_MF_SUB) parents[depth++] = name;
-        if (!row->cmd) continue;
+        if (!row->cmd || listed[row->cmd]) continue;
+        listed[row->cmd] = true;
         if (h->context_command == row->cmd) selected = count;
         names[count] = name;
         commands[count++] = row->cmd;

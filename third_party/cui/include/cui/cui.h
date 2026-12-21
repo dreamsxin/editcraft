@@ -838,6 +838,11 @@ CUI_API bool cui_menu_begin(cui_ctx *ui, const char *label, const cui_menu_opts 
 CUI_API void cui_menu_end(cui_ctx *ui);
 /* Context menu: opens on right click over the previous component. */
 CUI_API bool cui_context_menu_begin(cui_ctx *ui, const char *id);
+/* A single menu shared by several targets: match the topmost hovered id
+ * (0 for none) against your component ids. Pass the matching target on
+ * right press and 0 on other frames to keep building the same menu. */
+CUI_API cui_id cui_hovered_id(cui_ctx *ui);
+CUI_API bool cui_context_menu_for_begin(cui_ctx *ui, const char *id, cui_id target);
 CUI_API void cui_context_menu_end(cui_ctx *ui);
 
 typedef struct cui_menu_item_opts {

@@ -284,6 +284,8 @@ static void test_shortcuts(void) {
     }
 }
 
+static void test_compare_entry(void);
+
 static void test_start(void) {
     ec_app_init(&app, config);
     {                                   /* the syntax files: next to this program, as for the real one */
@@ -299,6 +301,7 @@ static void test_start(void) {
     run(2);
     CHECK(app.count == 0 && app.active == -1);            /* nothing is open */
     shot("01-no-document");
+    test_compare_entry();
     CHECK(ec_app_new(&app) == 0);
     run(4);
     CHECK(app.count == 1 && app.active == 0);
@@ -3598,6 +3601,9 @@ static void test_exit(void) {
 #include "selftest_git_cli.h"
 #include "selftest_compare_merge.h"
 #include "selftest_compare_align.h"
+#include "selftest_compare_entry.h"
+#include "selftest_compare_tabs.h"
+#include "selftest_compare_sources.h"
 #include "selftest_search_web.h"
 #include "selftest_context_help.h"
 #include "selftest_toolbar.h"
@@ -3753,6 +3759,9 @@ int main(int argc, char **argv) {
     test_preferences_tree();
     test_file_drop();
     test_compare_align();
+    test_compare_entry();
+    test_compare_tabs();
+    test_compare_sources();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

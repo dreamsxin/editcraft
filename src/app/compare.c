@@ -10,7 +10,6 @@
 
 /* Bound allocations and edits here. The shared builder checks the viewer's
  * line count and per-line byte limits on both original snapshots. */
-enum { EC_COMPARE_BYTES = 1024 * 1024, EC_COMPARE_LINES = 10000 };
 enum { COPY_NONE, COPY_LEFT, COPY_RIGHT, COPY_UNDO };
 
 static size_t compare_lines(const ec_doc *d) {
@@ -44,6 +43,9 @@ static void clear_alignment(ec_compare *c) {
 void ec_compare_free(ec_app *a) {
     ec_compare *c = &a->compare;
     ec_compare_clear(c);
+    ec_compare_sources_free(c);
+    c->serial[0] = c->serial[1] = 0;
+    c->seq[0] = c->seq[1] = 0;
     clear_alignment(c);
     c->open = c->pending = false;
     c->rules_open = c->rules_pending = false;
@@ -62,19 +64,47 @@ static int ec_compare_default(const ec_app *a, int preferred, int except) {
 
 bool ec_compare_open(ec_app *a) {
     ec_compare *c = &a->compare;
-    int right = ec_compare_default(a, a->active, -1);
-    int left = ec_compare_default(a, a->last_active, right);
-    if (left < 0 || right < 0) {
-        ec_app_statusf(a, "Compare Files needs two open text tabs.");
-        return false;
-    }
+    uint64_t first = c->requested[0], second = c->requested[1];
+    c->requested[0] = c->requested[1] = 0;
+    if (c->open) return true;
     ec_compare_free(a);
-    c->serial[0] = a->docs[left].serial;
-    c->serial[1] = a->docs[right].serial;
+    if (first) {
+        ec_document *d = ec_compare_tab(a, first);
+        if (!d || (second && !ec_compare_tab(a, second))) {
+            ec_app_statusf(a, "The selected tab is no longer available.");
+            return false;
+        }
+        c->serial[0] = first;
+        c->serial[1] = second;
+        if (first == second) {
+            if (!d->doc.path || d->remote || strlen(d->doc.path) >= EC_PATH_MAX) {
+                ec_app_statusf(a, "Compare with Saved Version requires a local file.");
+                return false;
+            }
+            c->serial[0] = 0;
+            ec_compare_choose(c);
+            snprintf(c->sources.draft[0].path, EC_PATH_MAX, "%s", d->doc.path);
+            c->sources.apply = true;
+        } else if (!second) {
+            ec_compare_choose(c);
+            c->sources.browse = 2;
+        }
+    } else {
+        int right = ec_compare_default(a, a->active, -1);
+        int left = ec_compare_default(a, a->last_active, right);
+        if (left < 0) {
+            if (right >= 0) c->serial[0] = a->docs[right].serial;
+            ec_compare_choose(c);
+        } else {
+            c->serial[0] = a->docs[left].serial;
+            c->serial[1] = a->docs[right].serial;
+        }
+    }
     c->generation++;
     c->current = 0;
-    c->open = c->pending = true;
-    ec_app_statusf(a, "Compare Files | Copies edit the destination tab. Save it separately.");
+    c->open = true;
+    c->pending = !c->sources.choosing;
+    ec_app_statusf(a, "Compare Files | Disk snapshots are read-only. Copies edit tabs without saving.");
     return true;
 }
 
@@ -84,7 +114,7 @@ static bool writable(ec_app *a, const ec_document *d) {
 }
 
 static bool can_undo(ec_app *a, const ec_document *d) {
-    return d->serial == a->compare.undo_serial && d->doc.edit_seq == a->compare.undo_seq &&
+    return d->serial && d->serial == a->compare.undo_serial && d->doc.edit_seq == a->compare.undo_seq &&
            writable(a, d) && ec_doc_can_undo(&d->doc);
 }
 
@@ -214,13 +244,17 @@ static void compare_refresh(ec_compare *c, ec_document *docs[2]) {
  * the comparison are built. Never keep pointers into the tab array. */
 void ec_compare_pending(ec_app *a) {
     ec_compare *c = &a->compare;
-    ec_document *docs[2] = { NULL, NULL };
+    if (c->marked && !ec_compare_tab(a, c->marked)) c->marked = 0;
     if (!c->open) return;
-    for (int i = 0; i < a->count; i++) {
-        ec_document *d = &a->docs[i];
-        if (d->hex) continue;
-        for (int j = 0; j < 2; j++) if (d->serial == c->serial[j]) docs[j] = d;
+    if (ec_compare_sources_pending(a)) {
+        clear_alignment(c);
+        c->action = COPY_NONE;
+        c->notice = NULL;
+        c->pending = true;
+        c->current = 0;
     }
+    if (c->sources.choosing) return;
+    ec_document *docs[2] = { ec_compare_side(a, 0), ec_compare_side(a, 1) };
     if (!docs[0] || !docs[1] || docs[0] == docs[1]) {
         ec_compare_free(a);
         ec_app_statusf(a, "Compare Files closed because a selected text tab is no longer available.");
@@ -304,7 +338,7 @@ static void compare_summary(cui_ctx *ui, const ec_compare *c) {
     char blank[80] = "", summary[480];
     if (r->ignore_blank)
         snprintf(blank, sizeof blank, "  Blank lines (%d left, %d right)", c->data.ignored[0], c->data.ignored[1]);
-    snprintf(summary, sizeof summary, "Ignored:%s%s%s%s%s%s", r->ignore_space ? "  Spaces and tabs" : "",
+    snprintf(summary, sizeof summary, "Copy disabled. Ignored:%s%s%s%s%s%s", r->ignore_space ? "  Spaces and tabs" : "",
              r->ignore_case ? "  ASCII case" : "", blank, r->ignore_eol ? "  EOL" : "",
              r->pattern[0] ? "  Regex: " : "", r->pattern);
     cui_text(ui, summary, .font = CUI_FONT_MEDIUM, .color = CUI_COLOR_WARNING, .nowrap = true, .width = CUI_FILL);
@@ -312,54 +346,10 @@ static void compare_summary(cui_ctx *ui, const ec_compare *c) {
 
 static void ec_compare_content(cui_ctx *ui, ec_app *a) {
     ec_compare *c = &a->compare;
-    const char **names = cui_frame_alloc(ui, (size_t)a->count * sizeof *names);
-    int *ids = cui_frame_alloc(ui, (size_t)a->count * sizeof *ids);
-    int count = 0, pick[2] = { -1, -1 };
-    if (!names || !ids) { cui_text(ui, "Not enough memory to list the tabs."); return; }
-    for (int i = 0; i < a->count; i++) {
-        const ec_document *d = &a->docs[i];
-        if (d->hex) continue;
-        const char *name = d->doc.name ? d->doc.name : "Untitled";
-        size_t cap = strlen(name) + 40;
-        char *label = cui_frame_alloc(ui, cap);
-        if (!label) { cui_text(ui, "Not enough memory to list the tabs."); return; }
-        snprintf(label, cap, "%d. %s%s%s", i + 1, name, d->doc.modified ? " *" : "", d->doc.read_only ? " (read only)" : "");
-        names[count] = label;
-        ids[count] = i;
-        for (int j = 0; j < 2; j++) if (c->serial[j] == d->serial) {
-            pick[j] = count;
-            if (c->seq[j] != d->doc.edit_seq) c->pending = true;
-        }
-        count++;
-    }
-    if (pick[0] < 0 || pick[1] < 0) c->pending = true;
-    if (c->pending) { cui_text(ui, "Refreshing comparison..."); return; }
-    int changed = -1;
-    bool swap = false;
-    cui_row(ui, .gap = 10, .align = CUI_ALIGN_END) {
-        if (cui_select(ui, "compare before", names, count, &pick[0], .label = "Left", .width = CUI_FILL)) changed = 0;
-        swap = cui_button(ui, "Swap");
-        if (cui_select(ui, "compare after", names, count, &pick[1], .label = "Right", .width = CUI_FILL)) changed = 1;
-    }
-    if (swap || changed >= 0) {
-        if (swap || pick[0] == pick[1]) {
-            uint64_t old = c->serial[0];
-            c->serial[0] = c->serial[1];
-            c->serial[1] = old;
-        } else {
-            c->serial[changed] = a->docs[ids[pick[changed]]].serial;
-            c->undo_serial = 0;
-        }
-        clear_alignment(c);
-        c->notice = NULL;
-        c->pending = true;
-        c->current = 0;
-        return;
-    }
-    if (c->error) { cui_text(ui, c->error, .color = CUI_COLOR_DANGER); return; }
+    if (!ec_compare_header(ui, a)) return;
     cui_vec2 viewport = cui_viewport_size(ui);
     bool narrow = viewport.x < 880;
-    ec_document *left = &a->docs[ids[pick[0]]], *right = &a->docs[ids[pick[1]]];
+    ec_document *left = ec_compare_side(a, 0), *right = ec_compare_side(a, 1);
     cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER, .width = CUI_FILL) {
         compare_navigation(ui, c);
         if (!narrow) {
@@ -370,7 +360,7 @@ static void ec_compare_content(cui_ctx *ui, ec_app *a) {
     if (narrow) cui_row(ui, .gap = 8) { compare_merge(ui, a, left, right); }
     bool filtered = ec_diff_filtered(&c->rules);
     if (filtered) compare_summary(ui, c);
-    float height = fminf(580.0f, fmaxf(72.0f, viewport.y - (narrow ? 437 : 395) - (filtered ? 38 : 0)));
+    float height = fmaxf(48, viewport.y - (narrow ? 388 : 346) - (filtered ? 36 : 0) - (c->sources.error[0] ? 38 : 0));
     int previous_count = c->result.changes;
     cui_row(ui, .gap = 6, .width = CUI_FILL) {
         c->result = cui_diff_view(ui, "comparison", c->text[0], c->text[1], .height = height, .width = CUI_FILL,
@@ -458,12 +448,12 @@ static void compare_align_page(cui_ctx *ui, ec_app *a) {
     cui_row(ui, .gap = 16, .width = CUI_FILL) {
         for (int side = 0; side < 2; side++) {
             char preview[1025] = "";
-            for (int i = 0; line[side] >= 0 && i < a->count; i++) if (a->docs[i].serial == c->serial[side]) {
-                const ec_doc *doc = &a->docs[i].doc;
+            const ec_document *source = ec_compare_side(a, side);
+            if (line[side] >= 0 && source) {
+                const ec_doc *doc = &source->doc;
                 ec_diff_line original = c->data.map[side][line[side]];
                 ec_doc_copy(doc, original.begin, original.end, preview, sizeof preview);
                 preview[strcspn(preview, "\r\n")] = 0;
-                break;
             }
             cui_text(ui, line[side] < 0 ? "Out of range" : *preview ? preview : "(empty line)",
                      .font = a->editor_font, .nowrap = true, .width = CUI_FILL);
@@ -512,35 +502,48 @@ void ec_compare_dialog(cui_ctx *ui, ec_app *a) {
     if (!c->open) return;
     a->dialog_open = true;
     bool page = c->rules_open, align = c->align_open, filtered = ec_diff_filtered(&c->rules);
-    const char *description = align ? "Pair original line numbers in ascending order. Editing or switching tabs clears the pairs."
+    ec_compare_sources *s = &c->sources;
+    bool choose = s->choosing, disk = s->disk[0] || s->disk[1];
+    const char *description = choose ? "Choose tabs or disk files. Drop two files together to compare read-only snapshots."
+        : align ? "Pair original line numbers in ascending order. Editing or switching tabs clears the pairs."
         : page ? "Only Ignore EOL allows copying. Other rules show simplified text without changing either tab."
-        : filtered ? "Simplified view: text and line numbers are normalized. Copy is disabled to protect the original lines."
-        : "Copy replaces the selected block in the destination tab. An empty source deletes it. Changes are not saved automatically.";
-    bool *open = align ? &c->align_open : page ? &c->rules_open : &c->open;
-    cui_dialog(ui, "Compare Files", open, .width = page || align ? 640 : 980, .description = description) {
+        : NULL;
+    bool *open = choose ? &s->choosing : align ? &c->align_open : page ? &c->rules_open : &c->open;
+    float width = choose ? 760 : page || align ? 640 : cui_viewport_size(ui).x - 32;
+    cui_dialog(ui, "Compare Files", open, .width = width, .description = description) {
         cui_push_id_int(ui, (int)c->generation);
-        if (align) compare_align_page(ui, a);
+        if (choose) ec_compare_choose_page(ui, a);
+        else if (align) compare_align_page(ui, a);
         else if (page) compare_rules_page(ui, c);
         else {
             ec_compare_content(ui, a);
             cui_dialog_footer(ui) {
-                if (cui_button(ui, "Align", .disabled = c->pending || c->error || !c->data.lines[0] || !c->data.lines[1]))
+                if (cui_button(ui, "Files...", .size = CUI_SIZE_SM)) ec_compare_choose(c);
+                if (disk && cui_button(ui, "Reload", .size = CUI_SIZE_SM)) s->reload = true;
+                if (!filtered && s->disk[0] && cui_button(ui, "Open Left", .size = CUI_SIZE_SM)) s->edit = 1;
+                if (!filtered && s->disk[1] && cui_button(ui, "Open Right", .size = CUI_SIZE_SM)) s->edit = 2;
+                if (cui_button(ui, "Align", .size = CUI_SIZE_SM, .disabled = c->pending || c->error || !c->data.lines[0] || !c->data.lines[1]))
                     begin_alignment(c);
-                if (cui_button(ui, "Rules")) {
+                if (cui_button(ui, "Rules", .size = CUI_SIZE_SM)) {
                     c->draft = c->rules;
                     c->rule_error[0] = 0;
                     c->field_generation++;
                     c->rules_open = true;
                 }
-                if (filtered && cui_button(ui, "Show Original")) {
+                if (filtered && cui_button(ui, "Show Original", .size = CUI_SIZE_SM)) {
                     c->draft = (ec_diff_rules){0};
                     c->rules_pending = true;
                 }
-                if (cui_button(ui, "Close", .variant = CUI_BUTTON_PRIMARY)) c->open = false;
+                if (cui_button(ui, "Close", .size = CUI_SIZE_SM, .variant = CUI_BUTTON_PRIMARY)) c->open = false;
             }
         }
         cui_pop_id(ui);
     }
+    if (choose && !s->choosing) {
+        s->error[0] = 0;
+        if (!c->text[0] && !c->error) c->open = false;
+    }
     if (!c->open) ec_compare_free(a);
-    else if (c->pending || c->action || c->rules_pending || c->align_pending || align != c->align_open || page != c->rules_open) cui_request_wakeup(ui, 0);
+    else if (c->pending || c->action || c->rules_pending || c->align_pending || align != c->align_open || page != c->rules_open ||
+             choose != s->choosing || s->browse || s->apply || s->edit || s->reload) cui_request_wakeup(ui, 0);
 }

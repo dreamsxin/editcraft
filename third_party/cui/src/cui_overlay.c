@@ -236,10 +236,15 @@ bool cui_menu_begin(cui_ctx *ui, const char *label, const cui_menu_opts *o) {
 
 void cui_menu_end(cui_ctx *ui) { cui__popup_end(ui); }
 
+cui_id cui_hovered_id(cui_ctx *ui) { return ui->hot; }
+
 bool cui_context_menu_begin(cui_ctx *ui, const char *id) {
+    return cui_context_menu_for_begin(ui, id, ui->last_id);
+}
+
+bool cui_context_menu_for_begin(cui_ctx *ui, const char *id, cui_id target) {
     cui_id pid = cui_make_id(ui, id) ^ 0xC7Cu;
-    cui_id anchor = ui->last_id;
-    if (anchor && ui->hot == anchor && ui->mpressed[CUI_MOUSE_RIGHT]) {
+    if (target && ui->hot == target && ui->mpressed[CUI_MOUSE_RIGHT]) {
         cui__close_all_popups(ui);
         cui__popup_set(ui, pid, true);
         cui_popup *p = cui__popup_get(ui, pid, false);

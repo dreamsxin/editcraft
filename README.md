@@ -13,7 +13,8 @@ EditCraft 是一个用 C99 和 [CUI](https://github.com/yappologistic/CUI) 编�
 | WP-24 首批开发版 | 增加差异块双向复制、Search Web 和 Context Help，补齐源码与自检文件，使用新的 EditCraft 程序图标。 |
 | WP-24 第二批 | Preferences 三组导航、标准工具栏定制、Compare Files 比较规则和 `editcraft-cli diff`。 |
 | [WP-24 第三批 `59d40c6`](https://github.com/dreamsxin/editcraft/tree/59d40c67e08b9db084aad4dd9b82c751a2de87a0) | 修复从文件管理器拖入文件无法打开的问题，支持多文件和已打开页签复用。 |
-| WP-24 第四批工作区 | Compare Files 支持手动行对齐与可点击的差异导航条。 |
+| [WP-24 第四批 `094e281`](https://github.com/dreamsxin/editcraft/tree/094e281ee118270fe213220135dbee8486f11a97) | 手动行对齐、差异导航条、右键菜单宽度及外部点击关闭修复。 |
+| WP-24 第五批工作区 | File > Compare Files、页签右键、磁盘快照、拖入比较、与保存版本比较。 |
 
 [功能规格 §9](docs/02-功能规格.md#9-后续功能与验收条件) 列出后续需求及验收条件。[实施路线 §3](docs/07-实施路线.md#3-工作包) 记录交付范围和验证结果。
 
@@ -148,15 +149,24 @@ Tools > Preferences 提供 General、File、Tools 三个可折叠分组，共 13
 | Commit / Commit Dir | 确认后执行 `git commit --only`，范围是当前已跟踪文件或所在目录。会包含该范围内未暂存的磁盘修改，不会自动添加未跟踪文件，也不会推送 |
 | Update / Update Dir | 确认后执行 `git pull --ff-only`，更新当前分支，不能快进时停止 |
 | Checkout | 确认后执行 `git switch --no-guess`，切换到已有本地分支 |
-| Compare Files | 在窗口里比较两个文本页签，包含未保存的编辑，不依赖 Git |
+| Compare Files | 比较文本页签或磁盘快照，包含未保存的编辑，不依赖 Git |
 
 `pull` 和 `switch` 影响整个工作区。请先保存修改，并只在可信仓库中执行命令。结果显示在 Output Window。Git 使用仓库已有的上游和远端地址。SSH 地址沿用现有 SSH 配置与 `ssh-agent`，HTTPS 地址沿用 Git 的凭据管理器。EditCraft 不要求粘贴私钥，不提供交互式终端。如果需要首次认证或确认主机，请先在终端完成。`Use TortoiseGit` 和 `Use TortoiseSVN` 是可选后端。
 
 桌面菜单直接调用系统 Git。Agent 可先用 `editcraft-cli` 修改文件，再在仓库中运行 `git diff -- 文件名` 审查结果。
 
-### 比较和合并两个页签（WP-24）
+### 比较文件与页签（WP-24）
 
-打开两份文本后，选择 **File > Git/SVN > Compare Files**。这里比较的是内存中的文本，不要求文件已经保存，也不要求安装 Git 或 Beyond Compare。
+第五批工作区直接选择 **File > Compare Files**（`Ctrl+Alt+D`），无需先打开文档。原来的 **File > Git/SVN > Compare Files** 仍可用。不需要 Git 或 Beyond Compare。
+
+| 想比较什么 | 操作 |
+| --- | --- |
+| 两个未打开的文件 | 用 Browse Left / Browse Right 选文件或输入路径，点 Compare。也可把两个文件一起拖进比较窗口。若已显示比较结果，点 Files... 返回选择页。 |
+| 两个已打开的页签 | 依次激活两个页签，按 `Ctrl+Alt+D`。也可在第一个页签右键选 Select for Compare，再在第二个页签右键选 Compare with Selected。 |
+| 当前文本与另一个文件 | 右键页签 → Compare with File...，选择文件，点 Compare。 |
+| 未保存修改与磁盘版本 | 在有本地路径的页签上右键 → Compare with Saved Version。左边是磁盘版本，右边是当前文本。 |
+
+磁盘快照只读，Reload 重新读取快照，不重载正在编辑的页签。需要合并时，点 Open Left 或 Open Right 将目标切换为编辑页签；文件已经打开时复用现有内容。检查差异后再复制，保存仍由你决定。详见[文件比较入口和截图](docs/03-界面设计.md#51-compare-files)。
 
 1. 用 Left / Right 选择页签，或点 Swap 交换两侧。用 Previous / Next 跳到差异块，也可以直接点中差异行。
 2. 用 Inline 改为行内显示，Show All 展开未变化的行。Ignore EOL 忽略 CRLF、LF 和末尾换行的差异，复制时使用目标文档的换行格式。
@@ -165,7 +175,7 @@ Tools > Preferences 提供 General、File、Tools 三个可折叠分组，共 13
 
 第二批增加 Rules，与 CLI 的 `diff` 共用规则。启用空白、大小写、空行或正则过滤时，简化视图显示过滤后的文本和行号，暂停双向复制。点击 Show Original 可回到原文继续合并。仅勾选 Ignore EOL 时可以复制。
 
-**手动对齐（第四批工作区）**。例如右侧在 `host` 前插入了一行，自动比较把 `host` 和 `port` 合成了一个大块。点 Align，输入左侧第 2 行、右侧第 3 行，核对原文预览后点 Add Pair → Apply。现在可以单独复制 `host`，保留右边新增的行和 `port`。点右侧导航条的色块可直接跳转，点空白处跳到最近的差异。
+**手动对齐（第四批起）**。例如右侧在 `host` 前插入了一行，自动比较把 `host` 和 `port` 合成了一个大块。点 Align，输入左侧第 2 行、右侧第 3 行，核对原文预览后点 Add Pair → Apply。现在可以单独复制 `host`，保留右边新增的行和 `port`。点右侧导航条的色块可直接跳转，点空白处跳到最近的差异。
 
 行号从 1 开始，最多配对 32 组。选中一组点 Remove，或用 Clear All → Apply 恢复自动对齐。取消、切换页签和编辑后的行为见[比较界面](docs/03-界面设计.md#81-比较界面与后续设计)。
 

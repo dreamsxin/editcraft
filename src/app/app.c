@@ -368,7 +368,8 @@ static bool ec_attach(ec_app *a, ec_doc *doc) {
             }
         }
     }
-    index = a->active >= 0 && ec_view_is_new(a, a->active) ? a->active : a->count;
+    /* Open Left/Right must not replace an empty Untitled used by the other side. */
+    index = !a->compare.open && a->active >= 0 && ec_view_is_new(a, a->active) ? a->active : a->count;
     if (index == a->count && !ec_room_for(a, a->count + 1)) return false;
     d = &a->docs[index];
     if (index == a->count) a->count++;
@@ -475,6 +476,11 @@ bool ec_app_open(ec_app *a, const char *path) { return ec_open_file(a, path, (ec
 static void ec_open_dropped_files(cui_ctx *ui, ec_app *a) {
     int count = cui_dropped_file_count(ui);
     if (!count) return;
+    if (a->compare.open && !a->compare.rules_open && !a->compare.align_open && a->ask == EC_ASK_NONE &&
+        !a->workspace_session.reload && !a->print.run.on && !a->exit_discard_dirty && !ec_filechanges_dialog_open(a)) {
+        ec_compare_drop(ui, a);
+        return;
+    }
     if (a->dialog_open || ec_dialog_opened(a) || a->ask != EC_ASK_NONE || a->workspace_session.reload ||
         a->print.run.on || a->exit_discard_dirty) {
         ec_status(a, "Finish the current dialog or operation, then drop the files again.");
@@ -1899,7 +1905,10 @@ static void ec_run_queue(ec_app *a) {
     for (int i = 0; i < count; i++) {
         ec_event *e = &ec_queue[i];
         ec_document *d = ec_current(a);
-        if (e->kind == EV_COMMAND) ec_app_run(a, e->cmd);
+        if (e->kind == EV_COMMAND) {
+            ec_app_run(a, e->cmd);
+            if (e->cmd == EC_FILE_SVN_COMPARE_FILES) a->compare.requested[0] = a->compare.requested[1] = 0;
+        }
         else if (a->workspace_session.reload || a->ask == EC_ASK_EXIT || ec_filechanges_dialog_open(a)) { /* the save question owns input */ }
         else if (e->kind == EV_TEMPLATE) ec_template_create(a, e->cmd);
         else if (e->kind == EV_SIDE_KEY) ec_side_key(a, e->key);

@@ -54,6 +54,10 @@ static void test_toolbar_settings(void) {
     CHECK(app.preferences.open && app.preferences.page == 12);
     toolbar_setting("Remove", 0, NULL);
     CHECK(draft->count == count - 1 && draft->items[0].command == EC_FILE_OPEN && !app.prefs.toolbar.custom);
+    toolbar_setting("toolbar filter", 0, "compare");
+    toolbar_select_row("Commands", "Compare Files");
+    toolbar_setting("Add", 0, NULL);
+    CHECK(draft->count == count && draft->items[count - 1].command == EC_FILE_SVN_COMPARE_FILES);
     preferences_control("Cancel", NULL, 0, 0, NULL);
     CHECK(!app.preferences.open && !app.prefs.toolbar.custom);
 
@@ -126,6 +130,10 @@ static void test_toolbar_settings(void) {
         ec_toolbar_read(&parsed, bad[i]);
         CHECK(parsed.count == 2 && parsed.items[0].command == EC_SEARCH_FIND && parsed.items[1].command == EC_VIEW_RULER);
     }
+    ec_toolbar_read(&parsed, "EC_FILE_OPEN,|!EC_FILE_SVN_COMPARE_FILES,EC_FILE_SAVE");
+    CHECK(parsed.custom && parsed.count == 3 && parsed.items[0].command == EC_FILE_OPEN &&
+          parsed.items[1].command == EC_FILE_SVN_COMPARE_FILES && parsed.items[1].hidden &&
+          parsed.items[1].separator && parsed.items[2].command == EC_FILE_SAVE);
     ec_toolbar_read(&parsed, "none");
     CHECK(parsed.custom && !parsed.count);
 

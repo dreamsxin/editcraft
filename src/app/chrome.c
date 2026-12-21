@@ -21,11 +21,7 @@ static bool ec_can_run(ec_app *a, int cmd) {
     bool doc = d != NULL, ro = doc && d->doc.read_only;
     bool sel = doc && (ec_view_has_sel(&d->view) || ec_view_column_range(&d->view, &first, &left, &last, &right));
     if (!info->ready || (doc && ec_app_column_blocks(&d->view, cmd)) || ec_hex_blocks(a, cmd)) return false;
-    if (cmd == EC_FILE_SVN_COMPARE_FILES) {
-        int texts = 0;
-        for (int i = 0; i < a->count; i++) if (!a->docs[i].hex && ++texts == 2) return true;
-        return false;
-    }
+    if (cmd == EC_FILE_SVN_COMPARE_FILES) return true;   /* Either side can come from disk. */
     if (cmd == EC_FILE_USE_GIT_CLI) return !a->git_cli.job && !a->vcs.request;
     if (cmd >= EC_FILE_SVN_UPDATE && cmd <= EC_FILE_SVN_USE_TORTOISESVN)
         return !a->git_cli.job && ec_vcs_can_run(a, cmd);
@@ -422,8 +418,56 @@ void ec_project_tab_menu(cui_ctx *ui, ec_app *a) {
     cui_pop_id(ui);
 }
 
+/* Both strips share one popup. Match only the actual hit on the press frame,
+ * then keep its serial even if the pointer moves or the tabs are reordered. */
+static void ec_tab_compare_menu(cui_ctx *ui, ec_app *a, const cui_doc_tab *tabs, int count) {
+    const char *menu = "document tab compare";
+    cui_id hit = 0;
+    uint64_t pressed = 0;
+    if (cui_mouse_clicked(ui, CUI_MOUSE_RIGHT)) {
+        cui_id hot = cui_hovered_id(ui);
+        if (tabs) cui_push_id(ui, "docs");
+        for (int i = 0; hot && i < count; i++) {
+            char label[40];
+            if (!tabs) snprintf(label, sizeof label, "doc-tab-%llu", (unsigned long long)a->docs[i].serial);
+            if (hot != cui_make_id(ui, tabs ? tabs[i].title : label)) continue;
+            hit = hot;
+            pressed = a->docs[i].serial;
+            break;
+        }
+        if (tabs) cui_pop_id(ui);
+    }
+    if (!cui_context_menu_for_begin(ui, menu, hit)) return;
+    a->menu_open = true;
+    uint64_t *target = cui_state(ui, cui_make_id(ui, "target"), sizeof *target);
+    if (pressed) *target = pressed;
+    ec_compare *c = &a->compare;
+    const ec_document *doc = ec_compare_tab(a, *target);
+    bool same = *target == c->marked;
+    bool pairable = doc && !same && ec_compare_tab(a, c->marked);
+    bool local = doc && !doc->remote && doc->doc.path && doc->doc.path[0] && strlen(doc->doc.path) < EC_PATH_MAX;
+    if (cui_menu_item(ui, "Select for Compare", .disabled = !doc, .checked = same)) {
+        c->marked = *target;
+        ec_app_statusf(a, "Selected for comparison: %s", doc->doc.name ? doc->doc.name : "Untitled");
+    }
+    bool pair = cui_menu_item(ui, "Compare with Selected", .disabled = !pairable);
+    bool file = cui_menu_item(ui, "Compare with File...", .disabled = !doc);
+    bool saved = cui_menu_item(ui, "Compare with Saved Version", .disabled = !local);
+    if (pair || file || saved) {
+        c->requested[0] = pair ? c->marked : *target;
+        c->requested[1] = file ? 0 : *target;
+        ec_app_post_command(EC_FILE_SVN_COMPARE_FILES);
+        cui_request_wakeup(ui, 0);
+    }
+    cui_context_menu_end(ui);
+}
+
 void ec_doc_tabs(cui_ctx *ui, ec_app *a) {
-    if (!ec_layout_tabs_native(&a->prefs.layout)) { ec_layout_tabs(ui, a); return; }
+    if (!ec_layout_tabs_native(&a->prefs.layout)) {
+        ec_layout_tabs(ui, a);
+        ec_tab_compare_menu(ui, a, NULL, a->count);
+        return;
+    }
     a->tab_rows.count = 0;                          /* the interface library's strip is one row: no row to go to */
     static cui_doc_tab tabs[EC_TABS_MAX];
     static char titles[EC_TABS_MAX][EC_PATH_MAX + 32];
@@ -442,6 +486,7 @@ void ec_doc_tabs(cui_ctx *ui, ec_app *a) {
         r = cui_doc_tabs(ui, "docs", tabs, count, &selected);
         if (cui_icon_button(ui, CUI_ICON_PLUS, .tooltip = "New document", .shortcut = "Ctrl+N")) ec_app_post_command(EC_FILE_NEW_TEXT);
     }
+    ec_tab_compare_menu(ui, a, tabs, count);
     if (r.changed && selected >= 0 && selected < a->count) ec_app_activate(a, selected);
     if (r.close >= 0 && r.close < a->count) ec_app_close_tab(a, r.close);
     if (r.move_from >= 0 && r.move_to >= 0 && r.move_from < a->count && r.move_to < a->count && r.move_from != r.move_to)

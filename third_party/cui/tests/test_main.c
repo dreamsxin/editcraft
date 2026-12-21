@@ -1947,8 +1947,47 @@ static void test_wide_context_menu(void) {
     cui_destroy(ui);
 }
 
+typedef struct { cui_id pressed; bool open, picked; } shared_menu_ctx;
+
+static void build_shared_menu(cui_ctx *ui, void *user) {
+    shared_menu_ctx *m = user;
+    cui_button(ui, "Target");
+    cui_id target = cui_last_id(ui);
+    cui_button(ui, "Other");
+    bool pressed = cui_mouse_clicked(ui, CUI_MOUSE_RIGHT);
+    if (pressed) m->pressed = cui_hovered_id(ui);
+    m->open = cui_context_menu_for_begin(ui, "shared-menu", pressed ? target : 0);
+    if (m->open) {
+        if (cui_menu_item(ui, "Choose")) m->picked = true;
+        cui_context_menu_end(ui);
+    }
+}
+
+static void test_shared_context_menu(void) {
+    cui_ctx *ui = new_ctx();
+    shared_menu_ctx m = {0};
+    run(ui, build_shared_menu, &m, 2);
+    for (int i = 0; i < 2; i++) {
+        cui_id id = cui_make_id(ui, i ? "Target" : "Other");
+        cui_vec2 point = center(cui_get_rect(ui, id));
+        cui_input_mouse_move(ui, point.x, point.y);
+        cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+        run(ui, build_shared_menu, &m, 1);
+        CHECK(m.pressed == id && m.open == (i != 0));
+        cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+        run(ui, build_shared_menu, &m, 2);
+        CHECK(m.open == (i != 0));
+    }
+    cui_vec2 item = center(cui_get_rect(ui, cui_make_id(ui, "shared-menu") ^ 0xC7Cu));
+    click_at(ui, build_shared_menu, &m, item.x, item.y);
+    run(ui, build_shared_menu, &m, 1);
+    CHECK(m.picked && !m.open);
+    cui_destroy(ui);
+}
+
 /** A context menu uses the arrow keys even when its anchor keeps focus. */
 static void test_range_slider_context_menu(void) {
+    test_shared_context_menu();
     test_wide_context_menu();
     printf("range slider: a context menu owns its arrow keys\n");
     cui_ctx *ui = new_ctx();
