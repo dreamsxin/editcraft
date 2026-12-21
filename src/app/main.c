@@ -97,6 +97,36 @@ static void full_screen(ec_app *a, bool on) {
     ec_host_full_screen(cui_app_native_window(the_window), on);
 }
 
+/* Window > Others > Always on Top */
+static bool stay_on_top(ec_app *a, bool on) {
+    (void)a;
+    return ec_host_stay_on_top(cui_app_native_window(the_window), on);
+}
+
+/* Window > Others > Minimize as Tray Icon: whether the window is minimized now, and the tray itself */
+static bool window_minimized(ec_app *a) {
+    (void)a;
+    return cui_app_window_state(the_window) == CUI_WINDOW_MINIMIZED;
+}
+
+static bool window_tray(ec_app *a, bool on) {
+    (void)a;
+    return ec_host_tray(cui_app_native_window(the_window), on);
+}
+
+/* File > Others > Properties: the system's property sheet of the file. It
+ * runs a loop of its own: the input state is as stale as after a file dialog. */
+static bool file_properties(ec_app *a, const char *path) {
+    bool shown = ec_host_file_properties(cui_app_native_window(the_window), path);
+    (void)a;
+    cui_ctx *ui = cui_app_ui(the_window);
+    cui_input_focus(ui, false);
+    cui_input_focus(ui, true);
+    cui_input_mouse_leave(ui);
+    cui_request_redraw(ui);
+    return shown;
+}
+
 /* The window's close button: the documents are asked about as File > Exit does */
 static bool close_requested(void *user) { return ec_app_close_requested(user); }
 
@@ -207,9 +237,18 @@ int main(int argc, char **argv) {
         return 1;
     }
     the_window = app;
+    if (!strcmp(cui_app_backend(app), "win32")) {
+        if (ec_host_can_stay_on_top()) a.stay_on_top = stay_on_top;
+        if (ec_host_can_tray()) {
+            a.window_minimized = window_minimized;
+            a.window_tray = window_tray;
+        }
+        a.file_properties = file_properties;
+    }
     cui_app_set_close_callback(app, close_requested, &a);   /* unsaved documents are asked about before the window goes */
     a.font_fallback = ec_host_font(cui_app_ui(app));   /* a font for the scripts the built-in ones lack */
     ec_app_font_restore(&a, cui_app_ui(app));           /* the font the last start was left with, if it was not the built-in one */
+    ec_window_start(&a);                                /* what the session asks of the window: Always on Top */
 
     while (cui_app_frame(app)) {
         /* CUI presents the previous frame before returning. */
@@ -218,6 +257,7 @@ int main(int argc, char **argv) {
     }
 
     cui_app_placement(app, &a.placement);        /* for the next start */
+    ec_host_tray(NULL, false);                   /* the window ends in the tray: its icon goes with it, the window is not shown again */
     ec_session_save(&a);
     cui_app_destroy(app);
     ec_app_free(&a);

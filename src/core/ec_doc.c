@@ -12,7 +12,10 @@
  * same group merge into one record, which is what makes a typed word undo
  * as a unit. */
 
+/* The history-limit test overrides the production budget. */
+#ifndef EC_UNDO_MAX_BYTES
 #define EC_UNDO_MAX_BYTES ((size_t)64 << 20)
+#endif
 
 typedef struct {
     size_t pos;
@@ -32,6 +35,11 @@ struct ec_undo {
     int step;               /* the step being made */
     bool compound;          /* inside ec_doc_begin_step .. ec_doc_end_step */
     size_t bytes;
+    bool saved_valid;       /* position zero is a real point only after a load/save */
+    int saved_pos;          /* boundary between records, in the same coordinates as pos */
+    ec_enc saved_enc;
+    ec_eol saved_eol;
+    bool has_conversions;   /* only format conversions can change EOL during replay */
 };
 
 static char *ec__dupn(const char *s, size_t n) {
@@ -55,7 +63,9 @@ static void ec__undo_free(ec_undo *u) {
 /* takes ownership of `del` (the text removed, or NULL) on every path */
 static bool ec__undo_push(ec_doc *d, size_t pos, const char *ins, size_t n, char *del, size_t dl) {
     ec_undo *u = d->undo;
-    /* a fresh edit drops everything that could have been redone */
+    /* A branch starting AT the save keeps it. Only points beyond the
+     * fork belong to the redo records being discarded. */
+    if (u->saved_valid && u->saved_pos > u->pos) u->saved_valid = false;
     for (int i = u->pos; i < u->count; i++) {
         free(u->recs[i].ins);
         free(u->recs[i].del);
@@ -106,24 +116,8 @@ static bool ec__undo_push(ec_doc *d, size_t pos, const char *ins, size_t n, char
                     return true;
                 }
             }
-            /* Backspace: the last characters of the previous step go away */
-            if (n == 0 && dl > 0 && dl <= r->ins_len && pos + dl == r->pos + r->ins_len) {
-                char *nd = (char *)malloc(dl + r->del_len + 1);
-                if (nd) {
-                    memcpy(nd, del, dl);
-                    memcpy(nd + dl, r->del, r->del_len);
-                    nd[dl + r->del_len] = 0;
-                    free(r->del);
-                    r->del = nd;
-                    r->del_len += dl;
-                    r->ins[r->ins_len - dl] = 0;
-                    r->ins_len -= dl;
-                    r->pos = pos;
-                    free(del);
-                    /* ins lost dl bytes and del gained as many */
-                    return true;
-                }
-            }
+            /* Backspacing over fresh typing is a separate deletion. Adding
+             * those bytes to r->del would restore them at the save point. */
         }
     }
     if (u->count == u->cap) {
@@ -149,17 +143,27 @@ static bool ec__undo_push(ec_doc *d, size_t pos, const char *ins, size_t n, char
     r->has_after = false;
     r->old_eol = r->new_eol = d->eol;
     u->bytes += n + r->del_len;
-    /* give away the oldest steps when the history grows too large */
-    while (u->bytes > EC_UNDO_MAX_BYTES && u->count > 1) {
-        ec_undo_rec *old = &u->recs[0];
+    return true;
+}
+
+/* A merged edit can also exceed the budget. Dropping exactly saved_pos
+ * records leaves the saved state at the new beginning, not beyond it. */
+static void ec__undo_trim(ec_undo *u) {
+    int drop = 0;
+    while (u->bytes > EC_UNDO_MAX_BYTES && drop < u->count - 1) {
+        ec_undo_rec *old = &u->recs[drop++];
         u->bytes -= old->ins_len + old->del_len;
         free(old->ins);
         free(old->del);
-        memmove(u->recs, u->recs + 1, (size_t)(u->count - 1) * sizeof *u->recs);
-        u->count--;
-        u->pos--;
     }
-    return true;
+    if (!drop) return;
+    u->count -= drop;
+    u->pos -= drop;
+    memmove(u->recs, u->recs + drop, (size_t)u->count * sizeof *u->recs);
+    if (u->saved_valid) {
+        if (u->saved_pos < drop) u->saved_valid = false;
+        else u->saved_pos -= drop;
+    }
 }
 
 /* ---------------------------------------------------------------- lines */
@@ -296,14 +300,23 @@ static bool ec__apply(ec_doc *d, size_t pos, size_t del_len, const char *text, s
     size_t t0 = d->nlines ? ec__lower(d, b + 1) : 0;
     size_t nstarts = d->nlines ? ec__scan_starts(d, pos, b, text, n, ls, NULL) : 0;
     size_t first = d->nlines ? (pos ? ec__upper(d, pos) - 1 : 0) : 0;   /* the line holding pos */
-    size_t *starts = NULL;
-    if (nstarts) {
-        starts = (size_t *)malloc(nstarts * sizeof *starts);
-        if (!starts) return false;
-        ec__scan_starts(d, pos, b, text, n, ls, starts);
+    /* Replay visits sizes the buffers have already held. Reserving only
+     * the net growth and scanning straight into the line index lets a
+     * multi-step return to the save run without intermediate allocations. */
+    if (!ec__lines_reserve(d, p + nstarts + d->nlines - t0) || !ec__reserve(d, n > del_len ? n - del_len : 0)) return false;
+    ec__move_gap(d, pos);
+    if (record) {
+        char *del = NULL;
+        if (!d->undo) d->undo = (ec_undo *)calloc(1, sizeof(ec_undo));
+        if (!d->undo) return false;
+        if (!d->undo->count && d->modified) ec_doc_invalidate_saved(d);  /* already dirty before the first edit */
+        if (del_len) {
+            del = ec__dupn(d->buf + pos + d->gap_len, del_len);   /* right of the gap: contiguous */
+            if (!del) return false;
+        }
+        if (!ec__undo_push(d, pos, text, n, del, del_len)) return false;
+        ec__undo_trim(d->undo);
     }
-    if (!ec__lines_reserve(d, p + nstarts + d->nlines - t0) || !ec__reserve(d, n)) { free(starts); return false; }
-    if (record && !d->undo) d->undo = (ec_undo *)calloc(1, sizeof(ec_undo));
 
     /* markers are byte offsets (the start of the line they were set on).
      * Before the edit: one before it stays; one inside the replaced text
@@ -324,31 +337,24 @@ static bool ec__apply(ec_doc *d, size_t pos, size_t del_len, const char *text, s
         }
     }
 
-    ec__move_gap(d, pos);
-    char *del = NULL;
-    if (record && d->undo && del_len) {
-        del = ec__dupn(d->buf + pos + d->gap_len, del_len);   /* right of the gap: contiguous */
-        if (!del) { free(starts); return false; }
-    }
-    if (n) memcpy(d->buf + d->gap_pos, text, n);
-    d->gap_pos += n;
-    d->gap_len -= n;
-    d->gap_len += del_len;          /* the deleted bytes become part of the gap */
-    d->len = d->len + n - del_len;
-
-    /* write the index: the scan's starts, then the old tail, shifted */
+    /* Move the old tail out of the way, then scan while the old text is
+     * still available. The scan reads text only, not the line index. */
     size_t dst = p + nstarts, tc = d->nlines - t0;
     ptrdiff_t diff = (ptrdiff_t)n - (ptrdiff_t)del_len;
     if (dst != t0 && tc) memmove(d->lines + dst, d->lines + t0, tc * sizeof *d->lines);
     for (size_t i = 0; i < tc; i++) d->lines[dst + i] = (size_t)((ptrdiff_t)d->lines[dst + i] + diff);
-    if (nstarts) memcpy(d->lines + p, starts, nstarts * sizeof *starts);
-    free(starts);
+    if (nstarts) ec__scan_starts(d, pos, b, text, n, ls, d->lines + p);
+
+    d->gap_len += del_len;          /* the deleted bytes become part of the gap */
+    if (n) memcpy(d->buf + d->gap_pos, text, n);
+    d->gap_pos += n;
+    d->gap_len -= n;
+    d->len = d->len + n - del_len;
     if (d->nlines) d->nlines = dst + tc;
     else ec__rebuild_lines(d);
     d->modified = true;
     d->edit_seq++;
     d->edit_line = first;             /* the lines before it are as they were */
-    if (record) return ec__undo_push(d, pos, text, n, del, del_len);
     return true;
 }
 
@@ -443,6 +449,7 @@ void ec_doc_record_eol(ec_doc *d, ec_eol eol) {
     if (d->undo && d->undo->pos > 0) {
         ec_undo_rec *r = &d->undo->recs[d->undo->pos - 1];
         r->new_eol = eol;
+        if (r->old_eol != eol) d->undo->has_conversions = true;
         ec_doc_break_undo(d);
     }
     d->eol = eol;
@@ -532,6 +539,63 @@ bool ec_doc_redo(ec_doc *d, ec_sel *sel) {
     u->group++;
     d->step_sel = sel ? *sel : d->sel;
     return true;
+}
+
+void ec_doc_mark_saved(ec_doc *d) {
+    d->modified = false;
+    if (!d->undo) d->undo = (ec_undo *)calloc(1, sizeof(ec_undo));
+    ec_undo *u = d->undo;
+    if (!u) return;
+    ec_doc_break_undo(d);       /* typing must not merge across the point */
+    if (u->compound) u->step++;  /* the boundary must also be reachable by whole steps */
+    u->saved_pos = u->pos;
+    u->saved_enc = d->enc;
+    u->saved_eol = d->eol;
+    u->saved_valid = true;
+}
+
+void ec_doc_invalidate_saved(ec_doc *d) {
+    if (d->undo) d->undo->saved_valid = false;
+}
+
+/* Check before moving. Encoding is outside history. A recorded conversion
+ * can restore EOL, but a change of the default alone cannot be undone. */
+static bool ec__saved_reachable(const ec_doc *d) {
+    const ec_undo *u = d->undo;
+    if (!u || !u->saved_valid || d->read_only || u->compound || d->enc != u->saved_enc) return false;
+    if (d->modified && !u->count) return false;
+    ec_eol eol = d->eol;
+    if (u->has_conversions) {
+        bool redo = u->pos < u->saved_pos;
+        for (int i = u->pos; i != u->saved_pos; i += redo ? 1 : -1) {
+            const ec_undo_rec *r = &u->recs[redo ? i : i - 1];
+            if (r->old_eol == r->new_eol) continue;
+            if (eol != (redo ? r->old_eol : r->new_eol)) return false;
+            eol = redo ? r->new_eol : r->old_eol;
+        }
+    }
+    return eol == u->saved_eol;
+}
+
+bool ec_doc_can_to_saved(const ec_doc *d) {
+    return ec__saved_reachable(d) && (d->modified || d->undo->pos != d->undo->saved_pos);
+}
+
+ec_saved ec_doc_to_saved(ec_doc *d, ec_sel *sel) {
+    if (!ec__saved_reachable(d)) return EC_SAVED_GONE;
+    ec_undo *u = d->undo;
+    ec_sel here = d->sel;
+    bool redo = u->pos < u->saved_pos;
+    ec_saved result = EC_SAVED_ALREADY;
+    while (u->pos != u->saved_pos) {
+        int before = u->pos;
+        bool ok = redo ? ec_doc_redo(d, &here) : ec_doc_undo(d, &here);
+        if (!ok || u->pos == before) return EC_SAVED_GONE;
+        result = redo ? EC_SAVED_REDONE : EC_SAVED_UNDONE;
+    }
+    if (result != EC_SAVED_ALREADY && sel) *sel = here;
+    d->modified = false;
+    return result;
 }
 
 /* ---------------------------------------------------------------- reading */

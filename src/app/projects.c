@@ -233,6 +233,7 @@ static void activate(ec_app *a, bool load) {
     if (!pr) return;
     ec_app_statusf(a, "Project: %s", pr->name);
     if (pr->tool_group >= 0) ec_user_tools_select(a, pr->tool_group);
+    ec_tags_project(a, pr->tag_category);
     if (load || pr->auto_load) ec_projects_open_item(a, &a->projects.book, a->projects.book.active, -1);
 }
 
@@ -289,6 +290,7 @@ bool ec_projects_start(ec_app *a, const char *ini, const char *name, bool load) 
     else {
         const ec_project *pr = ec_projects_active(a);
         if (pr && pr->tool_group >= 0) ec_user_tools_select(a, pr->tool_group);
+        if (pr) ec_tags_project(a, pr->tag_category);
     }
     return true;
 }

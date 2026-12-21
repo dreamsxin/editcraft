@@ -66,6 +66,7 @@ add_library(editcraft_core STATIC
     src/core/ec_syntax_lex.c
     src/core/ec_view_match.c
     src/core/ec_view_wrap.c
+    src/core/ec_tags.c
     src/core/ec_search.c)
 target_include_directories(editcraft_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_core PRIVATE ec_warnings)
@@ -116,11 +117,14 @@ add_library(editcraft_app STATIC
     src/app/uploads.c
     src/app/browser.c
     src/app/suggest.c
+    src/app/tags.c
+    src/app/tag_dialog.c
     src/app/acp.c
     src/app/hex.c
     src/app/print.c
     src/app/folding.c
-    src/app/record.c)
+    src/app/record.c
+    src/app/window.c)
 target_compile_definitions(editcraft_app PUBLIC EC_VERSION_STRING="${EC_VERSION_STRING}")
 target_include_directories(editcraft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(editcraft_app PUBLIC editcraft_core cui::cui PRIVATE ec_warnings)
@@ -160,7 +164,7 @@ endif()
 # ---------------------------------------------------------------------------
 if(EC_BUILD_TESTS)
     enable_testing()
-    foreach(t ec_doc ec_view ec_syntax ec_search ec_font ec_datetime ec_print)
+    foreach(t ec_doc ec_view ec_syntax ec_search ec_font ec_datetime ec_print ec_tags)
         add_executable(test_${t} tests/test_${t}.c)
         target_link_libraries(test_${t} PRIVATE editcraft_core ec_warnings)
         if(t STREQUAL "ec_font")
@@ -170,6 +174,12 @@ if(EC_BUILD_TESTS)
             add_test(NAME ${t} COMMAND test_${t})
         endif()
     endforeach()
+    # Exercise eviction separately so ec_doc still tests the production core.
+    add_executable(test_ec_history_limit tests/test_ec_history_limit.c src/core/ec_doc.c src/core/ec_doc_io.c)
+    target_include_directories(test_ec_history_limit PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_ec_history_limit PRIVATE ec_warnings)
+    target_compile_definitions(test_ec_history_limit PRIVATE EC_UNDO_MAX_BYTES=262144)
+    add_test(NAME ec_history_limit COMMAND test_ec_history_limit)
 endif()
 
 # The application without a window: frames built as the program builds them,

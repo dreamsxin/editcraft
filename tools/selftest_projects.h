@@ -77,6 +77,12 @@ static void test_projects(void) {
     ec_project *demo = &fixture.projects[1];
     snprintf(demo->base, sizeof demo->base, ".");
     demo->tool_group = 1;
+    snprintf(demo->tag_category, sizeof demo->tag_category, "Demo tags");
+    CHECK(app.tags.config && app.tags.config->count == 1);
+    if (!app.tags.config) goto cleanup;
+    app.tags.config->count = 2;
+    app.tags.config->categories[1].tool = -1;
+    strcpy(app.tags.config->categories[1].name, "Demo tags");
     demo->show_title = true;
     CHECK(ec_project_item_add(demo, "project file.txt", false));
     CHECK(ec_project_item_add(demo, "project-dir", true));
@@ -100,6 +106,7 @@ static void test_projects(void) {
     CHECK(!p->open && !strcmp(p->book.description, description));
     run_keyed(EC_PROJECT_NEXT);
     CHECK(p->book.active == 1 && strstr(title, "Demo") && ec_user_tools_active_group(&app) == 1);
+    CHECK(app.tags.config->active == 1);
     run_keyed(EC_PROJECT_PREV);
     CHECK(p->book.active == 0 && !strstr(title, "Demo"));
     run_keyed(EC_PROJECT_SELECT);
@@ -187,6 +194,11 @@ cleanup:
     if (project_tab(file) >= 0) clip_advanced_close(app.docs[project_tab(file)].serial);
     if (project_tab(child) >= 0) clip_advanced_close(app.docs[project_tab(child)].serial);
     unbind_key();
+    if (app.tags.config) {
+        app.tags.config->active = 0;
+        app.tags.config->count = 1;
+        memset(&app.tags.config->categories[1], 0, sizeof app.tags.config->categories[1]);
+    }
     ec_project_book_free(&fixture);
     ec_host_remove(child);
     ec_host_remove_dir(folder);

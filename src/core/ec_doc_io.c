@@ -204,9 +204,10 @@ bool ec_doc_load_as(ec_doc *d, const char *path, ec_enc enc, char *err, size_t e
     ec_eol eol = ec_doc_detect_eol(d);
     d->eol = eol == (ec_eol)-1 ? ec__platform_eol() : eol;
     d->enc = read_as;
-    d->modified = false;
+    if (!ec_doc_set_path(d, path)) { ec__err(err, err_cap, "Out of memory."); return false; }
     d->read_only = false;
-    return ec_doc_set_path(d, path);
+    ec_doc_mark_saved(d);
+    return true;
 }
 
 bool ec_doc_save(ec_doc *d, const char *path, char *err, size_t err_cap) {
@@ -302,8 +303,9 @@ unsigned char *ec_doc_encode_text(const ec_doc *d, const char *text, size_t len,
  * CR/LF). The document itself is not changed, only marked saved. */
 bool ec_doc_save_text(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap) {
     if (!ec__write(d, text, len, path, err, err_cap)) return false;
-    d->modified = false;
-    return ec_doc_set_path(d, path);
+    if (!ec_doc_set_path(d, path)) { ec__err(err, err_cap, "Out of memory."); return false; }
+    ec_doc_mark_saved(d);
+    return true;
 }
 
 /* Save Copy As: `text` written to another file, in the document's encoding.

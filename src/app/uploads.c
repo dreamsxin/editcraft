@@ -971,6 +971,7 @@ static void ec_remote_pending(cui_ctx *ui, ec_app *a) {
                            save->stopping ? "canceled" : ec_remote_reason(code, text, sizeof text));
         } else if (d && d->remote && d->doc.edit_seq == save->edit_seq &&
                    (int)d->doc.enc == save->encoding && (int)d->doc.eol == save->eol) {
+            ec_doc_mark_saved(&d->doc);
             d->doc.modified = false;
             ec_app_statusf(a, "Saved %s to %s.", save->name, save->url);
         } else ec_app_statusf(a, "Uploaded %s. Later changes are still unsaved.", save->name);

@@ -3555,8 +3555,17 @@ static void test_exit(void) {
 #include "selftest_project_store.h"
 #include "selftest_project_edit.h"
 #include "selftest_projects.h"
+#include "selftest_tag_dialog.h"
+#include "selftest_tags.h"
+#include "selftest_window.h"
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--fixture-generate-tags")) {
+        FILE *f = fopen("generated.tags", "wbx");
+        if (!f) return 1;
+        bool ok = fputs("generatedSymbol\tgenerated.c\t1;\"\tf\n", f) >= 0;
+        return fclose(f) == 0 && ok ? 0 : 1;
+    }
     int fixture = tool_options_fixture(argc, argv);
     if (fixture >= 0) return fixture;
     int upload_child = uploads_fixture(argc, argv);
@@ -3678,6 +3687,9 @@ int main(int argc, char **argv) {
     test_project_store();
     test_project_edit();
     test_projects();
+    test_tag_dialog();
+    test_tag_navigation();
+    test_window_commands();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

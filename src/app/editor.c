@@ -494,6 +494,7 @@ static void ec_paint_pane(cui_ctx *ui, cui_rect r, ec_paint *p, ec_document *doc
     ec_color_pair selection = ec_colors_resolve(palette, theme, EC_COLOR_TEXT_SELECTION, (ec_color_pair){ CUI_TRANSPARENT, CUI_COLOR_ACCENT_SUBTLE });
     ec_color_pair marked = ec_colors_resolve(palette, theme, EC_COLOR_MARKED_LINE, (ec_color_pair){ CUI_TRANSPARENT, CUI_TRANSPARENT });
     ec_color_pair script = ec_colors_resolve(palette, theme, EC_COLOR_EMBEDDED_SCRIPT, (ec_color_pair){ CUI_TRANSPARENT, CUI_TRANSPARENT });
+    ec_color_pair indicator = ec_colors_resolve(palette, theme, EC_COLOR_CURSOR_INDICATOR, (ec_color_pair){ CUI_COLOR_DANGER, CUI_TRANSPARENT });
     char buf[64];
     ec_token tok[128];
     size_t ntok = 0, match[128], match_len[128], nmatch = 0;   /* what Find is looking for, on the line being drawn */
@@ -535,6 +536,21 @@ static void ec_paint_pane(cui_ctx *ui, cui_rect r, ec_paint *p, ec_document *doc
     if (p->focused && st.gutter > 0 && caret_off >= 0) {     /* a mark in the gutter beside the caret's row: under the fold boxes, which may be on that row */
         float y = st.text.y + (float)caret_off * (float)st.line_h;
         cui_draw_rect(ui, (cui_rect){ r.x, y, 3, (float)st.line_h }, CUI_CORNERS(0), CUI_COLOR_ACCENT);
+    }
+    if (p->a->show_cursor_indicator && p->focused) {        /* View > Cursor Indicator: in the pane with the keyboard, where the caret's column is in the ruler and its row beside the line numbers */
+        float cx = st.text.x + (float)((double)ec_view_caret_x(v) * st.char_w - v->scroll_x);
+        cx = fmaxf(st.text.x + 5, fminf(cx, st.text.x + st.text.w - 5));   /* at the edge when the caret is scrolled out of view */
+        cui_push_clip(ui, r);
+        if (p->a->show_ruler) {
+            cui_vec2 tip[3] = { { cx - 4, r.y + 2 }, { cx + 4, r.y + 2 }, { cx, r.y + (float)st.line_h - 3 } };
+            cui_draw_polygon(ui, tip, 3, indicator.foreground);
+        }
+        if (p->a->show_line_numbers && st.gutter > 0 && caret_off >= 0 && (size_t)caret_off < rows) {
+            float y = st.text.y + (float)caret_off * (float)st.line_h, edge = ec_snap(ui, r.x + (float)st.gutter) - 2;
+            cui_vec2 mark[3] = { { edge - 7, y + 2 }, { edge - 7, y + (float)st.line_h - 2 }, { edge - 1, y + (float)st.line_h * 0.5f } };
+            cui_draw_polygon(ui, mark, 3, indicator.foreground);
+        }
+        cui_pop_clip(ui);
     }
     /* the rows on the screen, from the one the view is scrolled to: with word
      * wrap a line takes several of them, and only its first shows its number */
@@ -1095,6 +1111,14 @@ void ec_editor(cui_ctx *ui, ec_app *a) {
     /* The caret can cross cells without changing its byte offset. Its place is
      * told from the start of its row. */
     int column = ec_view_caret_x(v);
+    if (doc->synced_scroll) {
+        doc->synced_scroll = false;
+        if (v->caret == doc->synced_caret && v->anchor == doc->synced_anchor) {
+            st.seen_caret = v->caret;
+            st.seen_anchor = v->anchor;
+            st.seen_column = column;
+        }
+    }
     if (v->caret != st.seen_caret || v->anchor != st.seen_anchor || column != st.seen_column) {
         bool moved = v->caret != st.seen_caret || column != st.seen_column;
         st.seen_caret = v->caret;

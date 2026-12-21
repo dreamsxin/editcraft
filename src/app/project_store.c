@@ -85,6 +85,7 @@ static bool ec_book_valid(const ec_project_book *b) {
     for (int i = 0; i < b->count; i++) {
         const ec_project *p = &b->projects[i];
         if (!ec_field(p->name, sizeof p->name, true) || !ec_field(p->base, sizeof p->base, false) ||
+            !ec_field(p->tag_category, sizeof p->tag_category, false) ||
             p->tool_group < -1 || p->tool_group > 9 || !ec_items_valid(p)) return false;
         for (int j = 0; j < i; j++) if (ec_name_equal(b->projects[j].name, p->name)) return false;
     }
@@ -203,7 +204,9 @@ static bool ec_number(const char **cursor, const char *prefix, int min, int max,
 
 static bool ec_parse_book(ec_project_book *b, const char *s) {
     int count;
-    if (!ec_ini_record(&s, EC_PROJECT_HEADER, NULL, 0) || !ec_ini_record(&s, "Version=1", NULL, 0) ||
+    if (!ec_ini_record(&s, EC_PROJECT_HEADER, NULL, 0)) return false;
+    bool v2 = ec_ini_record(&s, "Version=2", NULL, 0);
+    if ((!v2 && !ec_ini_record(&s, "Version=1", NULL, 0)) ||
         !ec_ini_record(&s, "Description=", b->description, sizeof b->description) ||
         !ec_number(&s, "Count=", 1, EC_PROJECTS_MAX, &count) ||
         !ec_number(&s, "Active=", 0, count - 1, &b->active)) return false;
@@ -218,6 +221,7 @@ static bool ec_parse_book(ec_project_book *b, const char *s) {
         if (!ec_ini_record(&s, key, NULL, 0) || !ec_ini_record(&s, "Name=", p->name, sizeof p->name) ||
             !ec_ini_record(&s, "Base=", p->base, sizeof p->base) || !ec_number(&s, "ShowTitle=", 0, 1, &show) ||
             !ec_number(&s, "AutoLoad=", 0, 1, &load) || !ec_number(&s, "ToolGroup=", -1, 9, &p->tool_group) ||
+            (v2 && !ec_ini_record(&s, "TagCategory=", p->tag_category, sizeof p->tag_category)) ||
             !ec_number(&s, "Items=", 0, EC_PROJECT_ITEMS_MAX, &p->count)) return false;
         p->show_title = show != 0;
         p->auto_load = load != 0;
@@ -276,7 +280,7 @@ bool ec_project_book_load(ec_project_book *book, const char *path, bool create, 
         if (!ec_project_book_add(&next, "Default", -1)) goto fail;
     } else {
         /* Upper bound from the field widths, including keys and CRLF. */
-        const size_t limit = 512 + EC_PROJECTS_MAX * (EC_PATH_MAX + 256 + EC_PROJECT_ITEMS_MAX * (EC_PATH_MAX + 16));
+        const size_t limit = 512 + EC_PROJECTS_MAX * (EC_PATH_MAX + 384 + EC_PROJECT_ITEMS_MAX * (EC_PATH_MAX + 16));
         if (base->sample.presence != EC_FILECHANGE_PRESENT) goto fail;
         if (base->sample.stamp.size > limit) { reason = "The project file is too large."; goto fail; }
         base->len = (size_t)base->sample.stamp.size;
@@ -284,7 +288,7 @@ bool ec_project_book_load(ec_project_book *book, const char *path, bool create, 
         if (!base->data || !ec_read_snapshot(base, false)) goto fail;
         base->data[base->len] = 0;
         if (memchr(base->data, 0, base->len) || !ec_parse_book(&next, base->data)) {
-            reason = "Expected an EditCraft Projects version 1 file. The format is invalid or unsupported.";
+            reason = "Expected an EditCraft Projects version 1 or 2 file. The format is invalid or unsupported.";
             goto fail;
         }
     }
@@ -308,20 +312,24 @@ static bool ec_append(char *data, size_t cap, size_t *len, const char *fmt, ...)
 
 static char *ec_encode_book(const ec_project_book *b, size_t *len) {
     size_t cap = 512;
+    bool v2 = false;
     for (int i = 0; i < b->count; i++) {
         const ec_project *p = &b->projects[i];
-        cap += 128 + strlen(p->name) + strlen(p->base);
+        if (*p->tag_category) v2 = true;
+        cap += 128 + strlen(p->name) + strlen(p->base) + strlen(p->tag_category);
         for (int j = 0; j < p->count; j++) cap += 16 + strlen(p->items[j].path);
     }
     char *data = malloc(cap);
     *len = 0;
     if (!data) return NULL;
-    bool ok = ec_append(data, cap, len, EC_PROJECT_HEADER "\nVersion=1\nDescription=%s\nCount=%d\nActive=%d\n",
-                        b->description, b->count, b->active);
+    bool ok = ec_append(data, cap, len, EC_PROJECT_HEADER "\nVersion=%d\nDescription=%s\nCount=%d\nActive=%d\n",
+                        v2 ? 2 : 1, b->description, b->count, b->active);
     for (int i = 0; ok && i < b->count; i++) {
         const ec_project *p = &b->projects[i];
-        ok = ec_append(data, cap, len, "[Project %d]\nName=%s\nBase=%s\nShowTitle=%d\nAutoLoad=%d\nToolGroup=%d\nItems=%d\n",
-                       i, p->name, p->base, p->show_title, p->auto_load, p->tool_group, p->count);
+        ok = ec_append(data, cap, len, "[Project %d]\nName=%s\nBase=%s\nShowTitle=%d\nAutoLoad=%d\nToolGroup=%d\n",
+                       i, p->name, p->base, p->show_title, p->auto_load, p->tool_group);
+        if (ok && v2) ok = ec_append(data, cap, len, "TagCategory=%s\n", p->tag_category);
+        if (ok) ok = ec_append(data, cap, len, "Items=%d\n", p->count);
         for (int j = 0; ok && j < p->count; j++) {
             const ec_project_item *item = &p->items[j];
             ok = ec_append(data, cap, len, "%s%d=%s\n", item->dir ? "Dir" : "File", j, item->path);

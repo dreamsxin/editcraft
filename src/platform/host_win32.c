@@ -9,6 +9,7 @@
 #include <objbase.h>
 #include <sddl.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <commdlg.h>
 
 #include <fcntl.h>
@@ -180,6 +181,194 @@ void ec_host_full_screen(void *window, bool on) {
     }
 }
 
+/* ------------------------------------------- the window and its files ---- */
+
+bool ec_host_can_stay_on_top(void) { return true; }
+
+bool ec_host_stay_on_top(void *window, bool on) {
+    HWND w = (HWND)window;
+    return IsWindow(w) && SetWindowPos(w, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != 0;
+}
+
+/* Use a hidden top-level window, not a message-only window: it must receive
+ * the TaskbarCreated broadcast when Explorer restarts. The CUI window keeps
+ * its own window procedure. Only the UI thread touches these handles. */
+#define EC_TRAY_MESSAGE (WM_APP + 0x51)
+#define EC_TRAY_ID 1
+
+static HWND ec_tray_window;
+static HWND ec_tray_owner;     /* non-NULL only while the icon stands for the window */
+static UINT ec_tray_created;
+
+static bool ec_tray_notify(HWND hwnd, DWORD action) {
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof nid);
+    nid.cbSize = sizeof nid;
+    nid.hWnd = hwnd;
+    nid.uID = EC_TRAY_ID;
+    if (action != NIM_DELETE) {
+        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        nid.uCallbackMessage = EC_TRAY_MESSAGE;
+        nid.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);   /* shared system icon */
+        if (!nid.hIcon) return false;
+        wcscpy(nid.szTip, L"EditCraft: click to show the window again");
+    }
+    return Shell_NotifyIconW(action, &nid) != FALSE;
+}
+
+/* Detach before calling into the shell or showing the owner: both can
+ * dispatch messages. Even if the shell is gone, bring the window back. */
+static bool ec_tray_detach(HWND hwnd, bool restore) {
+    HWND owner = ec_tray_owner;
+    bool shown = true;
+    ec_tray_owner = NULL;
+    if (!owner) return true;
+    if (restore) {
+        if (IsWindow(owner)) {
+            ShowWindow(owner, IsIconic(owner) ? SW_RESTORE : SW_SHOW);
+            if (!IsWindowVisible(owner))
+                SetWindowPos(owner, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+        }
+        shown = IsWindowVisible(owner) != FALSE;
+        if (shown) SetForegroundWindow(owner);
+        else if (IsWindow(owner) && hwnd == ec_tray_window) {
+            ec_tray_owner = owner;   /* leave the icon available for another attempt */
+            return false;
+        }
+    }
+    return ec_tray_notify(hwnd, NIM_DELETE) && shown;
+}
+
+static bool ec_tray_close(bool restore) {
+    HWND hwnd = ec_tray_window;
+    bool removed;
+    if (!hwnd) return true;
+    removed = ec_tray_detach(hwnd, restore);
+    if (hwnd == ec_tray_window && !ec_tray_owner && !DestroyWindow(hwnd)) return false;
+    return removed;
+}
+
+static LRESULT CALLBACK ec_tray_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (hwnd == ec_tray_window) {
+        if (msg == WM_DESTROY) {
+            ec_tray_window = NULL;
+            ec_tray_detach(hwnd, true);   /* unexpected destruction: do not strand the owner */
+        } else if (msg == EC_TRAY_MESSAGE) {
+            if (wp == EC_TRAY_ID && ec_tray_owner && (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP))
+                ec_tray_close(true);
+            return 0;
+        } else if (ec_tray_created && msg == ec_tray_created && ec_tray_owner) {
+            /* A repeated broadcast can find the icon still present. */
+            if (!ec_tray_notify(hwnd, NIM_ADD) && !ec_tray_notify(hwnd, NIM_MODIFY)) ec_tray_close(true);
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static bool ec_tray_create(void) {
+    static ATOM tray_class;
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    if (!ec_tray_created) ec_tray_created = RegisterWindowMessageW(L"TaskbarCreated");
+    if (!instance || !ec_tray_created) return false;
+    if (!tray_class) {
+        WNDCLASSW cls;
+        memset(&cls, 0, sizeof cls);
+        cls.lpfnWndProc = ec_tray_proc;
+        cls.hInstance = instance;
+        cls.lpszClassName = L"EditCraftTray";
+        tray_class = RegisterClassW(&cls);
+        if (!tray_class) return false;
+    }
+    ec_tray_window = CreateWindowExW(WS_EX_TOOLWINDOW, (LPCWSTR)MAKEINTATOM(tray_class), L"", WS_OVERLAPPED,
+                                     0, 0, 0, 0, NULL, NULL, instance, NULL);
+    if (!ec_tray_window) return false;
+    /* Explorer may be running at a lower integrity level than the editor. */
+    return ChangeWindowMessageFilterEx(ec_tray_window, ec_tray_created, MSGFLT_ALLOW, NULL) &&
+           ChangeWindowMessageFilterEx(ec_tray_window, EC_TRAY_MESSAGE, MSGFLT_ALLOW, NULL);
+}
+
+bool ec_host_can_tray(void) { return true; }
+
+bool ec_host_tray(void *window, bool on) {
+    HWND w = (HWND)window;
+    if (!on) {
+        if (w && ec_tray_owner && w != ec_tray_owner) return false;
+        return ec_tray_close(w != NULL);   /* no owner requested at shutdown */
+    }
+    if (!IsWindow(w)) return false;
+    if (ec_tray_owner) return w == ec_tray_owner;
+    if (ec_tray_window || !ec_tray_create()) {
+        ec_tray_close(false);
+        return false;
+    }
+    /* The shell call can pump messages, including destruction of the helper.
+     * A timeout can also leave an icon behind despite a failed NIM_ADD. */
+    if (!ec_tray_notify(ec_tray_window, NIM_ADD) || !ec_tray_window) {
+        if (ec_tray_window) ec_tray_notify(ec_tray_window, NIM_DELETE);
+        ec_tray_close(false);
+        return false;
+    }
+    ec_tray_owner = w;
+    ShowWindow(w, SW_HIDE);   /* return value describes the previous visibility */
+    if (!IsWindow(w) || IsWindowVisible(w) || ec_tray_owner != w) {
+        ec_tray_close(false);
+        return false;
+    }
+    return true;
+}
+
+static wchar_t *ec_wide_full_path(const char *path) {
+    wchar_t *wide = ec_wide_path(path);
+    DWORD n = wide ? GetFullPathNameW(wide, 0, NULL, NULL) : 0;
+    wchar_t *full = n ? malloc((size_t)n * sizeof *full) : NULL;
+    DWORD used = full ? GetFullPathNameW(wide, n, full, NULL) : 0;
+    free(wide);
+    if (!used || used >= n) { free(full); return NULL; }
+    return full;
+}
+
+bool ec_host_file_properties(void *window, const char *path) {
+    wchar_t *full;
+    bool shown = false;
+    if (!path || !*path || (window && !IsWindow((HWND)window))) return false;
+    full = ec_wide_full_path(path);   /* SHOP_FILEPATH requires a fully qualified name */
+    if (!full) return false;
+    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {
+        shown = SHObjectProperties((HWND)window, SHOP_FILEPATH, full, NULL) != FALSE;
+        CoUninitialize();
+    }
+    free(full);
+    return shown;
+}
+
+struct ec_host_lock { HANDLE handle; };
+
+ec_host_lock *ec_host_lock_file(const char *path) {
+    wchar_t *wide = path && *path ? ec_wide_path(path) : NULL;
+    HANDLE handle = wide ? CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
+    ec_host_lock *lock;
+    BY_HANDLE_FILE_INFORMATION info;
+    free(wide);
+    if (handle == INVALID_HANDLE_VALUE) return NULL;
+    if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(handle, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        CloseHandle(handle);
+        return NULL;
+    }
+    lock = (ec_host_lock *)malloc(sizeof *lock);
+    if (!lock) { CloseHandle(handle); return NULL; }
+    lock->handle = handle;
+    return lock;
+}
+
+void ec_host_unlock(ec_host_lock *lock) {
+    if (!lock) return;
+    CloseHandle(lock->handle);
+    free(lock);
+}
+
 bool ec_host_open_url(const char *url) {
     wchar_t *wide = ec_wide_path(url);
     HINSTANCE opened = wide ? ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) : (HINSTANCE)0;
@@ -250,13 +439,9 @@ FILE *ec_host_open_read(const char *path) {
 }
 
 char *ec_host_full_path(const char *path) {
-    wchar_t *wide = ec_wide_path(path);
-    DWORD n = wide ? GetFullPathNameW(wide, 0, NULL, NULL) : 0;
-    wchar_t *full = n ? malloc((size_t)n * sizeof *full) : NULL;
-    DWORD used = full ? GetFullPathNameW(wide, n, full, NULL) : 0;
-    char *result = used && used < n ? ec_utf8_path(full) : NULL;
+    wchar_t *full = ec_wide_full_path(path);
+    char *result = full ? ec_utf8_path(full) : NULL;
     free(full);
-    free(wide);
     return result;
 }
 

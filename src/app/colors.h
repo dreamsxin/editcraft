@@ -17,6 +17,7 @@ typedef enum ec_color_area {
     EC_COLOR_RULER,
     EC_COLOR_OUTPUT_WINDOW,
     EC_COLOR_MARKED_LINE,
+    EC_COLOR_CURSOR_INDICATOR,   /* View > Cursor Indicator: the foreground is the indicator's colour */
     EC_COLOR_AREA_COUNT
 } ec_color_area;
 

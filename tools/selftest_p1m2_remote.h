@@ -348,6 +348,8 @@ static void test_remote_files(void) {
     test_fixture(finish, "go");
     remote_quiet();
     CHECK(third->doc.modified && status_has("Later changes are still unsaved"));
+    run_keyed(EC_EDIT_UNDO_REDO_LAST_SAVE);
+    CHECK(third->doc.modified && text_is("!slow text\n") && !ec_doc_can_to_saved(&third->doc));
     free(finish);
     key(CUI_KEY_S, CUI_MOD_CTRL);
     remote_quiet();

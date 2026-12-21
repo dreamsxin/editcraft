@@ -561,6 +561,49 @@ static void test_scrolling(void) {
     CHECK(g_v.scroll_x == 240);             /* column 30 scrolled out of view: back to its left edge */
 }
 
+/* Window > Others > Scroll Sync gives the other documents the place of the one
+ * scrolled; Edit > Clipboard > Undo/Redo to Last Save goes to the saved state
+ * from either side. */
+static void test_scroll_to_and_saved(void) {
+    static char many[600];
+    many[0] = 0;
+    for (int i = 0; i < 100; i++) strcat(many, "line\n");
+    open_doc(many);
+    ec_view_scroll_to(&g_v, 30, 3, 40);
+    CHECK(g_v.top_line == 30 && g_v.top_row == 0 && g_v.scroll_x == 40);   /* without word wrap a line is one row */
+    ec_view_scroll_to(&g_v, 100000, 2, -5);
+    CHECK(g_v.top_line == 100 && g_v.top_row == 0 && g_v.scroll_x == 0);   /* the empty line after the last break; never left of column 0 */
+    /* with word wrap the row is one the line has */
+    open_doc("aaaa bbbb  cccc\ndddd\neeee ffff  gggg\n");
+    ec_view_set_wrap(&g_v, EC_WRAP_COLUMN);
+    g_v.wrap_col = 9;
+    ec_view_scroll_to(&g_v, 0, 1, 0);
+    CHECK(g_v.top_line == 0 && g_v.top_row == 1);
+    ec_view_scroll_to(&g_v, 1, 1, 0);
+    CHECK(g_v.top_line == 1 && g_v.top_row == 0);                          /* "dddd" has the one row */
+    ec_view_scroll_to(&g_v, 2, 7, 0);
+    CHECK(g_v.top_line == 2 && g_v.top_row == 0);
+
+    /* Undo/Redo to Last Save: the caret is where the step it stops at had it */
+    open_doc("one");
+    at(3);
+    ec_view_type(&g_v, " two", 4);
+    ec_doc_mark_saved(&g_doc);
+    ec_view_type(&g_v, "!", 1);
+    ec_view_type(&g_v, "!", 1);
+    CHECK(is_text("one two!!") && g_doc.modified);
+    CHECK(ec_view_to_saved(&g_v) == EC_SAVED_UNDONE && is_text("one two") && !g_doc.modified && g_v.caret == strlen("one two"));
+    CHECK(ec_view_to_saved(&g_v) == EC_SAVED_ALREADY && !g_doc.modified);
+    CHECK(ec_view_redo(&g_v) && is_text("one two!!") && g_doc.modified && g_v.caret == strlen("one two!!"));
+    CHECK(ec_view_undo(&g_v) && ec_view_undo(&g_v) && is_text("one") && g_doc.modified);   /* "one" is the text it began as */
+    CHECK(ec_view_to_saved(&g_v) == EC_SAVED_REDONE && is_text("one two") && !g_doc.modified && g_v.caret == strlen("one two"));
+    /* a selection made since is gone afterwards, as after undo and redo */
+    ec_view_redo(&g_v);
+    ec_view_select(&g_v, 0, 3);
+    CHECK(ec_view_to_saved(&g_v) == EC_SAVED_UNDONE && g_v.caret == strlen("one two") && g_v.anchor == g_v.caret);
+    ec_view_set_wrap(&g_v, EC_WRAP_OFF);
+}
+
 static void test_line_commands(void) {
     /* trailing blanks */
     open_doc("a  \nb\t \tc  \n");
@@ -2205,6 +2248,7 @@ int main(void) {
     test_undo();
     test_virtual_space();
     test_scrolling();
+    test_scroll_to_and_saved();
     test_line_commands();
     test_more_line_commands();
     test_transforms();

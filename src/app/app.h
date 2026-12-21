@@ -16,6 +16,7 @@
 #include "app/filetype.h"
 #include "app/workspace.h"
 #include "app/projects.h"
+#include "app/tags.h"
 #include "app/side.h"
 #include "app/cliptext.h"
 #include "app/functions_list.h"
@@ -38,6 +39,7 @@
 #include "app/folding.h"
 #include "app/record.h"
 #include "app/host.h"
+#include "app/window.h"
 #include "core/ec_doc.h"
 #include "core/ec_view.h"
 #include "core/ec_search.h"
@@ -76,6 +78,9 @@ typedef struct ec_document {
     ec_host_stamp stamp;        /* the document's file as it was last looked at */
     bool has_stamp;
     ec_remote *remote;          /* a file on an FTP server, edited as its local copy (uploads.c); NULL for a file of the disk */
+    bool synced_scroll;        /* a tab switch alone must not reveal the caret over a synchronized scroll */
+    size_t synced_caret, synced_anchor;
+    ec_host_lock *lock;         /* File > Others > Lock Files: the file is held while this is set (window.c) */
 } ec_document;
 
 /* The encodings the Encoding dialog offers (Reload As, Convert Encoding), and
@@ -186,6 +191,12 @@ typedef struct ec_app {
     bool show_url, show_word, show_indent_guide;   /* View: URLs and addresses in their own colour; the other occurrences of the word at the caret; the lines at the tab stops */
     bool folding;               /* View > Code Folding > Use Code Folding: the folds of the documents hide the lines of their blocks (folding.c) */
     bool show_ws_tabs, show_ws_spaces, show_ws_break;   /* View > White Spaces: the marks for tabs, spaces and line breaks */
+    bool show_cursor_indicator; /* View > Cursor Indicator: the caret's column in the ruler and its row beside the line numbers */
+    bool always_on_top, tray_icon, tray_hidden;   /* Window > Others: Always on Top; Minimize as Tray Icon, and the window being in the tray now */
+    bool scroll_sync;           /* Window > Others > Scroll Sync: the other documents scroll with the one shown */
+    bool lock_files;            /* File > Others > Lock Files: the open files are held against other programs */
+    ec_tab_rows tab_rows;       /* the document tabs as they were laid out: their rows (layout.c) */
+    ec_scroll_seen scroll_seen; /* where the document shown was scrolled to when it was last looked at */
     float font_size;           /* of the editor, in points */
     char font_file[EC_PATH_MAX];   /* the file the editor's font was loaded from (View > Screen Font > Set Font); empty for the built-in one */
     float printer_font_size;    /* the printer's own font (View > Printer Font > Set Printer Font), for printing while the screen font is not mirrored */
@@ -215,6 +226,7 @@ typedef struct ec_app {
     ec_doc_options doc_options;
     ec_multi multi;
     ec_projects projects;
+    ec_tags tags;
     ec_find_files find_files;
     ec_output output;
     ec_side side;
@@ -272,6 +284,15 @@ typedef struct ec_app {
     void (*set_title)(struct ec_app *a, const char *title);
     void (*quit)(struct ec_app *a);
     void (*full_screen)(struct ec_app *a, bool on);   /* View > Full Screen; NULL where the window cannot do it */
+    /* Window > Others > Always on Top; NULL where the window cannot be told so */
+    bool (*stay_on_top)(struct ec_app *a, bool on);
+    /* Window > Others > Minimize as Tray Icon: whether the window is minimized now; and `on`: the
+     * window is hidden and an icon stands for it in the notification area (a click on the icon
+     * shows it again), `off`: the icon goes and the window is shown. NULL where there is none. */
+    bool (*window_minimized)(struct ec_app *a);
+    bool (*window_tray)(struct ec_app *a, bool on);
+    /* File > Others > Properties: the system's property sheet of a file; NULL where there is none */
+    bool (*file_properties)(struct ec_app *a, const char *path);
     void (*open_url)(struct ec_app *a, const char *url);   /* Search > Go to URL and Ctrl+double-click: the system's browser or mail program; NULL where it cannot be done */
     /* View in Browser: the browser `program` (NULL: the system's own) is given the address. NULL where it cannot be done. */
     void (*open_in_browser)(struct ec_app *a, const char *program, const char *url);
@@ -291,6 +312,7 @@ bool ec_app_has_header_source(const ec_document *d);
 bool ec_app_open(ec_app *a, const char *path);    /* opens a file, or shows it when it is open already */
 /* As ec_app_open, read as `enc` ((ec_enc)-1: as its BOM and its file type say) and not put among the recent
  * files: for the local copy of a remote file. false, with the reason in `error`, when it cannot be read. */
+bool ec_app_open_at_tag(ec_app *a, const char *path, const ec_tag *tag, size_t *pos);
 bool ec_app_open_as(ec_app *a, const char *path, ec_enc enc, char *error, size_t cap);
 /* Read an editable file with the type's encoding default for files without
  * a BOM. An explicit encoding is used exactly as Reload As specifies. */

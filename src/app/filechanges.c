@@ -78,6 +78,7 @@ bool ec_filechanges_before_save(ec_app *a, int index, const char *path, ec_filec
     } else if (own_path && (opts->check_save || opts->check_delete) && baseline.presence == EC_FILECHANGE_PRESENT) {
         /* The file was removed. Even a previously clean buffer is now the
          * only copy we hold, so keep it eligible for save and recovery. */
+        ec_doc_invalidate_saved(&d->doc);
         d->doc.modified = true;
         question = EC_FILECHANGE_RECREATE;
     }
@@ -98,6 +99,7 @@ void ec_filechanges_preserve_missing(ec_app *a, int index) {
     if (d->doc.modified || !d->doc.path || d->file_changes.baseline.presence != EC_FILECHANGE_PRESENT) return;
     ec_filechange_sample now = ec_host_filechange_probe(d->doc.path, false);
     if (now.presence == EC_FILECHANGE_MISSING) {
+        ec_doc_invalidate_saved(&d->doc);
         d->doc.modified = true;
         ec_app_statusf(a, "%s is missing from disk. The open buffer was kept.", d->doc.name);
     }
@@ -135,6 +137,7 @@ static void ec_check_activated(ec_app *a, int index) {
         if (!opts->check_delete) return;
         /* The open buffer may be the only copy left. Make it participate in
          * the normal save/close and recovery paths, even if it was clean. */
+        ec_doc_invalidate_saved(&d->doc);
         d->doc.modified = true;
         state->noticed = now;
         ec_ask_change(a, index, d->doc.path, now, EC_FILECHANGE_DELETED, NULL);

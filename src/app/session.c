@@ -270,6 +270,7 @@ static void ec_open_copy(ec_app *a, const ec_entry *e, const char *text, size_t 
     int number = 0;
     if (!ec_app_open_text(a, e->path && *e->path ? e->path : NULL, text, len)) return;
     d = &a->docs[a->active];
+    ec_doc_invalidate_saved(&d->doc);
     d->doc.modified = true;
     ec_put_place(&d->view, e->place);
     if (!d->doc.path && e->name) {                      /* a document that had no name keeps the one it was given */
@@ -294,6 +295,10 @@ bool ec_session_load(ec_app *a) {
     bool templates_seen = false;
     int row;
     while ((row = ec_ini_next(&ini)) != 0) {
+        if (!strcmp(ini.section, "ctags")) {
+            if (row == 1) ec_tags_read(&a->tags, ini.key, ini.value);
+            continue;
+        }
         if (strcmp(ini.section, "projects") == 0) {
             if (row == 1 && !strcmp(ini.key, "file")) ec_projects_register(&a->projects, ini.value);
             else if (row == 1 && !strcmp(ini.key, "active") && strlen(ini.value) < sizeof project_ini)
@@ -359,6 +364,10 @@ bool ec_session_load(ec_app *a) {
             else if (strcmp(ini.key, "indent_guide") == 0) a->show_indent_guide = ec_flag(ini.value, a->show_indent_guide);
             else if (strcmp(ini.key, "code_folding") == 0) a->folding = ec_flag(ini.value, a->folding);
             else if (strcmp(ini.key, "zoom_wheel") == 0) a->zoom_ctrl_wheel = ec_flag(ini.value, a->zoom_ctrl_wheel);
+            else if (strcmp(ini.key, "cursor_indicator") == 0) a->show_cursor_indicator = ec_flag(ini.value, a->show_cursor_indicator);
+            else if (strcmp(ini.key, "always_on_top") == 0) a->always_on_top = ec_flag(ini.value, a->always_on_top);
+            else if (strcmp(ini.key, "tray_icon") == 0) a->tray_icon = ec_flag(ini.value, a->tray_icon);
+            else if (strcmp(ini.key, "scroll_sync") == 0) a->scroll_sync = ec_flag(ini.value, a->scroll_sync);
             else if (strcmp(ini.key, "active") == 0) active = (int)ec_long(ini.value, -1);
             else if (strcmp(ini.key, "font_size") == 0) {
                 size = ec_long(ini.value, 13);
@@ -605,6 +614,8 @@ bool ec_session_save(ec_app *a) {
             a->copy_on_selection_only ? 1 : 0);
     fprintf(f, "url_highlight=%d\nword_highlight=%d\nindent_guide=%d\ncode_folding=%d\n", a->show_url ? 1 : 0, a->show_word ? 1 : 0, a->show_indent_guide ? 1 : 0,
             a->folding ? 1 : 0);
+    fprintf(f, "cursor_indicator=%d\nalways_on_top=%d\ntray_icon=%d\nscroll_sync=%d\n", a->show_cursor_indicator ? 1 : 0, a->always_on_top ? 1 : 0,
+            a->tray_icon ? 1 : 0, a->scroll_sync ? 1 : 0);
     if (a->font_file[0]) fprintf(f, "font_file=%s\n", a->font_file);
     fprintf(f, "printer_font_size=%d\n", (int)(a->printer_font_size + 0.5f));
     if (a->printer_font_file[0]) fprintf(f, "printer_font_file=%s\n", a->printer_font_file);
@@ -642,6 +653,7 @@ bool ec_session_save(ec_app *a) {
             fprintf(f, "type=%s\t%d\t%s\n", profile->name, profile->partial ? 1 : 0, profile->pattern);
         }
     }
+    ec_tags_write(&a->tags, f);
     if (a->projects.book.count && a->projects.count) {
         fprintf(f, "\n[projects]\nactive=%s\n", a->projects.book.path);
         for (int i = 0; i < a->projects.count; i++) fprintf(f, "file=%s\n", a->projects.ini[i]);

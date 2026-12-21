@@ -553,6 +553,15 @@ void ec_view_scroll_to_line(ec_view *v, size_t line) {
 
 void ec_view_scroll_x(ec_view *v, int px) { v->scroll_x = px > 0 ? px : 0; }
 
+void ec_view_scroll_to(ec_view *v, size_t line, size_t row, int px) {
+    size_t n = ec_doc_line_count(v->doc);
+    if (line >= n) line = n ? n - 1 : 0;
+    v->top_line = line;
+    v->top_row = v->wrap != EC_WRAP_OFF && row && row < ec_view_row_count(v, line) ? row : 0;
+    ec_view_top_shown(v);
+    ec_view_scroll_x(v, px);
+}
+
 void ec_view_ensure_visible(ec_view *v) {
     size_t line = ec_view_caret_line(v);
     size_t row = ec_view_caret_row(v);
@@ -1595,4 +1604,19 @@ bool ec_view_redo(ec_view *v) {
     v->want_col = -1;
     ec__sync(v);
     return true;
+}
+
+ec_saved ec_view_to_saved(ec_view *v) {
+    ec_sel s;
+    ec_saved result = ec_doc_to_saved(v->doc, &s);
+    if (result != EC_SAVED_UNDONE && result != EC_SAVED_REDONE) return result;
+    ec_view_words_clear(v);
+    ec_view_clip_cancel(v);
+    ec_view_column_clear(v);
+    v->caret = s.caret;
+    v->anchor = s.anchor;
+    v->virtual_cells = 0;
+    v->want_col = -1;
+    ec__sync(v);
+    return result;
 }

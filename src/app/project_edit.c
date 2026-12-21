@@ -234,8 +234,21 @@ static void project_list(cui_ctx *ui, ec_project_edit *e, bool files, float heig
 static void project_options(cui_ctx *ui, ec_app *a, ec_project_edit *e, bool narrow) {
     ec_project *p = &e->draft.projects[e->draft.active];
     const char *groups[EC_TOOL_GROUPS + 1] = { "(None)" };
-    int group = p->tool_group + 1;
+    const char *categories[EC_TAG_CATEGORIES + 2] = { "(None)" };
+    int group = p->tool_group + 1, category = 0, count = 1;
     for (int i = 0; i < EC_TOOL_GROUPS; i++) groups[i + 1] = ec_user_tools_group_name(a, i);
+    if (a->tags.config) {
+        for (int i = 0; i < a->tags.config->count; i++) {
+            const char *name = a->tags.config->categories[i].name;
+            if (!strcmp(name, p->tag_category)) category = count;
+            categories[count++] = name;
+        }
+    }
+    /* A project can reference a category from another installation. */
+    if (*p->tag_category && !category) {
+        category = count;
+        categories[count++] = p->tag_category;
+    }
     cui_box(ui, .dir = narrow ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL, .gap = 10) {
         cui_row(ui, .width = CUI_FILL, .gap = 4, .align = CUI_ALIGN_END) {
             cui_push_id_int(ui, (int)e->fields);
@@ -244,7 +257,10 @@ static void project_options(cui_ctx *ui, ec_app *a, ec_project_edit *e, bool nar
             if (cui_button(ui, "Browse", .disabled = !a->pick_folder)) e->action = PE_BASE;
         }
         if (cui_select(ui, "project tools", groups, EC_TOOL_GROUPS + 1, &group,
-                       .label = "User tools", .width = narrow ? CUI_FILL : CUI_PX(220))) p->tool_group = group - 1;
+                       .label = "User tools", .width = narrow ? CUI_FILL : CUI_PX(180))) p->tool_group = group - 1;
+        if (cui_select(ui, "project tags", categories, count, &category,
+                       .label = "Ctags", .width = narrow ? CUI_FILL : CUI_PX(180)))
+            snprintf(p->tag_category, sizeof p->tag_category, "%s", category ? categories[category] : "");
     }
     cui_checkbox(ui, "Show project name on the title bar", &p->show_title);
     cui_checkbox(ui, "Load files when project is selected", &p->auto_load);

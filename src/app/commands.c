@@ -57,14 +57,14 @@
     X(EC_FILE_SAVE_COPY_AS, "Save Copy As", G, NULL, 1) \
     X(EC_FILE_COPY_NAME, "Copy Name", G, NULL, 1) \
     X(EC_FILE_SEND_MAIL, "Send Mail", G, NULL, 0) \
-    X(EC_FILE_LOCK_FILES, "Lock Files", G, NULL, 0) \
+    X(EC_FILE_LOCK_FILES, "Lock Files", G, NULL, 1) \
     X(EC_FILE_RELOAD_ALL, "Reload All", G, NULL, 1) \
     X(EC_FILE_EXPORT_WORKSPACE, "Export Workspace", G, NULL, 1) \
     X(EC_FILE_IMPORT_WORKSPACE, "Import Workspace", G, NULL, 1) \
     X(EC_FILE_RELOAD_WORKSPACE, "Reload Workspace", G, NULL, 1) \
     X(EC_FILE_EXIT_WITHOUT_WORKSPACE, "Exit without Workspace", G, NULL, 1) \
     X(EC_FILE_DELETE_FILE, "Delete File", G, NULL, 1) \
-    X(EC_FILE_PROPERTIES, "Properties", G, NULL, 0) \
+    X(EC_FILE_PROPERTIES, "Properties", G, NULL, 1) \
     X(EC_FILE_RECENT, "Recent Files", G, NULL, 1) \
     X(EC_FILE_RECENT_MORE, "More Recent Files", G, NULL, 1) \
     X(EC_FILE_RECENT_CLEAR, "Clear Recent Files List", G, NULL, 1) \
@@ -102,7 +102,7 @@
     X(EC_EDIT_COPY_URL, "Copy URL", E, NULL, 1) \
     X(EC_EDIT_UNDO_ALL, "Undo All", E, NULL, 1) \
     X(EC_EDIT_REDO_ALL, "Redo All", E, NULL, 1) \
-    X(EC_EDIT_UNDO_REDO_LAST_SAVE, "Undo/Redo to Last Save", E, NULL, 0) \
+    X(EC_EDIT_UNDO_REDO_LAST_SAVE, "Undo/Redo to Last Save", E, NULL, 1) \
     X(EC_EDIT_COPY_ON_MOUSE_SELECT, "Copy on Mouse Select", E, NULL, 1) \
     X(EC_EDIT_PASTE_ON_RIGHT_CLICK, "Paste on Right Click", E, NULL, 1) \
     X(EC_EDIT_FIXED_COLUMN_PASTE, "Fixed Column Paste", E, NULL, 1) \
@@ -140,8 +140,8 @@
     X(EC_EDIT_SUGGEST_DOCUMENT, "Suggest from Document", E, "F2", 1) \
     X(EC_EDIT_SUGGEST_OPEN_FILES, "Suggest from All Open Files", E, "Ctrl+F2", 1) \
     X(EC_EDIT_SUGGEST_CLIPTEXT, "Suggest from Cliptext", E, "Shift+F2", 1) \
-    X(EC_EDIT_SUGGEST_TAGS, "Suggest From Tag File", E, "Alt+F2", 0) \
-    X(EC_EDIT_SUGGEST_CTAGS, "Suggest from ctags", E, NULL, 0) \
+    X(EC_EDIT_SUGGEST_TAGS, "Suggest From Tag File", E, "Alt+F2", 1) \
+    X(EC_EDIT_SUGGEST_CTAGS, "Suggest from ctags", E, NULL, 1) \
     X(EC_EDIT_INSERT_FILE, "Insert File", E, NULL, 1) \
     X(EC_EDIT_INSERT_PAGE_BREAK, "Insert Page Break", E, NULL, 1) \
     X(EC_EDIT_DATE, "Date", E, "Ctrl+D", 1) \
@@ -198,7 +198,7 @@
     X(EC_VIEW_SYNTAX_HIGHLIGHTING, "Syntax Highlighting", V, "Alt+Shift+S", 1) \
     X(EC_VIEW_WORD_HIGHLIGHTING, "Word Highlighting", V, NULL, 1) \
     X(EC_VIEW_BRACE_HIGHLIGHTING, "Brace Highlighting", V, NULL, 1) \
-    X(EC_VIEW_CURSOR_INDICATOR, "Cursor Indicator", V, "Alt+Shift+C", 0) \
+    X(EC_VIEW_CURSOR_INDICATOR, "Cursor Indicator", V, "Alt+Shift+C", 1) \
     X(EC_VIEW_RULER, "Ruler", V, "Alt+Shift+R", 1) \
     X(EC_VIEW_LINE_NUMBER, "Line Number", V, "Ctrl+Shift+L", 1) \
     X(EC_VIEW_INDENT_GUIDE, "Indent Guide", V, NULL, 1) \
@@ -244,10 +244,10 @@
     X(EC_SEARCH_SELECT_BRACE, "Select Brace", E, "Ctrl+Shift+]", 1) \
     X(EC_SEARCH_MATCH_TAG, "Match Tag", E, "Ctrl+[", 1) \
     X(EC_SEARCH_SELECT_TAG, "Select Tag", E, "Ctrl+Shift+[", 1) \
-    X(EC_SEARCH_CTAGS_DEFINITION, "Go to Definition", E, "Shift+F9", 0) \
-    X(EC_SEARCH_CTAGS_RUN, "Run Ctags", E, NULL, 0) \
-    X(EC_SEARCH_CTAGS_CONFIGURE, "Configure Tag Files", E, NULL, 0) \
-    X(EC_SEARCH_CTAGS_CATEGORY, "Select Tag Category", E, NULL, 0) \
+    X(EC_SEARCH_CTAGS_DEFINITION, "Go to Definition", E, "Shift+F9", 1) \
+    X(EC_SEARCH_CTAGS_RUN, "Run Ctags", E, NULL, 1) \
+    X(EC_SEARCH_CTAGS_CONFIGURE, "Configure Tag Files", E, NULL, 1) \
+    X(EC_SEARCH_CTAGS_CATEGORY, "Select Tag Category", E, NULL, 1) \
     X(EC_SEARCH_GO_FUNCTION_LIST, "Go to Function List", E, "Ctrl+F11", 1) \
     X(EC_SEARCH_NEXT_FUNCTION, "Next Function", E, "Alt+F11", 1) \
     X(EC_SEARCH_PREV_FUNCTION, "Prev Function", E, "Alt+Shift+F11", 1) \
@@ -356,14 +356,14 @@
     X(EC_WINDOW_SPLIT, "Split", G, NULL, 1) \
     X(EC_WINDOW_NEXT_PANE, "Next Pane", G, "F6", 1) \
     X(EC_WINDOW_PREV_PANE, "Previous Pane", G, "Shift+F6", 1) \
-    X(EC_WINDOW_ALWAYS_ON_TOP, "Always on Top", G, NULL, 0) \
-    X(EC_WINDOW_TRAY_ICON, "Minimize as Tray Icon", G, NULL, 0) \
+    X(EC_WINDOW_ALWAYS_ON_TOP, "Always on Top", G, NULL, 1) \
+    X(EC_WINDOW_TRAY_ICON, "Minimize as Tray Icon", G, NULL, 1) \
     X(EC_WINDOW_TRANSPARENT, "Transparent", G, NULL, 0) \
     X(EC_WINDOW_SAVE_WIDTH, "Save Window Width", G, NULL, 0) \
     X(EC_WINDOW_STRETCH, "Stretch", G, NULL, 0) \
-    X(EC_WINDOW_SCROLL_SYNC, "Scroll Sync", G, NULL, 0) \
-    X(EC_WINDOW_NEXT_ROW, "Next Document Row", G, NULL, 0) \
-    X(EC_WINDOW_PREV_ROW, "Prev Document Row", G, NULL, 0) \
+    X(EC_WINDOW_SCROLL_SYNC, "Scroll Sync", G, NULL, 1) \
+    X(EC_WINDOW_NEXT_ROW, "Next Document Row", G, NULL, 1) \
+    X(EC_WINDOW_PREV_ROW, "Prev Document Row", G, NULL, 1) \
     X(EC_WINDOW_CLOSE_ALL, "Close All", G, NULL, 1) \
     X(EC_WINDOW_LIST, "Window List", G, "F11", 1) \
     X(EC_WINDOW_1, "Window 1, 2, ...", G, NULL, 1) \

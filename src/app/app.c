@@ -116,7 +116,7 @@ void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 /* the dialogs a command opens (step 1 of a frame), by the flags they set */
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
-    return a->projects.open || a->projects.edit.open || a->multi.open || a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
+    return a->tags.open || a->tags.choosing || a->projects.open || a->projects.edit.open || a->multi.open || a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
         || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open || a->print.dialog
         || a->winlist.open || a->datetime.open || a->help.open || a->directories.open || a->cliptext.dialog || ec_uploads_dialog_open(a) ||
         a->ask == EC_ASK_RELOAD_WORKSPACE || ec_user_tools_dialog_open(a) || ec_filechanges_dialog_open(a) || ec_record_dialog_open(a);
@@ -367,6 +367,7 @@ static bool ec_attach(ec_app *a, ec_doc *doc) {
         ec_view_clip_cancel(&d->view);
         ec_view_rows_free(&d->view);
         ec_split_end(d);
+        ec_lock_release(d);
         ec_doc_free(&d->doc);
         ec_lex_cache_free(&d->lex);
     }
@@ -427,7 +428,8 @@ bool ec_app_load_file(ec_doc *doc, const char *path, ec_enc enc, char *error, si
 
 /* A file is read and joins the open ones. `recent`: it goes among the recent
  * files, which the local copy of a remote file does not. */
-static bool ec_open_file(ec_app *a, const char *path, ec_enc enc, bool recent, char *error, size_t cap) {
+static bool ec_open_file(ec_app *a, const char *path, ec_enc enc, bool recent, char *error, size_t cap,
+                         const ec_tag *tag, size_t *pos) {
     ec_doc doc;
     char err[200];
     if (!path || !*path) return false;
@@ -440,6 +442,8 @@ static bool ec_open_file(ec_app *a, const char *path, ec_enc enc, bool recent, c
         else ec_app_statusf(a, "%s", err);
         return false;
     }
+    /* A stale tag should not create a tab or change the recent file list. */
+    if (tag && !ec_tag_locate(&doc, tag, pos)) { ec_doc_free(&doc); return false; }
     uint64_t before = a->next_document_serial;
     if (!ec_attach(a, &doc)) {
         ec_doc_free(&doc);
@@ -447,11 +451,18 @@ static bool ec_open_file(ec_app *a, const char *path, ec_enc enc, bool recent, c
         return false;
     }
     if (a->next_document_serial != before) ec_filechanges_set_baseline(&a->docs[a->active], baseline);
-    if (recent) ec_app_set_recent(a, path);
+    if (recent) {                                   /* a file of the disk, as a file of a server's local copy is not: held from here when Lock Files is on */
+        if (a->lock_files && !ec_lock_take(a, &a->docs[a->active])) ec_app_statusf(a, "Opened but could not lock %s.", path);
+        ec_app_set_recent(a, path);
+    }
     return true;
 }
 
-bool ec_app_open(ec_app *a, const char *path) { return ec_open_file(a, path, (ec_enc)-1, true, NULL, 0); }
+bool ec_app_open(ec_app *a, const char *path) { return ec_open_file(a, path, (ec_enc)-1, true, NULL, 0, NULL, NULL); }
+
+bool ec_app_open_at_tag(ec_app *a, const char *path, const ec_tag *tag, size_t *pos) {
+    return ec_open_file(a, path, (ec_enc)-1, true, NULL, 0, tag, pos);
+}
 
 bool ec_app_has_header_source(const ec_document *d) {
     if (!d || d->remote || !d->doc.path) return false;
@@ -488,7 +499,7 @@ static bool ec_open_header(ec_app *a, const ec_document *d) {
     return false;
 }
 
-bool ec_app_open_as(ec_app *a, const char *path, ec_enc enc, char *error, size_t cap) { return ec_open_file(a, path, enc, false, error, cap); }
+bool ec_app_open_as(ec_app *a, const char *path, ec_enc enc, char *error, size_t cap) { return ec_open_file(a, path, enc, false, error, cap, NULL, NULL); }
 
 /* The text Save writes for the document: its own, or with a line break where
  * every row but the last of a wrapped line ends (Word Wrap Options > Save
@@ -530,21 +541,30 @@ bool ec_app_save_to(ec_app *a, int index, const char *path) {
     if (!d || ec_remote_save_pending(a, d)) return false;
     char *text = ec_saved_text(d, &len);
     if (!text) { ec_status(a, "Out of memory."); return false; }
+    /* Save As keeps the old file locked until the new write succeeds. */
+    if (d->lock && ec_host_filechange_same_path(d->doc.path, path)) ec_lock_release(d);
     bool ok = ec_doc_save_text(&d->doc, text, len, path, err, sizeof err);
     if (!ok) {
         free(text);
+        ec_lock_take(a, d);
+        ec_doc_invalidate_saved(&d->doc);   /* a failed write may have changed the file */
         d->doc.modified = true;
         ec_status(a, err[0] ? err : "The document name could not be saved.");
         return false;
     }
+    ec_lock_release(d);
     ec_filechanges_document_stamp(d);
     ec_document_stamp(d);
     bool remote = d->remote && d->remote->copy && d->doc.path &&
                   (strcmp(d->doc.path, d->remote->copy) == 0 || ec_host_filechange_same_path(d->doc.path, d->remote->copy));
     if (d->remote && !remote) ec_remote_release(a, d); /* Save As to a file of the disk: the document is the server's no longer */
-    if (!d->remote) ec_app_set_recent(a, d->doc.path);
     ec_app_statusf(a, "Saved %s", d->doc.name);
+    if (!d->remote) {
+        if (a->lock_files && !ec_lock_take(a, d)) ec_app_statusf(a, "Saved but could not lock %s.", d->doc.name);
+        ec_app_set_recent(a, d->doc.path);
+    }
     if (remote) {
+        ec_doc_invalidate_saved(&d->doc);
         /* Saving the private copy is not confirmation from the server. */
         d->doc.modified = true;
         ok = ec_uploads_save_remote(a, d, text, len);
@@ -631,16 +651,22 @@ bool ec_app_rename(ec_app *a, int index, const char *name, char *err, size_t cap
     if (!ec_host_exists(d->doc.path)) { snprintf(err, cap, "The file is not on the disk any more."); return false; }
     if (ec_host_exists(to)) { snprintf(err, cap, "There is a file with that name already."); return false; }
     snprintf(was, sizeof was, "%s", d->doc.path);
-    if (!ec_host_rename(was, to)) { snprintf(err, cap, "The file could not be renamed. Another program may have it open."); return false; }
+    ec_lock_release(d);                             /* a file that is held (Lock Files) cannot be renamed */
+    if (!ec_host_rename(was, to)) {
+        ec_lock_take(a, d);
+        snprintf(err, cap, "The file could not be renamed. Another program may have it open.");
+        return false;
+    }
     ec_doc_set_path(&d->doc, to);                   /* the text and its changes stay; the next save writes the new file */
     if (d->remote) {                                /* a file of the server: from now on it is saved under the new name there */
         free(d->remote->copy);
         d->remote->copy = ec_path_join("", to);
         snprintf(d->remote->name, sizeof d->remote->name, "%s", d->doc.name ? d->doc.name : to);
     }
+    bool lock_failed = a->lock_files && !d->remote && !ec_lock_take(a, d);
     ec_document_stamp(d);
     ec_recent_rename(a, was, to);
-    ec_app_statusf(a, "Renamed as %s", d->doc.name ? d->doc.name : to);
+    ec_app_statusf(a, lock_failed ? "Renamed but could not lock %s." : "Renamed as %s", d->doc.name ? d->doc.name : to);
     return true;
 }
 
@@ -654,7 +680,12 @@ bool ec_app_delete_file(ec_app *a, int index) {
     snprintf(name, sizeof name, "%s", d->doc.name ? d->doc.name : d->doc.path);
     if (ec_remote_save_pending(a, d)) return false;
     bool remote = d->remote != NULL;                /* read before the document closes */
-    if (!ec_host_remove(path)) { ec_status(a, "The file could not be deleted. Another program may have it open, or it is read-only."); return false; }
+    ec_lock_release(d);                             /* a file with a handle of ours on it cannot be deleted */
+    if (!ec_host_remove(path)) {
+        ec_lock_take(a, d);
+        ec_status(a, "The file could not be deleted. Another program may have it open, or it is read-only.");
+        return false;
+    }
     a->ask_target = index;
     a->discard = index;                             /* closed without a question: its file is gone */
     ec_close_scope(a, EC_ASK_CLOSE);
@@ -690,7 +721,11 @@ bool ec_reload_file(ec_app *a, int index, ec_enc enc) {
         if (d->other.anchor > doc.len) d->other.anchor = doc.len;
         if (d->other.virtual_pos > doc.len) d->other.virtual_pos = d->other.caret, d->other.virtual_cells = 0;
     }
-    if (d->remote && d->doc.modified) doc.modified = true;  /* reloading a private copy cannot confirm an upload */
+    if (d->remote && d->doc.modified) {
+        doc.modified = true;  /* reloading a private copy cannot confirm an upload */
+        ec_doc_invalidate_saved(&doc);
+    }
+    d->synced_scroll = false;
     ec_doc_free(&d->doc);
     ec_lex_cache_free(&d->lex);                      /* the text is new: nothing of it is known */
     d->doc = doc;
@@ -721,6 +756,7 @@ static void ec_close_now(ec_app *a, int index) {
     ec_view_clip_cancel(&d->view);
     ec_view_rows_free(&d->view);
     ec_split_end(d);
+    ec_lock_release(d);
     ec_doc_free(&d->doc);
     ec_lex_cache_free(&d->lex);
     ec_remote_release(a, d);                        /* a file of the server: its local copy goes */
@@ -743,6 +779,7 @@ bool ec_app_replace_workspace(ec_app *a, ec_doc *docs, int count) {
         ec_attach(a, &docs[i]);                     /* all slots are reserved and all paths are distinct */
         memset(&docs[i], 0, sizeof docs[i]);
         ec_filechanges_document_stamp(&a->docs[i]);
+        ec_lock_take(a, &a->docs[i]);
     }
     a->find.count_doc = NULL;
     a->editor_focus_request = true;
@@ -1035,6 +1072,7 @@ bool ec_app_run(ec_app *a, int cmd) {
         ec_user_tools_run(a, cmd - EC_TOOLS_USER_TOOLS);
         return true;
     }
+    if (cmd >= EC_SEARCH_CTAGS_DEFINITION && cmd <= EC_SEARCH_CTAGS_CATEGORY) return ec_tags_command(a, cmd);
     if (cmd >= EC_PROJECT_SELECT && cmd <= EC_PROJECT_FILE) return ec_projects_command(a, cmd);
     if (ec_find_command(a, cmd)) return true;       /* Find, Replace and the Find Next family are the panel's own */
     switch (cmd) {
@@ -1318,6 +1356,9 @@ bool ec_app_run(ec_app *a, int cmd) {
         a->quick_insert = !a->quick_insert;
         ec_app_statusf(a, "Quick Insert %s.", a->quick_insert ? "on" : "off");
         break;
+    case EC_EDIT_SUGGEST_TAGS: case EC_EDIT_SUGGEST_CTAGS:
+        ec_suggest_command(a, EC_SUGGEST_TAGS);
+        break;
     case EC_EDIT_SUGGEST_DOCUMENT: ec_suggest_command(a, 0); break;
     case EC_EDIT_HEX_VIEWER: ec_hex_toggle(a); break;
     case EC_EDIT_SUGGEST_OPEN_FILES: ec_suggest_command(a, 1); break;
@@ -1485,6 +1526,7 @@ bool ec_app_run(ec_app *a, int cmd) {
     case EC_VIEW_BRACE_HIGHLIGHTING: a->show_brace = !a->show_brace; ec_app_statusf(a, "Brace highlighting %s.", a->show_brace ? "on" : "off"); break;
     case EC_VIEW_URL_HIGHLIGHTING: a->show_url = !a->show_url; ec_app_statusf(a, "URL highlighting %s.", a->show_url ? "on" : "off"); break;
     case EC_VIEW_WORD_HIGHLIGHTING: a->show_word = !a->show_word; ec_app_statusf(a, "Word highlighting %s.", a->show_word ? "on" : "off"); break;
+    case EC_VIEW_CURSOR_INDICATOR: a->show_cursor_indicator = !a->show_cursor_indicator; ec_app_statusf(a, "Cursor indicator %s.", a->show_cursor_indicator ? "on" : "off"); break;
     case EC_VIEW_INDENT_GUIDE: a->show_indent_guide = !a->show_indent_guide; ec_app_statusf(a, "Indent guide %s.", a->show_indent_guide ? "on" : "off"); break;
     case EC_VIEW_FOLDING_USE: ec_folding_run(a, EC_FOLD_USE); break;                 /* View > Code Folding (folding.c) */
     case EC_VIEW_FOLDING_COLLAPSE: ec_folding_run(a, EC_FOLD_COLLAPSE); break;
@@ -1605,6 +1647,10 @@ bool ec_app_run(ec_app *a, int cmd) {
         break;
 
     /* ---- Window ---- */
+    case EC_WINDOW_ALWAYS_ON_TOP: case EC_WINDOW_TRAY_ICON: case EC_WINDOW_SCROLL_SYNC:
+    case EC_WINDOW_NEXT_ROW: case EC_WINDOW_PREV_ROW: case EC_FILE_PROPERTIES: case EC_FILE_LOCK_FILES:
+    case EC_EDIT_UNDO_REDO_LAST_SAVE:
+        done = ec_window_command(a, cmd); break;     /* what the window and its files are to the system (window.c) */
     case EC_WINDOW_SPLIT: ec_split_command(a); break;
     case EC_WINDOW_NEXT_PANE: case EC_WINDOW_PREV_PANE: done = ec_split_next(a); break;
     case EC_WINDOW_NEXT: if (a->count > 1) ec_app_activate(a, (a->active + 1) % a->count); break;
@@ -1972,10 +2018,12 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     /* 1. what the input hook queued */
     ec_relink(a);
     ec_run_queue(a);
+    ec_window_pending(a);
     ec_workspace_session_pending(a);
     ec_directories_pending(a);
     ec_help_pending(a);
     ec_uploads_pending(ui, a);
+    ec_tags_pending(a);
     ec_user_tools_pending(ui, a);
     ec_workspace_pending(a);
     ec_side_pending(a);
@@ -2045,6 +2093,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
                 else if (d && !d->hex) ec_editor(ui, a);
                 else if (d) ec_hex_view(ui, a);
                 else ec_no_document(ui, a);
+                ec_window_scroll(a);
                 if (!a->side_floating && a->prefs.layout.side_panel == EC_LAYOUT_SIDE_RIGHT) ec_side_panel(ui, a);
             }
             if (a->show_tabs && a->prefs.layout.document_tabs == EC_LAYOUT_TABS_BOTTOM) ec_doc_tabs(ui, a);
@@ -2061,6 +2110,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     if (a->help.open) ec_help_dialog(ui, a);
     ec_uploads_dialogs(ui, a);
     if (a->directories.open) ec_directories_dialog(ui, a);
+    if (a->tags.open || a->tags.choosing) ec_tags_dialog(ui, a);
     ec_user_tools_dialogs(ui, a);
     ec_filechanges_dialog(ui, a);
     ec_cliptext_dialogs(ui, a);
@@ -2139,6 +2189,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     const char *active_config = ec_directories_config(&a->directories);
     if (active_config) a->config_dir = ec_strdup(active_config);
     ec_user_tools_init(a);
+    ec_tags_init(a);
     ec_projects_init(a);
     ec_find_init();                                 /* the regular expression engine of the interface library */
     ec_commands_init();
@@ -2151,6 +2202,7 @@ void ec_app_init(ec_app *a, const char *config_dir) {
 
 void ec_app_free(ec_app *a) {
     ec_paste_filter_close(&a->paste_filter);
+    ec_window_free(a);                              /* the files are not held any more (Lock Files) */
     for (int i = 0; i < a->count; i++) {
         ec_view_clip_cancel(&a->docs[i].view);
         ec_view_rows_free(&a->docs[i].view);
@@ -2164,6 +2216,7 @@ void ec_app_free(ec_app *a) {
     ec_workspace_session_free(a);
     ec_user_tools_free(a);
     ec_projects_free(&a->projects);
+    ec_tags_free(&a->tags);
     ec_uploads_free(a);
     ec_browser_free(a);
     ec_suggest_free(a);

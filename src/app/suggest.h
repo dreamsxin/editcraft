@@ -22,9 +22,11 @@ bool ec_suggest_clips(struct ec_app *a, const struct ec_clip_library *library);
 enum { EC_SUGGEST_VISIBLE = 10,    /* rows of the list that show at once */
        EC_SUGGEST_GAP = 4 };        /* between two rows: the chosen row has a background of its own, which must not touch the next row's place */
 
+enum { EC_SUGGEST_TAGS = 3 };
+
 typedef struct ec_suggest {
     bool open;
-    int source;                   /* 0: the document; 1: all open files; 2: Cliptext */
+    int source;                   /* 0: the document; 1: all open files; 2: Cliptext; 3: tags */
     char **bodies;                /* Cliptext only, indexed like words */
     uint64_t serial;              /* the document the list belongs to */
     size_t start;                 /* where the part of the word before the caret begins */
@@ -42,7 +44,7 @@ typedef struct ec_suggest {
 } ec_suggest;
 
 /* Suggest from Document (all_files false) and Suggest from All Open Files. */
-void ec_suggest_command(struct ec_app *a, int all_files);
+void ec_suggest_command(struct ec_app *a, int source);
 /* A key while the list is open: true when the list took it. */
 bool ec_suggest_key(struct ec_app *a, int key);
 /* At the start of a frame: the list follows what was typed, and closes when

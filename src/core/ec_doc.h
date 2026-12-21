@@ -45,7 +45,7 @@ typedef struct ec_doc {
     char *path;           /* UTF-8, or NULL for an untitled document */
     char *name;           /* the file name without its directory, or a title */
     int untitled_no;      /* 1 for the first untitled document, 0 for a file */
-    ec_undo *undo;        /* created by the first edit */
+    ec_undo *undo;        /* created by the first edit or save point */
     ec_sel sel, step_sel; /* the selection as last reported, and the one the current step began with */
     bool sel_valid;       /* a selection has been reported */
     size_t *markers;      /* marked lines as byte offsets (the start of the line when marked), ascending; they follow their lines through edits and undo */
@@ -111,6 +111,18 @@ size_t ec_doc_fold_count(const ec_doc *d);
 size_t ec_doc_folds_get(const ec_doc *d, size_t *out, size_t cap);
 bool ec_doc_undo(ec_doc *d, ec_sel *sel);
 bool ec_doc_redo(ec_doc *d, ec_sel *sel);
+/* Undo/Redo to Last Save. Only a successful load or save establishes a
+ * point; clear/set_text discard it. Invalidate it for unsaved recovery data
+ * or an unconfirmed save, without changing the text, history or dirty flag.
+ * can_to_saved is true when the command can move or clear the dirty flag
+ * left by an ordinary undo/redo at the saved point. GONE means unavailable
+ * (including read-only, lost history or incompatible format); no fallback
+ * to the oldest remaining state. Only UNDONE/REDONE write `sel` (optional). */
+typedef enum ec_saved { EC_SAVED_ALREADY = 0, EC_SAVED_UNDONE, EC_SAVED_REDONE, EC_SAVED_GONE } ec_saved;
+void ec_doc_mark_saved(ec_doc *d);
+void ec_doc_invalidate_saved(ec_doc *d);
+bool ec_doc_can_to_saved(const ec_doc *d);
+ec_saved ec_doc_to_saved(ec_doc *d, ec_sel *sel);
 
 /* Reading. The text is not contiguous across the gap: use these, never buf. */
 char ec_doc_char(const ec_doc *d, size_t pos);

@@ -737,6 +737,142 @@ static void test_encode_text(void) {
     ec_doc_free(&d);
 }
 
+/* An unavailable point must leave even the output selection untouched. */
+static void check_saved_gone(ec_doc *d, const char *text) {
+    ec_sel sel = { SIZE_MAX, SIZE_MAX };
+    uint64_t seq = d->edit_seq;
+    bool dirty = d->modified, undo = ec_doc_can_undo(d), redo = ec_doc_can_redo(d);
+    CHECK(!ec_doc_can_to_saved(d));
+    CHECK(ec_doc_to_saved(d, &sel) == EC_SAVED_GONE);
+    CHECK(sel.anchor == SIZE_MAX && sel.caret == SIZE_MAX);
+    CHECK(d->modified == dirty && d->edit_seq == seq && same_as(d, text, strlen(text)));
+    CHECK(ec_doc_can_undo(d) == undo && ec_doc_can_redo(d) == redo);
+}
+
+static void test_to_saved(void) {
+    static const char saved[] = "one two", typed[] = "one two!?z", all[] = "one two!?z tail";
+    const size_t end = strlen(saved);
+    const char *dir = getenv("TEMP");
+    char err[200], copy[sizeof g_path + sizeof ".copy"];
+    ec_doc d;
+    ec_sel caret = {0, 0};
+    snprintf(g_path, sizeof g_path, "%s/ec_test_doc_saved.tmp", dir ? dir : ".");
+    snprintf(copy, sizeof copy, "%s.copy", g_path);
+    remove(g_path);
+    ec_doc_init(&d);
+    check_saved_gone(&d, "");
+    CHECK(!ec_doc_load(&d, g_path, err, sizeof err));
+    CHECK(ec_doc_insert(&d, 0, BYTES("one")));
+    ec_doc_break_undo(&d);
+    CHECK(ec_doc_insert(&d, d.len, BYTES(" two")) && d.modified);
+    check_saved_gone(&d, saved);
+    ec_doc_set_selection(&d, end, end);
+    CHECK(ec_doc_save(&d, g_path, err, sizeof err) && !d.modified && !ec_doc_can_to_saved(&d));
+    CHECK(ec_doc_insert(&d, d.len, BYTES("!")) && ec_doc_insert(&d, d.len, BYTES("?z")));
+    ec_doc_break_undo(&d);
+    CHECK(ec_doc_insert(&d, d.len, BYTES(" tail")) && same_as(&d, BYTES(all)));
+    CHECK(ec_doc_save_copy(&d, BYTES("copy"), copy, err, sizeof err) && d.modified);
+    ec_io_set_file_opener(mapped_open);  /* refuse these paths */
+    CHECK(!ec_doc_save(&d, g_path, err, sizeof err) && d.modified);
+    CHECK(!ec_doc_load(&d, g_path, err, sizeof err) && d.modified);
+    ec_io_set_file_opener(NULL);
+    d.read_only = true;
+    check_saved_gone(&d, all);
+    d.read_only = false;
+    CHECK(ec_doc_can_to_saved(&d) && ec_doc_to_saved(&d, &caret) == EC_SAVED_UNDONE);
+    CHECK(!d.modified && same_as(&d, BYTES(saved)) && caret.anchor == end && caret.caret == end);
+    CHECK(ec_doc_can_redo(&d) && ec_doc_can_undo(&d));
+    CHECK(ec_doc_redo(&d, NULL) && same_as(&d, BYTES(typed)) && d.modified);
+    CHECK(ec_doc_undo(&d, NULL) && same_as(&d, BYTES(saved)) && d.modified);
+    CHECK(ec_doc_can_to_saved(&d) && ec_doc_to_saved(&d, NULL) == EC_SAVED_ALREADY && !d.modified);
+    CHECK(!ec_doc_can_to_saved(&d) && ec_doc_to_saved(&d, NULL) == EC_SAVED_ALREADY);
+    CHECK(ec_doc_undo(&d, NULL) && ec_doc_undo(&d, NULL) && d.len == 0 && d.modified);
+    d.read_only = true;
+    check_saved_gone(&d, "");
+    d.read_only = false;
+    CHECK(ec_doc_to_saved(&d, &caret) == EC_SAVED_REDONE && same_as(&d, BYTES(saved)) && !d.modified);
+    CHECK(caret.anchor == end && caret.caret == end && ec_doc_can_redo(&d));
+
+    /* A fork AT the save keeps it, even with several records in one step. */
+    ec_doc_begin_step(&d);
+    CHECK(ec_doc_insert(&d, d.len, BYTES("A")) && ec_doc_insert(&d, d.len, BYTES("B")));
+    ec_doc_end_step(&d);
+    CHECK(!ec_doc_can_redo(&d) && same_as(&d, BYTES("one twoAB")));
+    CHECK(ec_doc_to_saved(&d, NULL) == EC_SAVED_UNDONE && same_as(&d, BYTES(saved)));
+    CHECK(ec_doc_redo(&d, NULL) && same_as(&d, BYTES("one twoAB")));
+    CHECK(ec_doc_save(&d, g_path, err, sizeof err));
+    CHECK(ec_doc_undo(&d, &caret) && ec_doc_to_saved(&d, &caret) == EC_SAVED_REDONE);
+    CHECK(same_as(&d, BYTES("one twoAB")) && !d.modified);
+    /* Fork BEFORE the save and reuse the same record positions. */
+    CHECK(ec_doc_undo(&d, &caret));
+    CHECK(ec_doc_insert(&d, d.len, BYTES("X")) && ec_doc_undo(&d, &caret));
+    CHECK(caret.caret == end && caret.anchor == end && d.modified);
+    check_saved_gone(&d, saved);
+    CHECK(ec_doc_redo(&d, NULL));
+    ec_doc_break_undo(&d);
+    CHECK(ec_doc_insert(&d, d.len, BYTES("Y")));
+    check_saved_gone(&d, "one twoXY");
+    /* Saving with redo records present replaces the lost point. */
+    CHECK(ec_doc_undo(&d, NULL) && ec_doc_save(&d, g_path, err, sizeof err));
+    CHECK(ec_doc_redo(&d, NULL) && ec_doc_to_saved(&d, NULL) == EC_SAVED_UNDONE);
+    CHECK(same_as(&d, BYTES("one twoX")) && !d.modified);
+    CHECK(ec_doc_undo(&d, NULL) && ec_doc_to_saved(&d, NULL) == EC_SAVED_REDONE);
+    CHECK(same_as(&d, BYTES("one twoX")) && !d.modified);
+
+    /* A load establishes a point even before the first edit. */
+    CHECK(ec_doc_load_as(&d, g_path, EC_ENC_UTF8, err, sizeof err));
+    CHECK(ec_doc_to_saved(&d, NULL) == EC_SAVED_ALREADY && !ec_doc_can_to_saved(&d));
+    CHECK(ec_doc_insert(&d, d.len, BYTES("!")));
+    d.enc = EC_ENC_UTF8_BOM;
+    check_saved_gone(&d, "one twoX!");
+    d.enc = EC_ENC_UTF8;
+    ec_eol eol = d.eol;
+    d.eol = EC_EOL_CR;
+    check_saved_gone(&d, "one twoX!");
+    d.eol = eol;
+    CHECK(ec_doc_to_saved(&d, NULL) == EC_SAVED_UNDONE && same_as(&d, BYTES("one twoX")));
+    CHECK(ec_doc_redo(&d, NULL));
+    ec_doc_invalidate_saved(&d);
+    check_saved_gone(&d, "one twoX!");
+    CHECK(ec_doc_undo(&d, NULL) && d.modified);
+    check_saved_gone(&d, "one twoX");
+
+    /* A recovered buffer can have a path and be dirty without any edits. */
+    CHECK(ec_doc_load(&d, g_path, err, sizeof err));
+    d.modified = true;
+    check_saved_gone(&d, "one twoX");
+    CHECK(ec_doc_insert(&d, d.len, BYTES("!")));
+    check_saved_gone(&d, "one twoX!");
+    CHECK(ec_doc_load(&d, g_path, err, sizeof err));
+    CHECK(ec_doc_set_text(&d, BYTES("recovered")) && d.path);
+    d.modified = true;
+    check_saved_gone(&d, "recovered");
+    CHECK(ec_doc_insert(&d, d.len, BYTES("!")));
+    check_saved_gone(&d, "recovered!");
+    ec_doc_clear(&d);
+    check_saved_gone(&d, "");
+    CHECK(ec_doc_save(&d, g_path, err, sizeof err));
+    CHECK(ec_doc_insert(&d, 0, BYTES("new")) && ec_doc_to_saved(&d, NULL) == EC_SAVED_UNDONE);
+    CHECK(!d.len && !d.modified);
+    CHECK(ec_doc_insert(&d, 0, BYTES("abc")) && ec_doc_delete(&d, strlen("ab"), strlen("c")));
+    CHECK(ec_doc_to_saved(&d, NULL) == EC_SAVED_UNDONE && !d.len && !d.modified);
+
+    /* History can restore EOL when the conversion itself was recorded. */
+    put(BYTES("a\r\nb"));
+    CHECK(ec_doc_load(&d, g_path, err, sizeof err));
+    CHECK(ec_doc_replace(&d, 0, d.len, BYTES("a\nb")));
+    ec_doc_record_eol(&d, EC_EOL_LF);
+    CHECK(ec_doc_can_to_saved(&d) && ec_doc_to_saved(&d, NULL) == EC_SAVED_UNDONE);
+    CHECK(d.eol == EC_EOL_CRLF && same_as(&d, BYTES("a\r\nb")) && !d.modified);
+    CHECK(ec_doc_redo(&d, NULL) && ec_doc_save(&d, g_path, err, sizeof err));
+    CHECK(ec_doc_undo(&d, NULL) && d.eol == EC_EOL_CRLF && d.modified);
+    CHECK(ec_doc_to_saved(&d, NULL) == EC_SAVED_REDONE && d.eol == EC_EOL_LF && !d.modified);
+    CHECK(same_as(&d, BYTES("a\nb")));
+    ec_doc_free(&d);
+    remove(g_path);
+    remove(copy);
+}
+
 int main(void) {
     ec_test_start();
     test_lines_and_eol();
@@ -753,6 +889,7 @@ int main(void) {
     test_file_opener();
     test_undo_then_edit();
     test_conversion_undo();
+    test_to_saved();
     test_encode_text();
     test_random();
     return TEST_RESULT("ec_doc");

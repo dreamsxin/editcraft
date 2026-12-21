@@ -132,7 +132,7 @@ static bool ec__collect_source(ec_app *a, ec_word_set *set) {
     return true;
 }
 
-void ec_suggest_command(ec_app *a, int all_files) {
+void ec_suggest_command(ec_app *a, int source) {
     ec_suggest *s = &a->suggest;
     ec_document *d = a->active >= 0 && a->active < a->count ? &a->docs[a->active] : NULL;
     ec_word_set set = { 0 };
@@ -152,8 +152,13 @@ void ec_suggest_command(ec_app *a, int all_files) {
     memcpy(s->prefix, part, n);
     s->prefix[n] = 0;
     free(part);
-    s->source = all_files ? 1 : 0;
-    if (!ec__collect_source(a, &set)) { ec__set_free(&set); ec_app_statusf(a, "Out of memory."); return; }
+    s->source = source;
+    bool tags_only = source == EC_SUGGEST_TAGS;
+    if (!tags_only && !ec__collect_source(a, &set)) { ec__set_free(&set); ec_app_statusf(a, "Out of memory."); return; }
+    if ((tags_only || (a->tags.config && a->tags.config->include)) && !ec_tags_words(a, ec__collect, &set, !tags_only)) {
+        ec__set_free(&set);
+        return;
+    }
     s->words = (char **)malloc((set.count ? set.count : 1) * sizeof *s->words);
     s->shown = (int *)malloc((set.count ? set.count : 1) * sizeof *s->shown);
     if (!s->words || !s->shown) {
@@ -173,7 +178,8 @@ void ec_suggest_command(ec_app *a, int all_files) {
     s->serial = d->serial;
     ec__filter(s);
     if (!s->shown_count) {
-        if (s->prefix[0]) ec_app_statusf(a, "No word in %s begins with \"%s\".", s->source ? "the open files" : "the document", s->prefix);
+        if (tags_only) ec_app_statusf(a, "No matching symbol in the current tag category.");
+        else if (s->prefix[0]) ec_app_statusf(a, "No word in %s begins with \"%s\".", s->source ? "the open files" : "the document", s->prefix);
         else ec_app_statusf(a, "%s has no word to suggest.", s->source ? "The open files" : "The document");
         ec_suggest_close(a);
         return;

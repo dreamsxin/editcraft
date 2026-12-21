@@ -34,6 +34,10 @@ static bool ec_can_run(ec_app *a, int cmd) {
         }
     }
     switch (cmd) {
+    case EC_WINDOW_ALWAYS_ON_TOP: case EC_WINDOW_TRAY_ICON: case EC_WINDOW_SCROLL_SYNC:
+    case EC_WINDOW_NEXT_ROW: case EC_WINDOW_PREV_ROW: case EC_FILE_PROPERTIES: case EC_FILE_LOCK_FILES:
+    case EC_EDIT_UNDO_REDO_LAST_SAVE:
+        return ec_window_can_run(a, cmd);
     case EC_VIEW_CLIPTEXT_WINDOW: case EC_VIEW_GO_CLIPTEXT_LIST: case EC_VIEW_DIRECTORY_WINDOW: case EC_VIEW_GO_SIDE_PANEL:
     case EC_VIEW_GO_DRIVE_LIST: case EC_VIEW_GO_CUSTOM_FILTER:
     case EC_VIEW_FUNCTION_LIST: case EC_SEARCH_GO_FUNCTION_LIST:
@@ -56,6 +60,9 @@ static bool ec_can_run(ec_app *a, int cmd) {
     case EC_EDIT_COPY_URL: return doc;
     case EC_EDIT_COPY: return doc && (sel || !a->copy_on_selection_only);
     case EC_EDIT_INSERT_PAGE_BREAK: return doc && !ro;
+    case EC_SEARCH_CTAGS_DEFINITION: return doc && !d->hex && !a->print.preview;
+    case EC_SEARCH_CTAGS_CONFIGURE: case EC_SEARCH_CTAGS_CATEGORY: case EC_SEARCH_CTAGS_RUN: return a->tags.config != NULL;
+    case EC_EDIT_SUGGEST_TAGS: case EC_EDIT_SUGGEST_CTAGS:
     case EC_EDIT_SUGGEST_CLIPTEXT: case EC_EDIT_SUGGEST_DOCUMENT: case EC_EDIT_SUGGEST_OPEN_FILES: return doc && !ro;
     case EC_EDIT_QUICK_INSERT: return true;
     case EC_DOC_AUTO_COMPLETION: return doc;
@@ -187,6 +194,8 @@ static bool ec_is_on(ec_app *a, int cmd) {
     case EC_VIEW_WS_ALL: return a->show_ws_tabs && a->show_ws_spaces && a->show_ws_break;
     case EC_VIEW_FULL_SCREEN: return a->full_screen_on;
     case EC_VIEW_PRINTER_MIRROR: return a->prefs.print.mirror;
+    case EC_WINDOW_ALWAYS_ON_TOP: case EC_WINDOW_TRAY_ICON: case EC_WINDOW_SCROLL_SYNC:
+    case EC_FILE_LOCK_FILES: case EC_VIEW_CURSOR_INDICATOR: return ec_window_is_on(a, cmd);
     default: break;
     }
     if (!d) return false;
@@ -395,6 +404,7 @@ void ec_project_tab_menu(cui_ctx *ui, ec_app *a) {
 
 void ec_doc_tabs(cui_ctx *ui, ec_app *a) {
     if (!ec_layout_tabs_native(&a->prefs.layout)) { ec_layout_tabs(ui, a); return; }
+    a->tab_rows.count = 0;                          /* the interface library's strip is one row: no row to go to */
     static cui_doc_tab tabs[EC_TABS_MAX];
     static char titles[EC_TABS_MAX][EC_PATH_MAX + 32];
     int count = a->count < EC_TABS_MAX ? a->count : EC_TABS_MAX, selected = a->active < 0 ? 0 : a->active;

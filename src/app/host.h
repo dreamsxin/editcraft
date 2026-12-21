@@ -100,6 +100,36 @@ bool ec_host_stamp_time(ec_host_stamp stamp, int fields[6]);
 bool ec_host_can_full_screen(void);
 void ec_host_full_screen(void *window, bool on);
 
+/* ---- the window and its files (Window > Others, File > Others) ---- */
+
+/* Window > Others > Always on Top: the window stays above the other
+ * programs' windows. Not every system can be asked: ask first. `window` is
+ * what cui_app_native_window gives. False when it could not be done. */
+bool ec_host_can_stay_on_top(void);
+bool ec_host_stay_on_top(void *window, bool on);
+
+/* Window > Others > Minimize as Tray Icon. Call on the window's UI thread.
+ * On: hide the window only after adding its icon. Clicking the icon or
+ * switching off restores the window and releases the tray resources.
+ * ec_host_tray(NULL, false) releases them at shutdown without restoring the
+ * window. False on failure or where the notification area is unsupported. */
+bool ec_host_can_tray(void);
+bool ec_host_tray(void *window, bool on);
+
+/* File > Others > Properties: ask the system to show the file's property
+ * sheet. False if the request failed or the system has no such sheet. */
+bool ec_host_file_properties(void *window, const char *path);
+
+/* File > Others > Lock Files: NULL on failure or for non-regular files.
+ * Windows permits shared reading and denies write and delete sharing.
+ * POSIX uses a non-blocking exclusive advisory flock on the open file.
+ * Other programs can still write, rename or unlink it without taking a
+ * lock. The descriptor is closed on exec. Release before replacing the
+ * file and lock the new file afterwards. ec_host_unlock accepts NULL. */
+typedef struct ec_host_lock ec_host_lock;
+ec_host_lock *ec_host_lock_file(const char *path);
+void ec_host_unlock(ec_host_lock *lock);
+
 /* Opens a URL or an e-mail address with the program the system keeps for it
  * (Search > Go to URL, Ctrl+double-click). False when that could not be
  * started. */

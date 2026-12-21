@@ -17,6 +17,10 @@
  * File0=src/main.c
  * Dir1=third party
  *
+ * Version 2 adds one mandatory TagCategory= record between ToolGroup and
+ * Items in every section. Its value is a literal Ctags category name (empty
+ * for none), even if not configured locally. Save v1 when all are empty.
+ *
  * Project sections and File/Dir keys use consecutive zero-based indices.
  * Active is a project index. Flags are 0 or 1. Description and Base may
  * be empty. ToolGroup is -1 (none) or 0..9. Project names are unique ignoring
@@ -40,6 +44,7 @@ typedef struct ec_project {
     char name[128], base[EC_PATH_MAX];
     bool show_title, auto_load;
     int tool_group;
+    char tag_category[128];            /* empty for no Ctags association */
     ec_project_item *items;
     int count;
 } ec_project;

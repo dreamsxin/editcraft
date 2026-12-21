@@ -15,8 +15,22 @@ static void test_project_store(void) {
     static const char foreign[] = "[Other Program]\r\nName=留住 = this\r\n";
     static const char project_sample[] = "[EditCraft Projects]\r\nVersion=1\r\nDescription=Sample\r\nCount=1\r\nActive=0\r\n"
                                  "[Project 0]\r\nName=First\r\nBase=\r\nShowTitle=1\r\nAutoLoad=0\r\nToolGroup=0\r\nItems=0\r\n";
+    static const char saved_v1[] = "[EditCraft Projects]\nVersion=1\nDescription=Sample\nCount=1\nActive=0\n"
+                                   "[Project 0]\nName=First\nBase=\nShowTitle=1\nAutoLoad=0\nToolGroup=0\nItems=0\n";
+    static const char saved_v2[] = "[EditCraft Projects]\nVersion=2\nDescription=Sample\nCount=2\nActive=0\n"
+                                   "[Project 0]\nName=First\nBase=\nShowTitle=1\nAutoLoad=0\nToolGroup=0\nTagCategory=\nItems=0\n"
+                                   "[Project 1]\nName=Second\nBase=\nShowTitle=1\nAutoLoad=0\nToolGroup=0\n"
+                                   "TagCategory=库 = C;#\nItems=1\nFile0=main.c\n";
     static const char *const invalid[] = {
         "", "[EditCraft Projects]\nVersion=2\n", "[EditCraft Projects]\nVersion=1\nDescription=\nCount=1\nActive=0\n",
+        "[EditCraft Projects]\nVersion=3\nDescription=\nCount=1\nActive=0\n[Project 0]\nName=First\nBase=\n"
+        "ShowTitle=1\nAutoLoad=1\nToolGroup=-1\nTagCategory=Other\nItems=0\n",
+        "[EditCraft Projects]\nVersion=1\nDescription=\nCount=1\nActive=0\n[Project 0]\nName=First\nBase=\n"
+        "ShowTitle=1\nAutoLoad=1\nToolGroup=-1\nTagCategory=Other\nItems=0\n",
+        "[EditCraft Projects]\nVersion=2\nDescription=\nCount=1\nActive=0\n[Project 0]\nName=First\nBase=\n"
+        "ShowTitle=1\nAutoLoad=1\nToolGroup=-1\nItems=0\n",
+        "[EditCraft Projects]\nVersion=2\nDescription=\nCount=1\nActive=0\n[Project 0]\nName=First\nBase=\n"
+        "ShowTitle=1\nAutoLoad=1\nToolGroup=-1\nTagCategory=Other\nFuture=keep\nItems=0\n",
         "[EditCraft Projects]\nVersion=1\nDescription=\nCount=1\nActive=0\n[Project 0]\nName=Same\nBase=\n"
         "ShowTitle=1\nAutoLoad=1\nToolGroup=-1\nItems=2\nFile0=dup\nDir1=dup\n",
         "[EditCraft Projects]\nVersion=1\nDescription=\nCount=1\nActive=0\n[Project 0]\nName=First\nBase=\n"
@@ -112,7 +126,31 @@ static void test_project_store(void) {
     CHECK(ec_host_publish(path, temp, project_sample, sizeof project_sample - 1, true));
     CHECK(ec_project_book_load(&book, book.path, false, error, sizeof error));
     CHECK(book.count == 1 && book.projects[0].tool_group == 0 && !strcmp(book.projects[0].name, "First"));
+    if (book.count != 1) goto done;
+    CHECK(!book.projects[0].tag_category[0]);
     CHECK(ec_project_book_save(&book, error, sizeof error));
+    CHECK(project_store_bytes(path, saved_v1, sizeof saved_v1 - 1));
+
+    /* Only the second project keeps the association. The first still needs
+     * an empty record in v2. Unknown names survive without a tags config. */
+    static const char category[] = "库 = C;#";
+    memcpy(book.projects[0].tag_category, category, sizeof category);
+    CHECK(ec_project_book_add(&book, "Second", 0));
+    if (book.count != 2) goto done;
+    book.projects[0].tag_category[0] = 0;
+    CHECK(!strcmp(book.projects[1].tag_category, category));
+    CHECK(ec_project_item_add(&book.projects[1], "main.c", false));
+    CHECK(ec_project_book_save(&book, error, sizeof error));
+    CHECK(project_store_bytes(path, saved_v2, sizeof saved_v2 - 1));
+    CHECK(ec_project_book_load(&other, path, false, error, sizeof error));
+    CHECK(other.count == 2 && other.active == 0);
+    if (other.count != 2) goto done;
+    CHECK(!other.projects[0].tag_category[0] && !strcmp(other.projects[1].tag_category, category));
+    CHECK(ec_project_book_save(&other, error, sizeof error));
+    CHECK(project_store_bytes(path, saved_v2, sizeof saved_v2 - 1));
+    memcpy(other.projects[1].tag_category, "bad\nname", sizeof "bad\nname");
+    CHECK(!ec_project_book_save(&other, error, sizeof error) && error[0]);
+    CHECK(project_store_bytes(path, saved_v2, sizeof saved_v2 - 1));
 done:
     ec_project_book_free(&book);
     ec_project_book_free(&other);

@@ -189,6 +189,10 @@ void ec_view_ensure_visible(ec_view *v);
 void ec_view_scroll_lines(ec_view *v, int lines);
 void ec_view_scroll_to_line(ec_view *v, size_t line);
 void ec_view_scroll_x(ec_view *v, int px);
+/* The view shows `line` from its row `row`, with `px` scrolled off the left,
+ * as far as the document goes (Window > Others > Scroll Sync: the other
+ * documents take the place of the one that was scrolled). */
+void ec_view_scroll_to(ec_view *v, size_t line, size_t row, int px);
 void ec_view_center(ec_view *v);
 
 /* Editing. Each is one undo step. */
@@ -215,6 +219,9 @@ bool ec_view_transpose(ec_view *v);
 bool ec_view_change_case(ec_view *v, int mode);
 bool ec_view_undo(ec_view *v);
 bool ec_view_redo(ec_view *v);
+/* Undo/Redo to Last Save (Edit > Clipboard): ec_doc_to_saved, with the view
+ * put as undo and redo put it (one selection, no column or word selection). */
+ec_saved ec_view_to_saved(ec_view *v);
 
 /* the lines a selection covers (the caret's line without one); a selection
  * that ends at the start of a line does not include it */

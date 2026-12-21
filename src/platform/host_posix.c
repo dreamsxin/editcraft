@@ -13,6 +13,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -67,6 +68,44 @@ bool ec_host_replace(const char *from, const char *to) { return rename(from, to)
  * interface library's X11 or Wayland backend. */
 bool ec_host_can_full_screen(void) { return false; }
 void ec_host_full_screen(void *window, bool on) { (void)window; (void)on; }
+
+/* The window is the interface library's on this system (X11, Wayland, Cocoa):
+ * staying on top, the notification area and the property sheet are not
+ * reached from here. Lock Files is an advisory flock: it keeps out the
+ * programs that ask about locks, not the others. */
+bool ec_host_can_stay_on_top(void) { return false; }
+bool ec_host_stay_on_top(void *window, bool on) { (void)window; (void)on; return false; }
+bool ec_host_can_tray(void) { return false; }
+bool ec_host_tray(void *window, bool on) { (void)window; (void)on; return false; }
+bool ec_host_file_properties(void *window, const char *path) { (void)window; (void)path; return false; }
+
+struct ec_host_lock { int fd; };
+
+ec_host_lock *ec_host_lock_file(const char *path) {
+    struct stat st;
+    ec_host_lock *lock;
+    int fd;
+    /* Avoid opening devices. Check the actual descriptor too: a FIFO could
+     * replace the file between stat and open, so even open must not wait. */
+    if (!path || !*path || stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return NULL;
+    fd = open(path, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return NULL;
+    }
+    lock = malloc(sizeof *lock);
+    if (!lock) { close(fd); return NULL; }
+    lock->fd = fd;
+    return lock;
+}
+
+void ec_host_unlock(ec_host_lock *lock) {
+    if (!lock) return;
+    flock(lock->fd, LOCK_UN);
+    close(lock->fd);
+    free(lock);
+}
 
 bool ec_host_exists(const char *path) { return access(path, F_OK) == 0; }
 bool ec_host_rename(const char *from, const char *to) {

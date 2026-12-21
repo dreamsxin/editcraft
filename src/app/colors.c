@@ -15,7 +15,7 @@
 
 static const char *const ec_color_areas[EC_COLOR_AREA_COUNT] = {
     "Text", "Embedded script", "Active line", "Text selection",
-    "Line number", "Ruler", "Output window", "Marked line"
+    "Line number", "Ruler", "Output window", "Marked line", "Cursor indicator"
 };
 static const char *const ec_palettes[] = { "Light", "Dark" };
 
@@ -365,11 +365,13 @@ void ec_colors_page_pending(ec_colors_page *page, ec_colors *draft, cui_app *win
 static void ec_colors_preview_defaults(cui_ctx *ui, ec_colors_page *page, cui_theme_mode mode) {
     static const cui_token foregrounds[EC_COLOR_AREA_COUNT] = {
         CUI_TOKEN_FOREGROUND, CUI_TOKEN_INFO, CUI_TOKEN_FOREGROUND, CUI_TOKEN_FOREGROUND,
-        CUI_TOKEN_TEXT_MUTED, CUI_TOKEN_BORDER_STRONG, CUI_TOKEN_FOREGROUND, CUI_TOKEN_FOREGROUND
+        CUI_TOKEN_TEXT_MUTED, CUI_TOKEN_BORDER_STRONG, CUI_TOKEN_FOREGROUND, CUI_TOKEN_FOREGROUND,
+        CUI_TOKEN_DANGER
     };
     static const cui_token backgrounds[EC_COLOR_AREA_COUNT] = {
         CUI_TOKEN_BACKGROUND, CUI_TOKEN_BACKGROUND, CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_ACCENT_SUBTLE,
-        CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_SURFACE_RAISED, CUI_TOKEN_BACKGROUND
+        CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_SURFACE_RAISED, CUI_TOKEN_BACKGROUND,
+        CUI_TOKEN_BACKGROUND
     };
     cui_accent accent = cui_get_accent(ui);
     if (page->preview_cached && page->preview_mode == mode && page->preview_accent == accent) return;
@@ -427,7 +429,7 @@ void ec_colors_page_draw(cui_ctx *ui, ec_colors_page *page, ec_colors *draft) {
         }
         cui_column(ui, .gap = 3) {
             cui_label(ui, "Background");
-            cui_disabled_scope(ui, use_default) {
+            cui_disabled_scope(ui, use_default || area == EC_COLOR_CURSOR_INDICATOR) {
                 if (cui_color_picker(ui, "Background", &pair.background)) {
                     entry->background = ec_colors_rgb(pair.background);
                     entry->has_background = true;

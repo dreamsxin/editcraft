@@ -343,6 +343,7 @@ void ec_layout_tabs(cui_ctx *ui, ec_app *a) {
     s->last_active = active_serial;
     s->last_start = last_start;
     s->last_width = width;
+    ec_window_tabs_laid_out(a, rows, row_ends, page_start, page_end);   /* Window > Others > Next Document Row goes by them */
     if (drag_from >= 0) {
         float dx = mouse.x - s->drag_start.x, dy = mouse.y - s->drag_start.y;
         if (dx * dx + dy * dy > 25) s->dragging = true;
