@@ -123,6 +123,8 @@ add_library(editcraft_app STATIC
     src/platform/git_host.c
     src/app/compare.c
     src/app/compare_sources.c
+    src/app/compare_preview.c
+    src/app/large_diff.c
     src/app/compare_map.c
     src/app/diff.c
     src/app/toolbar.c
@@ -198,6 +200,9 @@ if(EC_BUILD_TESTS)
         add_executable(test_diff tests/test_diff.c)
         target_link_libraries(test_diff PRIVATE editcraft_app ec_warnings)
         add_test(NAME diff COMMAND test_diff)
+        add_executable(test_large_diff tests/test_large_diff.c)
+        target_link_libraries(test_large_diff PRIVATE editcraft_app ec_warnings)
+        add_test(NAME large_diff COMMAND test_large_diff)
         add_executable(test_compare_map tests/test_compare_map.c)
         target_link_libraries(test_compare_map PRIVATE editcraft_app ec_warnings)
         add_test(NAME compare_map COMMAND test_compare_map)

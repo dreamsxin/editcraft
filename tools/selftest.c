@@ -3604,6 +3604,7 @@ static void test_exit(void) {
 #include "selftest_compare_entry.h"
 #include "selftest_compare_tabs.h"
 #include "selftest_compare_sources.h"
+#include "selftest_compare_large.h"
 #include "selftest_search_web.h"
 #include "selftest_context_help.h"
 #include "selftest_toolbar.h"
@@ -3762,6 +3763,7 @@ int main(int argc, char **argv) {
     test_compare_entry();
     test_compare_tabs();
     test_compare_sources();
+    test_compare_large();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

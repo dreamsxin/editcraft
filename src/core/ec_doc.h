@@ -156,6 +156,12 @@ bool ec_doc_load(ec_doc *d, const char *path, char *err, size_t err_cap);
  * guess would say (EC_ENC_SYSTEM: through the registered converter). The
  * document is not changed when the file cannot be read that way. */
 bool ec_doc_load_as(ec_doc *d, const char *path, ec_enc enc, char *err, size_t err_cap);
+/* Optional budgets for read-only consumers. Count logical lines without the
+ * empty row after a final terminator. A rejected input leaves d untouched. */
+typedef struct ec_load_limits {
+    size_t file_bytes, text_bytes, lines;
+} ec_load_limits;
+bool ec_doc_load_limited(ec_doc *d, const char *path, ec_enc enc, const ec_load_limits *limits, char *err, size_t err_cap);
 /* Save Copy As: `text` written to `path` in the document's encoding. The
  * document keeps its path, its name and its modified state. */
 bool ec_doc_save_copy(ec_doc *d, const char *text, size_t len, const char *path, char *err, size_t err_cap);

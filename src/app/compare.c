@@ -28,6 +28,9 @@ static const char *ec_compare_snapshot(const ec_doc *d, char **out) {
 }
 
 static void ec_compare_clear(ec_compare *c) {
+    ec_large_free(&c->large);
+    c->mode = EC_COMPARE_NORMAL;
+    c->preview = (ec_compare_preview){0};
     ec_diff_free(&c->data);
     c->text[0] = c->text[1] = NULL;
     c->error = NULL;
@@ -121,7 +124,7 @@ static bool can_undo(ec_app *a, const ec_document *d) {
 /* Filtered rows can omit source lines. Check both at the buttons and again
  * at execution, and never use a hunk the viewer did not report. */
 static bool copyable(const ec_compare *c) {
-    return !ec_diff_filtered(&c->rules) && !c->rules_pending && !c->align_pending && !c->data.stats.approximate && !c->result.approximate &&
+    return c->mode == EC_COMPARE_NORMAL && !ec_diff_filtered(&c->rules) && !c->rules_pending && !c->align_pending && !c->data.stats.approximate && !c->result.approximate &&
            c->data.count == c->result.changes && c->current >= 0 && c->current < c->data.count;
 }
 
@@ -185,6 +188,64 @@ static int compare_relocate(const ec_compare *c, const ec_diff_data *next) {
         if (start >= pos || !gap) break;
     }
     return best;
+}
+
+/* Do not feed oversized inputs to the normal viewer: it draws only the
+ * first 1,024 bytes per line, even when it has compared the rest. */
+static const char *large_reason(const ec_doc *doc) {
+    if (doc->len > EC_COMPARE_BYTES) return "The text exceeds 1 MiB.";
+    size_t lines = compare_lines(doc);
+    if (lines > EC_COMPARE_LINES) return "The text exceeds 10,000 lines.";
+    for (size_t row = 0; row < lines; row++) {
+        size_t bytes = ec_doc_line_end(doc, row) - ec_doc_line_start(doc, row);
+        if (bytes > 1024 && bytes - ec_doc_line_term(doc, row) > 1024) return "A line exceeds 1,024 bytes.";
+    }
+    return NULL;
+}
+
+static bool offer_large(ec_compare *c, ec_document *docs[2]) {
+    const char *reason = large_reason(&docs[0]->doc);
+    if (!reason) reason = large_reason(&docs[1]->doc);
+    if (!reason) return false;
+    ec_compare_clear(c);
+    clear_alignment(c);
+    c->rules_open = c->rules_pending = false;
+    c->pending = false;
+    c->current = 0;
+    c->undo_serial = 0;
+    c->mode = EC_COMPARE_OFFER;
+    c->error = reason;
+    for (int i = 0; i < 2; i++) {
+        const ec_doc *doc = &docs[i]->doc;
+        c->seq[i] = doc->edit_seq;
+        if (doc->len > EC_LARGE_BYTES || compare_lines(doc) > EC_LARGE_LINES) {
+            c->mode = EC_COMPARE_FAILED;
+            c->error = "Large comparison supports up to 16 MiB and 250,000 lines per side.";
+        }
+    }
+    return true;
+}
+
+static void step_large(ec_compare *c, const ec_doc *left, const ec_doc *right) {
+    if (c->mode == EC_COMPARE_CANCEL) {
+        ec_large_free(&c->large);
+        c->mode = EC_COMPARE_STOPPED;
+        return;
+    }
+    if (c->mode == EC_COMPARE_START) {
+        ec_large_free(&c->large);
+        c->preview = (ec_compare_preview){0};
+        c->current = 0;
+        c->error = NULL;
+        ec_large_start(&c->large, left, right, c->rules.ignore_eol);
+        c->mode = EC_COMPARE_RUNNING;
+    } else if (c->mode == EC_COMPARE_RUNNING) {
+        ec_large_step(&c->large, left, right);
+    } else return;
+    if (c->large.done) {
+        c->error = c->large.error;
+        c->mode = c->error ? EC_COMPARE_FAILED : EC_COMPARE_READY;
+    }
 }
 
 static void compare_refresh(ec_compare *c, ec_document *docs[2]) {
@@ -277,6 +338,11 @@ void ec_compare_pending(ec_app *a) {
         clear_alignment(c);
         c->pending = true;
     }
+    if (c->pending && offer_large(c, docs)) return;
+    if (!c->pending && c->mode != EC_COMPARE_NORMAL) {
+        step_large(c, &docs[0]->doc, &docs[1]->doc);
+        return;
+    }
     if (c->pending || c->rules_pending || c->align_pending) compare_refresh(c, docs);
 }
 
@@ -344,9 +410,50 @@ static void compare_summary(cui_ctx *ui, const ec_compare *c) {
     cui_text(ui, summary, .font = CUI_FONT_MEDIUM, .color = CUI_COLOR_WARNING, .nowrap = true, .width = CUI_FILL);
 }
 
+static void large_content(cui_ctx *ui, ec_app *a, const ec_doc *left, const ec_doc *right) {
+    ec_compare *c = &a->compare;
+    if (c->mode == EC_COMPARE_RUNNING || c->mode == EC_COMPARE_CANCEL) {
+        cui_progress(ui, c->large.progress, .label = "Comparing all lines", .show_value = true, .width = CUI_FILL);
+        cui_secondary(ui, "Read-only. Cancelling discards the incomplete comparison.");
+        return;
+    }
+    if (c->mode != EC_COMPARE_READY) {
+        if (c->mode == EC_COMPARE_FAILED) {
+            cui_text(ui, c->error, .color = CUI_COLOR_DANGER);
+            return;
+        }
+        cui_heading(ui, c->mode == EC_COMPARE_STOPPED ? "Comparison cancelled" : "Large file comparison", 3);
+        if (c->error) cui_text(ui, c->error, .color = CUI_COLOR_WARNING);
+        cui_text(ui, "Compare all lines in read-only mode. Change boundaries may be approximate. Long lines are shown in sections.");
+        cui_secondary(ui, "Up to 16 MiB and 250,000 lines per side. Only Ignore EOL applies; other rules and merging are unavailable.");
+        cui_checkbox(ui, "Ignore EOL", &c->rules.ignore_eol);
+        return;
+    }
+    ec_diff_data *data = &c->large.data;
+    cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER, .width = CUI_FILL) {
+        if (cui_button(ui, "Previous", .size = CUI_SIZE_SM, .disabled = c->current <= 0)) c->current--;
+        if (cui_button(ui, "Next", .size = CUI_SIZE_SM, .disabled = c->current + 1 >= data->count)) c->current++;
+        if (cui_checkbox(ui, "Ignore EOL", &c->rules.ignore_eol)) c->mode = EC_COMPARE_START;
+        if (data->count) cui_textf(ui, "Change %d of %d    +%d  -%d", c->current + 1, data->count, data->stats.added, data->stats.removed);
+    }
+    if (c->mode == EC_COMPARE_START) return;
+    cui_text(ui, data->stats.approximate ? "Read-only preview. Approximate blocks. Content filters and merge are off."
+                                        : "Read-only preview. All lines compared without content filters.",
+             .color = data->stats.approximate ? CUI_COLOR_WARNING : CUI_COLOR_TEXT_SECONDARY,
+             .width = CUI_FILL, .nowrap = true);
+    float height = fmaxf(84, cui_viewport_size(ui).y - 346 - (c->sources.error[0] ? 38 : 0));
+    ec_compare_preview_draw(ui, &c->preview, left, right, data, &c->current, height);
+}
+
 static void ec_compare_content(cui_ctx *ui, ec_app *a) {
     ec_compare *c = &a->compare;
-    if (!ec_compare_header(ui, a)) return;
+    bool valid = ec_compare_header(ui, a);
+    if (c->pending) return;
+    if (c->mode != EC_COMPARE_NORMAL) {
+        large_content(ui, a, &ec_compare_side(a, 0)->doc, &ec_compare_side(a, 1)->doc);
+        return;
+    }
+    if (!valid) return;
     cui_vec2 viewport = cui_viewport_size(ui);
     bool narrow = viewport.x < 880;
     ec_document *left = ec_compare_side(a, 0), *right = ec_compare_side(a, 1);
@@ -509,7 +616,10 @@ void ec_compare_dialog(cui_ctx *ui, ec_app *a) {
         : page ? "Only Ignore EOL allows copying. Other rules show simplified text without changing either tab."
         : NULL;
     bool *open = choose ? &s->choosing : align ? &c->align_open : page ? &c->rules_open : &c->open;
-    float width = choose ? 760 : page || align ? 640 : cui_viewport_size(ui).x - 32;
+    bool large = c->mode != EC_COMPARE_NORMAL;
+    bool running = c->mode == EC_COMPARE_RUNNING || c->mode == EC_COMPARE_CANCEL;
+    bool compact = large && c->mode != EC_COMPARE_READY;
+    float width = choose ? 760 : page || align ? 640 : compact ? fminf(960, cui_viewport_size(ui).x - 32) : cui_viewport_size(ui).x - 32;
     cui_dialog(ui, "Compare Files", open, .width = width, .description = description) {
         cui_push_id_int(ui, (int)c->generation);
         if (choose) ec_compare_choose_page(ui, a);
@@ -517,7 +627,19 @@ void ec_compare_dialog(cui_ctx *ui, ec_app *a) {
         else if (page) compare_rules_page(ui, c);
         else {
             ec_compare_content(ui, a);
-            cui_dialog_footer(ui) {
+            if (large) {
+                cui_dialog_footer(ui) {
+                    if (running) {
+                        if (cui_button(ui, "Cancel", .variant = CUI_BUTTON_PRIMARY)) c->mode = EC_COMPARE_CANCEL;
+                    } else {
+                        if (cui_button(ui, "Files...")) ec_compare_choose(c);
+                        if (disk && cui_button(ui, "Reload")) s->reload = true;
+                        if (cui_button(ui, "Close")) c->open = false;
+                        if ((c->mode == EC_COMPARE_OFFER || c->mode == EC_COMPARE_STOPPED) &&
+                            cui_button(ui, "Compare Read-Only", .variant = CUI_BUTTON_PRIMARY)) c->mode = EC_COMPARE_START;
+                    }
+                }
+            } else cui_dialog_footer(ui) {
                 if (cui_button(ui, "Files...", .size = CUI_SIZE_SM)) ec_compare_choose(c);
                 if (disk && cui_button(ui, "Reload", .size = CUI_SIZE_SM)) s->reload = true;
                 if (!filtered && s->disk[0] && cui_button(ui, "Open Left", .size = CUI_SIZE_SM)) s->edit = 1;
@@ -541,9 +663,9 @@ void ec_compare_dialog(cui_ctx *ui, ec_app *a) {
     }
     if (choose && !s->choosing) {
         s->error[0] = 0;
-        if (!c->text[0] && !c->error) c->open = false;
+        if (!large && !c->text[0] && !c->error) c->open = false;
     }
     if (!c->open) ec_compare_free(a);
-    else if (c->pending || c->action || c->rules_pending || c->align_pending || align != c->align_open || page != c->rules_open ||
+    else if (running || c->mode == EC_COMPARE_START || c->pending || c->action || c->rules_pending || c->align_pending || align != c->align_open || page != c->rules_open ||
              choose != s->choosing || s->browse || s->apply || s->edit || s->reload) cui_request_wakeup(ui, 0);
 }

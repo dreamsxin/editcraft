@@ -82,27 +82,26 @@ static const char *load_disk(ec_document **out, const char *path, char *error, s
     if (!*path) return "Choose an open tab or enter a file path.";
     if (!ec_host_file_stamp(path, &stamp)) return "Choose an existing regular file.";
     /* A BOM and UTF-16 code units can require more bytes than the UTF-8 buffer. */
-    if (stamp.size > 2 * EC_COMPARE_BYTES + 3) return "The file exceeds the comparison limit.";
+    const ec_load_limits limits = { 2 * EC_LARGE_BYTES + 3, EC_LARGE_BYTES, EC_LARGE_LINES };
+    if (stamp.size > limits.file_bytes) return "The file exceeds the large comparison limit (32 MiB + BOM).";
     ec_document *d = calloc(1, sizeof *d);
     if (!d) return "Not enough memory to load the file.";
     *out = d;
     ec_doc_init(&d->doc);
-    if (!ec_app_load_file(&d->doc, path, (ec_enc)-1, error, cap)) return *error ? error : "Cannot load this file.";
+    if (!ec_app_load_limited(&d->doc, path, (ec_enc)-1, &limits, error, cap))
+        return *error ? error : "Cannot load this file.";
     d->doc.read_only = true;
     d->stamp = stamp;
     d->has_stamp = true;
     ec_host_stamp after;
     if (!ec_host_file_stamp(path, &after) || after.written != stamp.written || after.size != stamp.size)
         return "The file changed while loading. Try again.";
-    if (d->doc.len > EC_COMPARE_BYTES) return "The decoded text exceeds 1 MiB.";
-    if (ec_doc_line_count(&d->doc) > EC_COMPARE_LINES + 1) return "The text exceeds 10,000 lines.";
-    for (size_t row = 0; row < ec_doc_line_count(&d->doc); row++) {
-        size_t start = ec_doc_line_start(&d->doc, row);
-        size_t end = ec_doc_line_end(&d->doc, row) - ec_doc_line_term(&d->doc, row);
-        if (row == EC_COMPARE_LINES && start < d->doc.len) return "The text exceeds 10,000 lines.";
-        if (end - start > 1024) return "A line exceeds the viewer's 1,024-byte limit.";
-        for (size_t p = start; p < end; p++) if (!ec_doc_char(&d->doc, p)) return "The text contains a NUL byte.";
-    }
+    /* A newly loaded buffer has no edits. Check both sides of the gap before
+     * publishing either source, even if the preview will be read-only. */
+    const ec_doc *doc = &d->doc;
+    if ((doc->gap_pos && memchr(doc->buf, 0, doc->gap_pos)) ||
+        (doc->gap_pos < doc->len && memchr(doc->buf + doc->gap_pos + doc->gap_len, 0, doc->len - doc->gap_pos)))
+        return "The text contains a NUL byte.";
     return NULL;
 }
 
@@ -346,6 +345,6 @@ bool ec_compare_header(cui_ctx *ui, ec_app *a) {
         source_header(ui, a, 1, right);
     }
     if (s->error[0]) cui_text(ui, s->error, .color = CUI_COLOR_DANGER, .nowrap = true, .width = CUI_FILL);
-    if (c->error) cui_text(ui, c->error, .color = CUI_COLOR_DANGER);
+    if (c->error && c->mode == EC_COMPARE_NORMAL) cui_text(ui, c->error, .color = CUI_COLOR_DANGER);
     return !c->pending && !c->error;
 }

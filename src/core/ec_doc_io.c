@@ -175,6 +175,23 @@ bool ec_doc_load(ec_doc *d, const char *path, char *err, size_t err_cap) {
 /* Reload As: the file read again as `enc` (EC_ENC_SYSTEM: through the
  * registered converter), whatever a byte order mark or a guess would say. */
 bool ec_doc_load_as(ec_doc *d, const char *path, ec_enc enc, char *err, size_t err_cap) {
+    return ec_doc_load_limited(d, path, enc, NULL, err, err_cap);
+}
+
+/* Check before allocating a line index: even a small input made of newlines
+ * can otherwise require many times the file size in offsets. */
+static bool ec__within_limits(const char *text, size_t n, const ec_load_limits *limits, char *err, size_t cap) {
+    if (n > limits->text_bytes) { ec__err(err, cap, "The decoded text exceeds the byte limit."); return false; }
+    size_t lines = 0;
+    for (size_t i = 0; i < n;) {
+        if (++lines > limits->lines) { ec__err(err, cap, "The text exceeds the line limit."); return false; }
+        while (i < n && text[i] != '\r' && text[i] != '\n') i++;
+        if (i < n && text[i++] == '\r' && i < n && text[i] == '\n') i++;
+    }
+    return true;
+}
+
+bool ec_doc_load_limited(ec_doc *d, const char *path, ec_enc enc, const ec_load_limits *limits, char *err, size_t err_cap) {
     ec__err(err, err_cap, "");
     FILE *f = ec__open(path, "rb");
     if (!f) { ec__err(err, err_cap, "The file could not be opened."); return false; }
@@ -182,6 +199,11 @@ bool ec_doc_load_as(ec_doc *d, const char *path, ec_enc enc, char *err, size_t e
     long size = ftell(f);
     if (size < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); ec__err(err, err_cap, "The file could not be read."); return false; }
     size_t n = (size_t)size;
+    if (limits && n > limits->file_bytes) {
+        fclose(f);
+        ec__err(err, err_cap, "The file exceeds the byte limit.");
+        return false;
+    }
     unsigned char *raw = (unsigned char *)malloc(n + 1);
     bool ok = raw != NULL;
     if (ok && n && fread(raw, 1, n, f) != n) ok = false;
@@ -194,6 +216,7 @@ bool ec_doc_load_as(ec_doc *d, const char *path, ec_enc enc, char *err, size_t e
     bool owned = false;
     ec_enc read_as = EC_ENC_UTF8;
     ok = ec__decode(raw, n, enc, &read_as, &text, &tlen, &owned, err, err_cap);
+    if (ok && limits) ok = ec__within_limits(text, tlen, limits, err, err_cap);
     if (ok) ok = ec_doc_set_text(d, text, tlen);
     if (owned) free(text);
     free(raw);

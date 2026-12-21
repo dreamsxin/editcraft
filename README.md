@@ -14,7 +14,8 @@ EditCraft 是一个用 C99 和 [CUI](https://github.com/yappologistic/CUI) 编�
 | WP-24 第二批 | Preferences 三组导航、标准工具栏定制、Compare Files 比较规则和 `editcraft-cli diff`。 |
 | [WP-24 第三批 `59d40c6`](https://github.com/dreamsxin/editcraft/tree/59d40c67e08b9db084aad4dd9b82c751a2de87a0) | 修复从文件管理器拖入文件无法打开的问题，支持多文件和已打开页签复用。 |
 | [WP-24 第四批 `094e281`](https://github.com/dreamsxin/editcraft/tree/094e281ee118270fe213220135dbee8486f11a97) | 手动行对齐、差异导航条、右键菜单宽度及外部点击关闭修复。 |
-| WP-24 第五批工作区 | File > Compare Files、页签右键、磁盘快照、拖入比较、与保存版本比较。 |
+| WP-24 第五批本地提交 `70783d1` | File > Compare Files、页签右键、磁盘快照、拖入比较、与保存版本比较。 |
+| WP-24 第六批工作区 | Compare Files 可分帧比较大文件，支持取消、重试和长行分段预览。 |
 
 [功能规格 §9](docs/02-功能规格.md#9-后续功能与验收条件) 列出后续需求及验收条件。[实施路线 §3](docs/07-实施路线.md#3-工作包) 记录交付范围和验证结果。
 
@@ -157,7 +158,7 @@ Tools > Preferences 提供 General、File、Tools 三个可折叠分组，共 13
 
 ### 比较文件与页签（WP-24）
 
-第五批工作区直接选择 **File > Compare Files**（`Ctrl+Alt+D`），无需先打开文档。原来的 **File > Git/SVN > Compare Files** 仍可用。不需要 Git 或 Beyond Compare。
+第五批起直接选择 **File > Compare Files**（`Ctrl+Alt+D`），无需先打开文档。原来的 **File > Git/SVN > Compare Files** 仍可用。不需要 Git 或 Beyond Compare。
 
 | 想比较什么 | 操作 |
 | --- | --- |
@@ -175,6 +176,10 @@ Tools > Preferences 提供 General、File、Tools 三个可折叠分组，共 13
 
 第二批增加 Rules，与 CLI 的 `diff` 共用规则。启用空白、大小写、空行或正则过滤时，简化视图显示过滤后的文本和行号，暂停双向复制。点击 Show Original 可回到原文继续合并。仅勾选 Ignore EOL 时可以复制。
 
+**大文件比较（第六批工作区）**。任一侧超过 1 MiB、10,000 行或单行 1,024 字节时，点 **Compare Read-Only** 进入只读模式。每侧上限为解码后 16 MiB、250,000 行。扫描中可点 Cancel，重试会从头比较。文件读取与解码仍为同步操作。
+
+用 Previous / Next 或导航条切换差异，Page Up / Page Down 翻阅长块，Earlier / Later 查看同一长行的其他部分。全行参与比较，预览只显示一段。大文件模式只支持 Ignore EOL，差异块边界可能近似，禁用复制合并。`editcraft-cli diff` 保持原规模限制。详见[大文件比较界面](docs/03-界面设计.md#52-大文件只读比较)。
+
 **手动对齐（第四批起）**。例如右侧在 `host` 前插入了一行，自动比较把 `host` 和 `port` 合成了一个大块。点 Align，输入左侧第 2 行、右侧第 3 行，核对原文预览后点 Add Pair → Apply。现在可以单独复制 `host`，保留右边新增的行和 `port`。点右侧导航条的色块可直接跳转，点空白处跳到最近的差异。
 
 行号从 1 开始，最多配对 32 组。选中一组点 Remove，或用 Clear All → Apply 恢复自动对齐。取消、切换页签和编辑后的行为见[比较界面](docs/03-界面设计.md#81-比较界面与后续设计)。
@@ -190,7 +195,7 @@ Tools > Spell Check 检查当前文档。Windows 默认使用系统拼写 API。
 
 ## 后续功能（尚未实现）
 
-- **文件比较**。计划增加可取消的大文件比较。目录递归比较与三方合并单独验收。
+- **文件比较**。计划增加只读目录递归比较与三方合并。
 - **Agent CLI**。`compare-dir`、`merge`、按行编辑、正则替换与批量文件预览仍在规划中。
 - **编辑和迁移**。任意位置的多光标、自动换行下的列选区、Emmet、设置导入向导和 SFTP 仍有待开发。真实打印和完整的 macOS/Linux 验证仍待进行。
 

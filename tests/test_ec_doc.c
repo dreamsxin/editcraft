@@ -383,6 +383,30 @@ static void test_files(void) {
     CHECK(!ec_doc_load(&d, g_path, err, sizeof err));      /* not there yet */
     CHECK(err[0] != 0);
 
+    /* Bound the file and decoded text separately, before changing the old document. */
+    const char bounded[] = "a\r\nb\nc\r";
+    ec_load_limits limits = { strlen(bounded), strlen(bounded), 3 };
+    put(bounded, strlen(bounded));
+    CHECK(ec_doc_load_limited(&d, g_path, EC_ENC_UTF8, &limits, err, sizeof err));
+    CHECK(same_as(&d, bounded, strlen(bounded)) && ec_doc_line_count(&d) == limits.lines + 1);
+    CHECK(ec_doc_insert(&d, 0, "!", 1));
+    uint64_t sequence = d.edit_seq;
+    limits.lines--;
+    CHECK(!ec_doc_load_limited(&d, g_path, EC_ENC_UTF8, &limits, err, sizeof err) && strstr(err, "line limit"));
+    limits.lines++;
+    limits.file_bytes--;
+    CHECK(!ec_doc_load_limited(&d, g_path, EC_ENC_UTF8, &limits, err, sizeof err) && strstr(err, "file exceeds"));
+    const unsigned char expanded[] = {0xff, 0xfe, 0xe5, 0x65};
+    put((const char *)expanded, sizeof expanded);
+    limits = (ec_load_limits){sizeof expanded, strlen("日") - 1, 1};
+    CHECK(!ec_doc_load_limited(&d, g_path, (ec_enc)-1, &limits, err, sizeof err) && strstr(err, "decoded"));
+    CHECK(d.edit_seq == sequence && d.modified && ec_doc_can_undo(&d));
+    limits.text_bytes++;
+    CHECK(ec_doc_load_limited(&d, g_path, (ec_enc)-1, &limits, err, sizeof err) && same_as(&d, "日", strlen("日")));
+    put("", 0);
+    limits = (ec_load_limits){0};
+    CHECK(ec_doc_load_limited(&d, g_path, EC_ENC_UTF8, &limits, err, sizeof err) && !d.len);
+
     /* UTF-8 without BOM, Unix line breaks: byte for byte the same going back */
     put("h\xc3\xa9llo\nw\xe6\x97\xa5rld\n", 15);
     err[0] = 0;

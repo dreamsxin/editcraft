@@ -332,6 +332,7 @@ bool ec_app_open_as(ec_app *a, const char *path, ec_enc enc, char *error, size_t
 /* Read an editable file with the type's encoding default for files without
  * a BOM. An explicit encoding is used exactly as Reload As specifies. */
 bool ec_app_load_file(ec_doc *doc, const char *path, ec_enc enc, char *error, size_t cap);
+bool ec_app_load_limited(ec_doc *doc, const char *path, ec_enc enc, const ec_load_limits *limits, char *error, size_t cap);
 bool ec_app_open_text(ec_app *a, const char *path, const char *text, size_t len);   /* a document from text in memory */
 /* Install preloaded, distinct named documents. On success their ownership
  * passes to the app. On allocation failure the old workspace stays open. */

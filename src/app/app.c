@@ -407,7 +407,11 @@ bool ec_app_open_text(ec_app *a, const char *path, const char *text, size_t len)
 }
 
 bool ec_app_load_file(ec_doc *doc, const char *path, ec_enc enc, char *error, size_t cap) {
-    if ((int)enc >= 0) return ec_doc_load_as(doc, path, enc, error, cap);
+    return ec_app_load_limited(doc, path, enc, NULL, error, cap);
+}
+
+bool ec_app_load_limited(ec_doc *doc, const char *path, ec_enc enc, const ec_load_limits *limits, char *error, size_t cap) {
+    if ((int)enc >= 0) return ec_doc_load_limited(doc, path, enc, limits, error, cap);
     int type = ec_file_type_of_name(path);
     ec_enc configured = ec_file_type_default_encoding(type, (ec_enc)-1);
     unsigned char bom[3];
@@ -419,15 +423,15 @@ bool ec_app_load_file(ec_doc *doc, const char *path, ec_enc enc, char *error, si
     }
     bool utf8 = n == 3 && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF;
     bool utf16 = n >= 2 && ((bom[0] == 0xFE && bom[1] == 0xFF) || (bom[0] == 0xFF && bom[1] == 0xFE));
-    if (utf8 || utf16) return ec_doc_load(doc, path, error, cap);
-    if (!ec_doc_load_as(doc, path, configured, error, cap)) return false;
+    if (utf8 || utf16) return ec_doc_load_limited(doc, path, (ec_enc)-1, limits, error, cap);
+    if (!ec_doc_load_limited(doc, path, configured, limits, error, cap)) return false;
     if (type < 0) {
         int detected = ec_file_type_detect(path, doc);
         ec_enc from_line = ec_file_type_default_encoding(detected, configured);
         if (detected >= 0 && from_line != configured && from_line != doc->enc) {
             ec_doc decoded;
             ec_doc_init(&decoded);
-            if (ec_doc_load_as(&decoded, path, from_line, NULL, 0) && ec_file_type_detect(path, &decoded) == detected) {
+            if (ec_doc_load_limited(&decoded, path, from_line, limits, NULL, 0) && ec_file_type_detect(path, &decoded) == detected) {
                 ec_doc_free(doc);
                 *doc = decoded;
             } else ec_doc_free(&decoded);
