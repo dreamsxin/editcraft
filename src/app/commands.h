@@ -122,6 +122,7 @@ enum ec_cmd {
     /* ---- Help ---- */
     EC_HELP_TOPICS, EC_HELP_CONTEXT, EC_HELP_KEYBOARD_MAP, EC_HELP_FEEDBACK, EC_HELP_ABOUT,
 
+    EC_FILE_USE_GIT_CLI,
     EC_CMD_COUNT
 };
 

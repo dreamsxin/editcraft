@@ -17,6 +17,8 @@ extern "C" {
 /* The services the core needs from the system: on Windows, the converter for
  * files that are in the system code page. Call before anything is opened. */
 void ec_host_init(void);
+/* EDITCRAFT_GIT or an executable in an absolute PATH entry. */
+bool ec_host_git(char *out, size_t cap);
 
 /* Where the settings and the session go (malloc'd; NULL when there is
  * nowhere). Windows: %APPDATA%\EditCraft. Elsewhere: $XDG_CONFIG_HOME/editcraft,

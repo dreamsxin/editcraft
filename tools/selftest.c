@@ -3561,6 +3561,11 @@ static void test_exit(void) {
 #include "selftest_html_toolbar.h"
 #include "selftest_tidy.h"
 #include "selftest_autorun.h"
+#include "selftest_compare.h"
+#include "selftest_spell.h"
+#include "selftest_vcs.h"
+#include "selftest_spell_options.h"
+#include "selftest_git_cli.h"
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--fixture-generate-tags")) {
@@ -3698,6 +3703,11 @@ int main(int argc, char **argv) {
     test_window_commands();
     test_html_toolbar();
     test_tidy();
+    test_compare();
+    test_spell();
+    test_spell_options();
+    test_vcs();
+    test_git_cli();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

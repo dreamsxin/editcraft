@@ -105,6 +105,27 @@ $state = Join-Path $env:TEMP ("editcraft-" + [guid]::NewGuid() + ".json")
 
 HTML Tidy 需将 `EDITCRAFT_TIDY` 设为可信可执行文件的绝对路径。Auto Run Groups 默认为关闭，仅在本次会话中显式启用。CLI 文件操作不会触发 GUI 的自动工具组。
 
+### Git 与 SSH
+
+打开仓库中的本地文件，在 **File > Git/SVN** 选择操作。默认的 **Use Git CLI** 直接调用系统 `git`，不需要安装 TortoiseGit。Git 可执行文件需位于 `PATH` 中的绝对目录，或者用 `EDITCRAFT_GIT` 指定可信的完整路径（Windows 需指向 `git.exe`，不是 `git-bash.exe`）。
+
+| 菜单 | 系统 Git 的行为 |
+| --- | --- |
+| Show Log / Show Log Dir | 看当前文件或所在目录最近 50 条提交摘要 |
+| Diff | 将磁盘上的当前文件与 `HEAD` 比较，包含已暂存和未暂存的修改 |
+| Commit / Commit Dir | 确认后执行 `git commit --only`，范围是当前已跟踪文件或所在目录。会包含该范围内未暂存的磁盘修改，不会自动添加未跟踪文件，也不会推送 |
+| Update / Update Dir | 确认后执行 `git pull --ff-only`，更新当前分支，不能快进时停止 |
+| Checkout | 确认后执行 `git switch --no-guess`，切换到已有本地分支 |
+| Compare Files | 在窗口里比较两个文本页签，包含未保存的编辑，不依赖 Git |
+
+`pull` 和 `switch` 影响整个工作区。请先保存修改，并只在可信仓库中执行命令。结果显示在 Output Window。Git 使用仓库已有的上游和远端地址。SSH 地址沿用现有 SSH 配置与 `ssh-agent`，HTTPS 地址沿用 Git 的凭据管理器。EditCraft 不要求粘贴私钥，不提供交互式终端。如果需要首次认证或确认主机，请先在终端完成。`Use TortoiseGit` 和 `Use TortoiseSVN` 是可选后端。
+
+桌面菜单直接调用系统 Git。Agent 可先用 `editcraft-cli` 修改文件，再在仓库中运行 `git diff -- 文件名` 审查结果。
+
+### 拼写检查
+
+Tools > Spell Check 检查当前文档。Windows 默认使用系统拼写 API。如果没有安装相应语言，请在 Options > Spell checker 取消 Use system Spell Checker API，用 Language 1 / Language 2 选择本地 UTF-8 词表（每行一个英文单词）。支持跳过网址、邮箱、全大写词、混合大小写词和 HTML 标签。Add 与 Add uncap 写入 EditCraft 自己的 `spell-user.txt`，不修改系统词典。
+
 ## 源码构建
 
 Windows x64 建议使用 Visual Studio Build Tools（C++ 桌面开发工作负载及 Windows SDK）和 CMake 3.21+。CUI 已内嵌，不需要另行下载。安装 Python 3.9+ 后，CTest 会额外注册 CLI 真实进程测试。

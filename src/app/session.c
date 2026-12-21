@@ -295,6 +295,22 @@ bool ec_session_load(ec_app *a) {
     bool templates_seen = false;
     int row;
     while ((row = ec_ini_next(&ini)) != 0) {
+        if (!strcmp(ini.section, "spell")) {
+            ec_spell_options *o = &a->prefs.spell;
+            if (row != 1) continue;
+            if (!strcmp(ini.key, "ignore_urls")) o->ignore_urls = ec_flag(ini.value, o->ignore_urls);
+            else if (!strcmp(ini.key, "ignore_caps")) o->ignore_caps = ec_flag(ini.value, o->ignore_caps);
+            else if (!strcmp(ini.key, "ignore_mixed")) o->ignore_mixed = ec_flag(ini.value, o->ignore_mixed);
+            else if (!strcmp(ini.key, "skip_html")) o->skip_html = ec_flag(ini.value, o->skip_html);
+            else if (!strcmp(ini.key, "latin_only")) o->latin_only = ec_flag(ini.value, o->latin_only);
+#ifdef _WIN32
+            else if (!strcmp(ini.key, "system")) o->system = ec_flag(ini.value, o->system);
+#endif
+            else if ((!strcmp(ini.key, "language1") || !strcmp(ini.key, "language2")) &&
+                     strlen(ini.value) < sizeof o->language[0] && !strchr(ini.value, '\r'))
+                strcpy(o->language[ini.key[8] - '1'], ini.value);
+            continue;
+        }
         if (!strcmp(ini.section, "ctags")) {
             if (row == 1) ec_tags_read(&a->tags, ini.key, ini.value);
             continue;
@@ -388,7 +404,11 @@ bool ec_session_load(ec_app *a) {
                 snprintf(a->print.printer_name, sizeof a->print.printer_name, "%s", ini.value);
             }
         } else if (strcmp(ini.section, "preferences") == 0) {
-            if (strcmp(ini.key, "check_save") == 0) a->prefs.file_changes.check_save = ec_flag(ini.value, false);
+            if (!strcmp(ini.key, "vcs")) {
+                a->vcs.git = !strcmp(ini.value, "tortoisegit");
+                a->vcs.cli = !a->vcs.git && strcmp(ini.value, "tortoisesvn") != 0;
+            }
+            else if (strcmp(ini.key, "check_save") == 0) a->prefs.file_changes.check_save = ec_flag(ini.value, false);
             else if (strcmp(ini.key, "check_activate") == 0) a->prefs.file_changes.check_activate = ec_flag(ini.value, false);
             else if (strcmp(ini.key, "lock_check") == 0) a->prefs.file_changes.lock_check = ec_flag(ini.value, false);
             else if (strcmp(ini.key, "auto_reload") == 0) a->prefs.file_changes.auto_reload = ec_flag(ini.value, false);
@@ -624,6 +644,7 @@ bool ec_session_save(ec_app *a) {
     fprintf(f, "\n[preferences]\nreload_files=%d\nreload_buffers=%d\ncreate_document=%d\nline_spacing=%.0f\ndefault_eol=%d\ndefault_encoding=%d\n",
             a->prefs.reload_files, a->prefs.reload_buffers, a->prefs.create_document,
             a->prefs.line_spacing, a->prefs.eol, a->prefs.encoding);
+    fprintf(f, "vcs=%s\n", a->vcs.cli ? "git" : a->vcs.git ? "tortoisegit" : "tortoisesvn");
     fprintf(f, "fixed_column_paste=%d\n", a->fixed_column_paste ? 1 : 0);
     for (int i = 0; i < 4; i++) if (a->prefs.tools.browser[i][0]) fprintf(f, "browser%d=%s\n", i + 1, a->prefs.tools.browser[i]);   /* the Tools page */
     fprintf(f, "browser_temp_file=%d\nweb_root=%s\nweb_host=%s\n", a->prefs.tools.temp_file ? 1 : 0, a->prefs.tools.web_root, a->prefs.tools.web_host);
@@ -653,6 +674,10 @@ bool ec_session_save(ec_app *a) {
             fprintf(f, "type=%s\t%d\t%s\n", profile->name, profile->partial ? 1 : 0, profile->pattern);
         }
     }
+    const ec_spell_options *spell = &a->prefs.spell;
+    fprintf(f, "\n[spell]\nignore_urls=%d\nignore_caps=%d\nignore_mixed=%d\nskip_html=%d\nlatin_only=%d\nsystem=%d\n",
+            spell->ignore_urls, spell->ignore_caps, spell->ignore_mixed, spell->skip_html, spell->latin_only, spell->system);
+    for (int i = 0; i < 2; i++) if (!strpbrk(spell->language[i], "\r\n")) fprintf(f, "language%d=%s\n", i + 1, spell->language[i]);
     ec_tags_write(&a->tags, f);
     if (a->projects.book.count && a->projects.count) {
         fprintf(f, "\n[projects]\nactive=%s\n", a->projects.book.path);

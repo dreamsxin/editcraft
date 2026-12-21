@@ -7,6 +7,7 @@
 #include "app/layout.h"
 #include "app/colors.h"
 #include "app/filechanges.h"
+#include "app/spell_dict.h"
 #include <cui/cui.h>
 
 #define EC_SHORTCUT_MAX 48
@@ -54,6 +55,7 @@ typedef struct ec_preferences {
     ec_filechange_options file_changes;
     ec_tools_prefs tools;
     ec_print_prefs print;
+    ec_spell_options spell;
 } ec_preferences;
 
 typedef struct ec_preferences_dialog {
@@ -92,6 +94,11 @@ typedef struct ec_preferences_dialog {
     char margin[4][8], first_page[8];   /* the Print page's numbers, as its fields hold them */
     char print_error[96];
     unsigned print_generation;          /* counts the openings: the page's controls are new each time */
+    bool reveal_page;
+    int spell_browse;                 /* 1 or 2 while a language's Browse request is queued */
+    unsigned spell_generation;
+    char spell_alternate[2][512];     /* keep tags separate from paths while switching modes */
+    char spell_error[128];
 } ec_preferences_dialog;
 
 struct ec_app;
@@ -99,6 +106,7 @@ void ec_preferences_open(struct ec_app *a);
 void ec_preferences_open_type(struct ec_app *a, int type);
 /* on the page Print Setup opens, as in EditPlus */
 void ec_preferences_open_print(struct ec_app *a);
+void ec_preferences_open_spell(struct ec_app *a);
 void ec_preferences_open_templates(struct ec_app *a);
 void ec_preferences_open_layout(struct ec_app *a);
 void ec_preferences_panel(cui_ctx *ui, struct ec_app *a);

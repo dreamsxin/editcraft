@@ -116,7 +116,8 @@ void ec_view_start(ec_app *a, ec_view *v, ec_doc *d) {
 /* the dialogs a command opens (step 1 of a frame), by the flags they set */
 static bool ec_dialog_opened(const ec_app *a) {
     const ec_doc_options *o = &a->doc_options;
-    return a->preferences.open || a->tags.open || a->tags.choosing || a->projects.open || a->projects.edit.open || a->multi.open || a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
+    return a->spell.open || a->compare.open || a->vcs.open || a->git_cli.open ||
+        a->preferences.open || a->tags.open || a->tags.choosing || a->projects.open || a->projects.edit.open || a->multi.open || a->paste_filter.open || a->fill_open || a->about_open || o->wrap_open || o->tab_open || o->markers_open || o->go_line_open || o->go_column_open
         || o->sort_open || o->format_open || o->encoding_open || o->multi_open || o->rename_open || o->delete_open || o->recent_open || a->fonts.open || a->print.dialog
         || a->winlist.open || a->datetime.open || a->help.open || a->directories.open || a->cliptext.dialog || ec_uploads_dialog_open(a) ||
         a->ask == EC_ASK_RELOAD_WORKSPACE || ec_user_tools_dialog_open(a) || ec_filechanges_dialog_open(a) || ec_record_dialog_open(a);
@@ -1075,6 +1076,19 @@ bool ec_app_run(ec_app *a, int cmd) {
         ec_user_tools_run(a, cmd - EC_TOOLS_USER_TOOLS);
         return true;
     }
+    if (a->git_cli.job && (cmd == EC_FILE_SAVE_EXIT || cmd == EC_FILE_EXIT || cmd == EC_FILE_EXIT_WITHOUT_WORKSPACE)) {
+        a->output.show = !a->git_cli.open;
+        ec_app_statusf(a, "Finish or stop the Git operation before exiting.");
+        return false;
+    }
+    if (cmd == EC_FILE_SVN_COMPARE_FILES) return ec_compare_open(a);
+    if (cmd == EC_FILE_USE_GIT_CLI) return ec_git_command(a, cmd);
+    if (cmd >= EC_FILE_SVN_UPDATE && cmd <= EC_FILE_SVN_USE_TORTOISESVN) {
+        if (a->git_cli.job) return false;
+        if (a->vcs.cli && cmd < EC_FILE_SVN_USE_TORTOISEGIT) return ec_git_command(a, cmd);
+        return ec_vcs_command(a, cmd);
+    }
+    if (cmd == EC_TOOLS_SPELL_CHECK) return ec_spell_open(a);
     if (cmd >= EC_SEARCH_CTAGS_DEFINITION && cmd <= EC_SEARCH_CTAGS_CATEGORY) return ec_tags_command(a, cmd);
     if (cmd >= EC_PROJECT_SELECT && cmd <= EC_PROJECT_FILE) return ec_projects_command(a, cmd);
     if (ec_find_command(a, cmd)) return true;       /* Find, Replace and the Find Next family are the panel's own */
@@ -2036,6 +2050,10 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_directories_pending(a);
     ec_help_pending(a);
     ec_uploads_pending(ui, a);
+    ec_git_pending(ui, a);
+    ec_vcs_pending(ui, a);
+    ec_compare_pending(a);
+    ec_spell_pending(a);
     ec_tags_pending(a);
     ec_user_tools_pending(ui, a);
     ec_workspace_pending(a);
@@ -2124,6 +2142,10 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     if (a->help.open) ec_help_dialog(ui, a);
     ec_uploads_dialogs(ui, a);
     if (a->directories.open) ec_directories_dialog(ui, a);
+    if (a->git_cli.open) ec_git_dialog(ui, a);
+    if (a->vcs.open) ec_vcs_dialog(ui, a);
+    if (a->compare.open) ec_compare_dialog(ui, a);
+    if (a->spell.open) ec_spell_dialog(ui, a);
     if (a->tags.open || a->tags.choosing) ec_tags_dialog(ui, a);
     ec_user_tools_dialogs(ui, a);
     ec_filechanges_dialog(ui, a);
@@ -2185,6 +2207,12 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     a->font_fallback = -1;
     a->prefs.reload_files = a->prefs.reload_buffers = a->prefs.create_document = true;
     a->prefs.line_spacing = 100;
+    a->vcs.cli = true;
+    a->prefs.spell = (ec_spell_options){ .ignore_urls = true, .ignore_caps = true, .ignore_mixed = true,
+                                         .skip_html = true, .latin_only = true };
+#ifdef _WIN32
+    a->prefs.spell.system = true;
+#endif
     ec_print_prefs_defaults(&a->prefs.print);
     a->printer_font_size = 13;                        /* the printer's own font, for printing while the screen font is not mirrored */
     a->print.printer = a->print.is_default = -1;
@@ -2217,6 +2245,10 @@ void ec_app_init(ec_app *a, const char *config_dir) {
 void ec_app_free(ec_app *a) {
     ec_paste_filter_close(&a->paste_filter);
     ec_tidy_free(a);
+    ec_git_free(a);
+    ec_vcs_free(a);
+    ec_compare_free(a);
+    ec_spell_free(a);
     ec_window_free(a);                              /* the files are not held any more (Lock Files) */
     for (int i = 0; i < a->count; i++) {
         ec_view_clip_cancel(&a->docs[i].view);

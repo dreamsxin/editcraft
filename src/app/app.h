@@ -17,6 +17,10 @@
 #include "app/workspace.h"
 #include "app/projects.h"
 #include "app/tags.h"
+#include "app/spell.h"
+#include "app/compare.h"
+#include "app/vcs.h"
+#include "app/git_cli.h"
 #include "app/side.h"
 #include "app/cliptext.h"
 #include "app/functions_list.h"
@@ -229,6 +233,10 @@ typedef struct ec_app {
     ec_multi multi;
     ec_projects projects;
     ec_tags tags;
+    ec_vcs vcs;
+    ec_git_cli git_cli;
+    ec_compare compare;
+    ec_spell spell;
     ec_find_files find_files;
     ec_output output;
     ec_side side;

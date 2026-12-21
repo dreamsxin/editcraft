@@ -472,8 +472,9 @@ static void ec_preferences_all_types(cui_ctx *ui, ec_preferences_dialog *dlg, fl
 }
 
 /* the pages of the list at the left, in its order: User tools sends on to the
- * dialog of the user tools; Tools and Print are pages of their own */
-enum { EC_PREF_SETTINGS = 4, EC_PREF_TEMPLATES, EC_PREF_COLORS, EC_PREF_LAYOUT, EC_PREF_USER_TOOLS, EC_PREF_TOOLS, EC_PREF_PRINT };
+ * dialog of the user tools. */
+enum { EC_PREF_SETTINGS = 4, EC_PREF_TEMPLATES, EC_PREF_COLORS, EC_PREF_LAYOUT, EC_PREF_USER_TOOLS,
+       EC_PREF_TOOLS, EC_PREF_PRINT, EC_PREF_SPELL };
 enum { EC_TEMPLATE_BROWSE = 1, EC_TEMPLATE_OPEN };
 
 static void ec_template_select(ec_preferences_dialog *dlg, int index) {
@@ -578,6 +579,11 @@ void ec_preferences_open(ec_app *a) {
     snprintf(dlg->first_page, sizeof dlg->first_page, "%d", a->prefs.print.first_page);
     dlg->print_error[0] = 0;
     dlg->print_generation++;
+    dlg->spell_browse = 0;
+    dlg->spell_error[0] = 0;
+    dlg->spell_generation++;
+    memset(dlg->spell_alternate, 0, sizeof dlg->spell_alternate);
+    dlg->reveal_page = true;
     dlg->open = true;
 }
 
@@ -604,6 +610,11 @@ void ec_preferences_open_layout(ec_app *a) {
 void ec_preferences_open_print(ec_app *a) {
     ec_preferences_open(a);
     a->preferences.page = EC_PREF_PRINT;
+}
+
+void ec_preferences_open_spell(ec_app *a) {
+    ec_preferences_open(a);
+    a->preferences.page = EC_PREF_SPELL;
 }
 
 static int ec_prefs_live_type(const ec_type_profile *profile) {
@@ -655,9 +666,46 @@ static void ec_prefs_apply_function_patterns(ec_preferences_dialog *dlg) {
     }
 }
 
+/* Leave both paths empty for an unconfigured spell checker. The dictionary
+ * loader checks availability when Spell Check runs, never in the dialog. */
+static bool ec_prefs_spell_source(ec_preferences_dialog *dlg, int index, const char *source) {
+    const char *error = NULL;
+    size_t n = strlen(source);
+    if (!n) return true;
+    if (n >= sizeof dlg->draft.spell.language[index] || strpbrk(source, "\r\n") || !ec_utf8_valid(source, n))
+        error = "Enter one line of UTF-8 text (up to 511 bytes).";
+    else if (dlg->draft.spell.system) {
+        if (strspn(source, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != n ||
+            source[0] == '-' || source[n - 1] == '-' || strstr(source, "--"))
+            error = "Enter a Windows language tag such as en-US.";
+    } else {
+#ifdef _WIN32
+        bool drive = isalpha((unsigned char)source[0]) && source[1] == ':';
+        bool absolute = n >= 3 && ((drive && strchr("/\\", source[2])) ||
+                                  (strchr("/\\", source[0]) && strchr("/\\", source[1])));
+#else
+        bool absolute = source[0] == '/';
+#endif
+        if (!absolute) error = "Enter an absolute path to a word list.";
+    }
+    if (error) snprintf(dlg->spell_error, sizeof dlg->spell_error, "Language %d: %s", index + 1, error);
+    return !error;
+}
+
 void ec_preferences_pending(ec_app *a) {
     ec_preferences_dialog *dlg = &a->preferences;
     if (dlg->open) ec_colors_page_pending(&dlg->colors_page, &dlg->draft.colors, NULL);
+    if (dlg->spell_browse) {
+        int index = dlg->spell_browse - 1;
+        char path[EC_PATH_MAX] = "";
+        dlg->spell_browse = 0;
+        if (dlg->open && !dlg->draft.spell.system && a->pick_file && a->pick_file(a, false, path, sizeof path) &&
+            path[0] && ec_prefs_spell_source(dlg, index, path)) {
+            memcpy(dlg->draft.spell.language[index], path, strlen(path) + 1);
+            dlg->spell_error[0] = 0;
+            dlg->spell_generation++;
+        }
+    }
     int action = dlg->template_action;
     dlg->template_action = 0;
     if (action && dlg->open && dlg->template_index >= 0 && dlg->template_index < dlg->draft.templates.count) {
@@ -845,22 +893,74 @@ static bool ec_prefs_print_store(ec_preferences_dialog *dlg) {
     return true;
 }
 
+static void ec_preferences_spell(cui_ctx *ui, ec_app *a, float height) {
+    ec_preferences_dialog *dlg = &a->preferences;
+    ec_spell_options *spell = &dlg->draft.spell;
+    bool disable_system = false;
+#ifndef _WIN32
+    disable_system = !spell->system;   /* allow a Windows configuration to switch to word lists */
+#endif
+    cui_scroll(ui, .id = "spell preferences", .height = CUI_PX(height), .gap = 8) {
+        cui_checkbox(ui, "Ignore URLs and E-mail addresses", &spell->ignore_urls);
+        cui_checkbox(ui, "Ignore all-caps words", &spell->ignore_caps);
+        cui_checkbox(ui, "Ignore mixed case", &spell->ignore_mixed);
+        cui_checkbox(ui, "Skip HTML tags", &spell->skip_html);
+        cui_checkbox(ui, "Check the Latin alphabet only", &spell->latin_only);
+        if (cui_checkbox(ui, "Use system Spell Checker API", &spell->system, .disabled = disable_system)) {
+            char saved[sizeof spell->language];
+            memcpy(saved, spell->language, sizeof saved);
+            memcpy(spell->language, dlg->spell_alternate, sizeof saved);
+            memcpy(dlg->spell_alternate, saved, sizeof saved);
+            dlg->spell_error[0] = 0;
+            dlg->spell_generation++;
+        }
+        cui_text(ui, spell->system ? "Enter Windows language tags. Language 1 defaults to en-US."
+                                   : "Use absolute paths to UTF-8 word lists, one English word per line.",
+                 .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+        for (int i = 0; i < 2; i++) {
+            const char *label = i ? "Language 2" : "Language 1";
+            cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_END) {
+                cui_push_id_int(ui, (int)dlg->spell_generation);
+                if (cui_input(ui, label, spell->language[i], sizeof spell->language[i], .label = label,
+                              .placeholder = i ? "Optional" : spell->system ? "en-US" : "Word list path",
+                              .width = CUI_FILL) & CUI_CHANGED) dlg->spell_error[0] = 0;
+                cui_pop_id(ui);
+                if (!spell->system) {
+                    cui_push_id(ui, label);
+                    if (cui_button(ui, "Browse", .disabled = !a->pick_file)) {
+                        dlg->spell_browse = i + 1;
+                        cui_request_wakeup(ui, 0);
+                    }
+                    cui_pop_id(ui);
+                }
+            }
+        }
+        if (dlg->spell_error[0]) cui_text(ui, dlg->spell_error, .color = CUI_COLOR_DANGER);
+    }
+}
+
 void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
     ec_preferences_dialog *dlg = &a->preferences;
-    static const char *pages[] = { "General", "Fonts", "File", "Keyboard", "Settings & Syntax", "Templates", "Colors", "Layout", "User tools", "Tools", "Print" };
+    static const char *pages[] = { "General", "Fonts", "File", "Keyboard", "Settings & Syntax", "Templates", "Colors", "Layout",
+                                   "User tools", "Tools", "Print", "Spell checker" };
     static const char *eols[] = { "PC (CRLF)", "UNIX (LF)", "Mac (CR)" };
     static const char *encs[] = { "UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "ANSI" };
     float height = cui_viewport_size(ui).y;
     float list_height = height < 380 ? 64 : 160;
     float body_height = dlg->page >= 4 ? 368 : list_height + 110;
-    if (dlg->page == EC_PREF_COLORS || dlg->page == EC_PREF_LAYOUT || dlg->page == EC_PREF_PRINT)
+    if (dlg->page == EC_PREF_COLORS || dlg->page == EC_PREF_LAYOUT || dlg->page == EC_PREF_PRINT || dlg->page == EC_PREF_SPELL)
         body_height = height < 520 ? height - 176 : 390;
     if (!dlg->open) return;
     a->dialog_open = true;
     cui_dialog(ui, "Preferences", &dlg->open, .width = 600) {
         cui_row(ui, .width = CUI_FILL, .height = CUI_PX(body_height), .align = CUI_ALIGN_START, .gap = 16) {
-            cui_column(ui, .width = CUI_PX(100), .gap = 4) {
+            cui_scroll(ui, .id = "preferences pages", .width = CUI_PX(100), .height = CUI_PX(body_height), .gap = 4) {
                 for (int i = 0; i < (int)(sizeof pages / sizeof pages[0]); i++) if (cui_nav_item(ui, pages[i], .selected = dlg->page == i)) dlg->page = i;
+            }
+            if (dlg->reveal_page) {
+                /* 32 px per navigation item and a 4 px gap. */
+                cui_scroll_to(ui, "preferences pages", dlg->page * 36.0f + 32.0f - body_height);
+                dlg->reveal_page = false;
             }
             cui_column(ui, .width = CUI_FILL, .gap = 8) {
                 switch (dlg->page) {
@@ -936,6 +1036,7 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
                     }
                     break;
                 case EC_PREF_PRINT: ec_preferences_print(ui, a, body_height); break;
+                case EC_PREF_SPELL: ec_preferences_spell(ui, a, body_height); break;
                 default:
                     if (cui_button(ui, "Configure User Tools")) {
                         dlg->open = false;
@@ -960,7 +1061,11 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
                 } else if (dlg->function_mode && !ec_preferences_function_store(dlg)) dlg->page = EC_PREF_SETTINGS;
                 else if (!ec_layout_draft_apply(&dlg->layout, &dlg->draft.layout)) dlg->page = EC_PREF_LAYOUT;
                 else if (!ec_prefs_print_store(dlg)) dlg->page = EC_PREF_PRINT;   /* a margin or the page number is not a number: said under the page */
-                else { dlg->pending = true; dlg->open = false; cui_request_wakeup(ui, 0); }
+                else if (!ec_prefs_spell_source(dlg, 0, dlg->draft.spell.language[0]) ||
+                         !ec_prefs_spell_source(dlg, 1, dlg->draft.spell.language[1])) {
+                    dlg->page = EC_PREF_SPELL;
+                    dlg->reveal_page = true;
+                } else { dlg->pending = true; dlg->open = false; cui_request_wakeup(ui, 0); }
             }
         }
     }

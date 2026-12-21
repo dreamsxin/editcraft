@@ -39,17 +39,18 @@
     X(EC_FILE_FTP_SAVE_AS_REMOTE, "Save As Remote", G, NULL, 1) \
     X(EC_FILE_FTP_SETTINGS, "FTP Settings", G, NULL, 1) \
     X(EC_FILE_FTP_DISCONNECT, "Disconnect", G, NULL, 1) \
-    X(EC_FILE_SVN_UPDATE, "Update", G, NULL, 0) \
-    X(EC_FILE_SVN_COMMIT, "Commit", G, NULL, 0) \
-    X(EC_FILE_SVN_SHOW_LOG, "Show Log", G, NULL, 0) \
-    X(EC_FILE_SVN_DIFF, "Diff", G, NULL, 0) \
-    X(EC_FILE_SVN_CHECKOUT, "Checkout", G, NULL, 0) \
-    X(EC_FILE_SVN_COMPARE_FILES, "Compare Files", G, NULL, 0) \
-    X(EC_FILE_SVN_UPDATE_DIR, "Update Dir", G, NULL, 0) \
-    X(EC_FILE_SVN_COMMIT_DIR, "Commit Dir", G, NULL, 0) \
-    X(EC_FILE_SVN_SHOW_LOG_DIR, "Show Log Dir", G, NULL, 0) \
-    X(EC_FILE_SVN_USE_TORTOISEGIT, "Use TortoiseGit", G, NULL, 0) \
-    X(EC_FILE_SVN_USE_TORTOISESVN, "Use TortoiseSVN", G, NULL, 0) \
+    X(EC_FILE_SVN_UPDATE, "Update", G, NULL, 1) \
+    X(EC_FILE_SVN_COMMIT, "Commit", G, NULL, 1) \
+    X(EC_FILE_SVN_SHOW_LOG, "Show Log", G, NULL, 1) \
+    X(EC_FILE_SVN_DIFF, "Diff", G, NULL, 1) \
+    X(EC_FILE_SVN_CHECKOUT, "Checkout", G, NULL, 1) \
+    X(EC_FILE_SVN_COMPARE_FILES, "Compare Files", G, NULL, 1) \
+    X(EC_FILE_SVN_UPDATE_DIR, "Update Dir", G, NULL, 1) \
+    X(EC_FILE_SVN_COMMIT_DIR, "Commit Dir", G, NULL, 1) \
+    X(EC_FILE_SVN_SHOW_LOG_DIR, "Show Log Dir", G, NULL, 1) \
+    X(EC_FILE_USE_GIT_CLI, "Use Git CLI", G, NULL, 1) \
+    X(EC_FILE_SVN_USE_TORTOISEGIT, "Use TortoiseGit", G, NULL, 1) \
+    X(EC_FILE_SVN_USE_TORTOISESVN, "Use TortoiseSVN", G, NULL, 1) \
     X(EC_FILE_OPEN_HEADER, "Open Header", G, "Ctrl+Shift+H", 1) \
     X(EC_FILE_GO_TO_FILE, "Go to File", G, "F7", 1) \
     X(EC_FILE_CLOSE_OTHERS, "Close Others", G, NULL, 1) \
@@ -286,7 +287,7 @@
     /* Tools */ \
     X(EC_TOOLS_PREFERENCES, "Preferences", G, NULL, 1) \
     X(EC_TOOLS_SET_DIRECTORIES, "Set Directories", G, NULL, 1) \
-    X(EC_TOOLS_SPELL_CHECK, "Spell Check", G, NULL, 0) \
+    X(EC_TOOLS_SPELL_CHECK, "Spell Check", G, NULL, 1) \
     X(EC_TOOLS_SORT, "Sort", G, NULL, 1) \
     X(EC_TOOLS_SUM, "Sum", G, NULL, 1) \
     X(EC_TOOLS_SPEECH_START, "Start/End Speech", G, NULL, 0) \
@@ -501,7 +502,7 @@ static const ec_menu_row ec_file_rows[] = {
     BEGIN("Git/SVN"),
         ITEM(EC_FILE_SVN_UPDATE), ITEM(EC_FILE_SVN_COMMIT), ITEM(EC_FILE_SVN_SHOW_LOG), ITEM(EC_FILE_SVN_DIFF), ITEM(EC_FILE_SVN_CHECKOUT),
         ITEM(EC_FILE_SVN_COMPARE_FILES), ITEM(EC_FILE_SVN_UPDATE_DIR), ITEM(EC_FILE_SVN_COMMIT_DIR), ITEM(EC_FILE_SVN_SHOW_LOG_DIR),
-        ITEM(EC_FILE_SVN_USE_TORTOISEGIT), ITEM(EC_FILE_SVN_USE_TORTOISESVN),
+        ITEM(EC_FILE_USE_GIT_CLI), ITEM(EC_FILE_SVN_USE_TORTOISEGIT), ITEM(EC_FILE_SVN_USE_TORTOISESVN),
     END,
     BEGIN("Others"),
         ITEM(EC_FILE_OPEN_HEADER), ITEM(EC_FILE_GO_TO_FILE), ITEM(EC_FILE_CLOSE_OTHERS), ITEM(EC_FILE_RENAME), ITEM(EC_FILE_SAVE_COPY_AS),

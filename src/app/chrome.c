@@ -21,6 +21,15 @@ static bool ec_can_run(ec_app *a, int cmd) {
     bool doc = d != NULL, ro = doc && d->doc.read_only;
     bool sel = doc && (ec_view_has_sel(&d->view) || ec_view_column_range(&d->view, &first, &left, &last, &right));
     if (!info->ready || (doc && ec_app_column_blocks(&d->view, cmd)) || ec_hex_blocks(a, cmd)) return false;
+    if (cmd == EC_FILE_SVN_COMPARE_FILES) {
+        int texts = 0;
+        for (int i = 0; i < a->count; i++) if (!a->docs[i].hex && ++texts == 2) return true;
+        return false;
+    }
+    if (cmd == EC_FILE_USE_GIT_CLI) return !a->git_cli.job && !a->vcs.request;
+    if (cmd >= EC_FILE_SVN_UPDATE && cmd <= EC_FILE_SVN_USE_TORTOISESVN)
+        return !a->git_cli.job && ec_vcs_can_run(a, cmd);
+    if (cmd == EC_TOOLS_SPELL_CHECK) return doc && !d->hex && !a->print.preview && d->doc.len;
     if (cmd >= EC_PROJECT_SELECT && cmd <= EC_PROJECT_FILE) {
         const ec_project *project = ec_projects_active(a);
         if (cmd == EC_PROJECT_INI_FILE) return true;
@@ -156,6 +165,9 @@ static bool ec_can_run(ec_app *a, int cmd) {
 static bool ec_is_on(ec_app *a, int cmd) {
     ec_document *d = ec_shown(a);
     switch (cmd) {
+    case EC_FILE_USE_GIT_CLI: return a->vcs.cli;
+    case EC_FILE_SVN_USE_TORTOISEGIT: return !a->vcs.cli && a->vcs.git;
+    case EC_FILE_SVN_USE_TORTOISESVN: return !a->vcs.cli && !a->vcs.git;
     case EC_DOC_MONITOR_CLIPBOARD: return a->watch.monitor_clipboard;
     case EC_DOC_LOG_FILE_WATCH: return d && d->log_watch;
     case EC_EDIT_COLUMN_SELECT: return d && ec_view_column_mode(&d->view) == EC_COLUMN_TRACK;

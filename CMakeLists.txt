@@ -118,6 +118,12 @@ add_library(editcraft_app STATIC
     src/app/browser.c
     src/app/html_toolbar.c
     src/app/tidy.c
+    src/app/vcs.c
+    src/app/git_cli.c
+    src/platform/git_host.c
+    src/app/compare.c
+    src/app/spell.c
+    src/app/spell_dict.c
     src/app/suggest.c
     src/app/tags.c
     src/app/tag_dialog.c
@@ -136,7 +142,8 @@ target_link_libraries(editcraft_app PUBLIC editcraft_core cui::cui PRIVATE ec_wa
 if(WIN32)
     target_sources(editcraft_app PRIVATE src/platform/host_win32.c src/platform/tool_host_win32.c
                                         src/platform/filechange_host_win32.c src/platform/associations_win32.c)
-    target_link_libraries(editcraft_app PRIVATE advapi32 comdlg32 winspool)
+    target_sources(editcraft_app PRIVATE src/platform/spell_win32.c)
+    target_link_libraries(editcraft_app PRIVATE advapi32 comdlg32 winspool ole32)
 else()
     target_sources(editcraft_app PRIVATE src/platform/host_posix.c src/platform/tool_host_posix.c src/platform/filechange_host_posix.c)
 endif()
@@ -182,6 +189,11 @@ if(EC_BUILD_TESTS)
     target_link_libraries(test_ec_history_limit PRIVATE ec_warnings)
     target_compile_definitions(test_ec_history_limit PRIVATE EC_UNDO_MAX_BYTES=262144)
     add_test(NAME ec_history_limit COMMAND test_ec_history_limit)
+    if(TARGET editcraft_app)
+        add_executable(test_spell_dict tests/test_spell_dict.c)
+        target_link_libraries(test_spell_dict PRIVATE editcraft_app ec_warnings)
+        add_test(NAME spell_dict COMMAND test_spell_dict)
+    endif()
     if(TARGET editcraft_cli)
         find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)

@@ -98,10 +98,18 @@ static bool preferences_control(const char *id, const char *scope, int color_sco
     cui_push_id_int(ui, (int)dialog);
     if (scope) cui_push_id(ui, scope);
     if (color_scope) cui_push_id_int(ui, color_scope);
-    cui_rect r = cui_get_rect(ui, cui_make_id(ui, id) ^ mark);
+    cui_id target = cui_make_id(ui, id) ^ mark;
+    cui_rect r = cui_get_rect(ui, target);
+    cui_rect pages = cui_get_rect(ui, cui_make_id(ui, "preferences pages"));
     if (color_scope) cui_pop_id(ui);
     if (scope) cui_pop_id(ui);
     cui_pop_id(ui);
+    if (mark == 0x4A570005u && pages.h > 0 && (r.y < pages.y || r.y + r.h > pages.y + pages.h)) {
+        mouse(pages.x + pages.w * 0.5f, pages.y + pages.h * 0.5f, 1);
+        cui_input_scroll(ui, 0, r.y < pages.y ? 20 : -20);
+        run(16);
+        r = cui_get_rect(ui, target);
+    }
     bool found = r.w > 0 && r.h > 0;
     CHECK(found);
     if (found) {

@@ -541,6 +541,10 @@ void ec_output_panel(cui_ctx *ui, ec_app *a) {
             cui_box(ui, .width = CUI_FILL) {
                 if (out->summary[0]) cui_text(ui, out->summary, .nowrap = true, .size = 12, .color = CUI_COLOR_TEXT_MUTED);
             }
+            if (a->git_cli.job && !a->git_cli.open && cui_button(ui, "Stop Git", .size = CUI_SIZE_SM)) {
+                a->git_cli.stop = true;
+                cui_request_wakeup(ui, 0);
+            }
             if (a->user_tools.job && cui_button(ui, "Stop", .size = CUI_SIZE_SM)) ec_user_tools_stop(a);
             if (cui_button(ui, "Clear", .size = CUI_SIZE_SM, .disabled = !out->count)) {
                 a->output_jump = -1;
