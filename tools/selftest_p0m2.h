@@ -104,7 +104,7 @@ static bool preferences_control(const char *id, const char *scope, int color_sco
     if (color_scope) cui_pop_id(ui);
     if (scope) cui_pop_id(ui);
     cui_pop_id(ui);
-    if (mark == 0x4A570005u && pages.h > 0 && (r.y < pages.y || r.y + r.h > pages.y + pages.h)) {
+    if (scope && !strcmp(scope, "categories") && pages.h > 0 && (r.y < pages.y || r.y + r.h > pages.y + pages.h)) {
         mouse(pages.x + pages.w * 0.5f, pages.y + pages.h * 0.5f, 1);
         cui_input_scroll(ui, 0, r.y < pages.y ? 20 : -20);
         run(16);
@@ -127,7 +127,7 @@ static void test_colors_and_layout(void) {
     run_keyed(EC_TOOLS_PREFERENCES);
     run(4);
     CHECK(app.preferences.open);
-    preferences_control("Colors", NULL, 0, 0x4A570005u, NULL);
+    pref_page("Colors");
     bool follow = app.prefs.colors.follow_system;
     preferences_control("Follow system dark mode", NULL, 0x434f4c, 0xC0EC0001u, NULL);
     CHECK(app.preferences.draft.colors.follow_system != follow && app.prefs.colors.follow_system == follow);
@@ -137,7 +137,7 @@ static void test_colors_and_layout(void) {
 
     run_keyed(EC_TOOLS_PREFERENCES);
     run(4);
-    preferences_control("Layout", NULL, 0, 0x4A570005u, NULL);
+    pref_page("Layout");
     preferences_control("line number digits", "layout", 0, 0, "4");
     preferences_control("Show full path in the title bar", "layout", 0, 0xC0EC0001u, NULL);
     shot("78-preferences-layout");

@@ -363,6 +363,7 @@ void ec_app_set_eol(ec_app *a, ec_document *d, ec_eol eol);          /* Change F
 void ec_app_set_encoding(ec_app *a, ec_document *d, ec_enc enc);     /* Convert Encoding, and the items of the menu */
 const char *ec_enc_name(ec_enc enc);                                 /* as the status bar and the Encoding dialog show it */
 void ec_app_set_recent(ec_app *a, const char *path);
+void ec_app_trim_recent(ec_app *a);
 
 /* Runs a command on the active document. false when it cannot (yet) run. */
 bool ec_app_run(ec_app *a, int cmd);

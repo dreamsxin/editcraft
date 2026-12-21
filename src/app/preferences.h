@@ -8,6 +8,7 @@
 #include "app/colors.h"
 #include "app/filechanges.h"
 #include "app/spell_dict.h"
+#include "app/toolbar.h"
 #include <cui/cui.h>
 
 #define EC_SHORTCUT_MAX 48
@@ -44,6 +45,9 @@ typedef struct ec_print_prefs {
 
 typedef struct ec_preferences {
     bool reload_files, reload_buffers, create_document;
+    bool restore_place, smart_home;
+    int recent_limit;
+    ec_toolbar_config toolbar;
     int eol, encoding;
     double line_spacing;
     char shortcuts[EC_CMD_COUNT][EC_SHORTCUT_MAX];
@@ -94,7 +98,8 @@ typedef struct ec_preferences_dialog {
     char margin[4][8], first_page[8];   /* the Print page's numbers, as its fields hold them */
     char print_error[96];
     unsigned print_generation;          /* counts the openings: the page's controls are new each time */
-    bool reveal_page;
+    bool reveal_page, collapsed[3];
+    ec_toolbar_draft toolbar;
     int spell_browse;                 /* 1 or 2 while a language's Browse request is queued */
     unsigned spell_generation;
     char spell_alternate[2][512];     /* keep tags separate from paths while switching modes */

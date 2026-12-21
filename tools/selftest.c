@@ -1014,6 +1014,13 @@ static void test_cliptext(void) {
     remove(path);
 }
 
+static bool preferences_control(const char *id, const char *scope, int generation, cui_id mark, const char *value);
+
+static void pref_button(const char *label) { preferences_control(label, NULL, 0, 0, NULL); }
+static void pref_tick(const char *label) { preferences_control(label, NULL, 0, 0xC0EC0001u, NULL); }
+static void pref_field(const char *id, const char *text) { preferences_control(id, NULL, 0, 0, text); }
+static void pref_page(const char *label) { preferences_control(label, "categories", 0, 0, NULL); }
+
 static void open_preferences(void) {
     click(388, 18);
     click(419, 61);
@@ -1028,38 +1035,38 @@ static void test_preferences(void) {
     int original_eol = app.prefs.eol;
     open_preferences();
     shot("22-preferences-general");
-    click(399, 228);           /* Reload working files on startup */
-    click(399, 253);           /* Reload unsaved buffers */
+    pref_tick("Reload working files on startup");
+    pref_tick("Reload unsaved buffers");
     CHECK(!app.preferences.draft.reload_files && !app.preferences.draft.reload_buffers);
-    click(300, 270); run(2);
+    pref_page("Fonts");
     CHECK(app.preferences.page == 1);
-    click(808, 288);
-    click(808, 355);
+    pref_button("editor font size"); key(CUI_KEY_UP, 0);
+    pref_button("editor line spacing"); key(CUI_KEY_UP, 0);
     CHECK(app.preferences.font_size == original_size + 1 && app.preferences.draft.line_spacing == 105);
     shot("23-preferences-fonts");
-    click(300, 307); run(2);
+    pref_page("File");
     CHECK(app.preferences.page == 2);
-    click(805, 259); run(2);
+    pref_button("default eol");
     key(original_eol == EC_EOL_LF ? CUI_KEY_UP : CUI_KEY_DOWN, 0);
     key(CUI_KEY_ENTER, 0); run(2);
-    click(805, 327); run(2);
+    pref_button("default encoding");
     key(CUI_KEY_DOWN, 0);
     key(CUI_KEY_ENTER, 0); run(2);
     CHECK(app.preferences.draft.eol != original_eol && app.preferences.draft.encoding == EC_ENC_UTF8_BOM);
     shot("24-preferences-file");
-    click(307, 343); run(2);
+    pref_page("Keyboard");
     CHECK(app.preferences.page == 3);
-    test_field(482, 235, "Output Window");
-    click(480, 281); run(2);
+    pref_field("filter commands", "Output Window");
+    preferences_control("Output Window", NULL, EC_VIEW_OUTPUT_WINDOW, 0x115E0008u, NULL);
     CHECK(app.preferences.command == EC_VIEW_OUTPUT_WINDOW);
-    test_field(490, 444, "Ctrl+N");
-    click(734, 444); run(2);
+    pref_field("shortcut", "Ctrl+N");
+    pref_button("Assign");
     CHECK(strstr(app.preferences.error, "assigned") && !app.preferences.draft.shortcuts[EC_VIEW_OUTPUT_WINDOW][0]);
-    test_field(490, 444, "Ctrl+Shift+F10");
-    click(734, 444); run(2);
+    pref_field("shortcut", "Ctrl+Shift+F10");
+    pref_button("Assign");
     CHECK(!app.preferences.error[0] && strcmp(app.preferences.draft.shortcuts[EC_VIEW_OUTPUT_WINDOW], "Ctrl+Shift+F10") == 0);
     shot("25-preferences-keyboard");
-    click(802, 530); run(2);
+    pref_button("OK");
     CHECK(!app.preferences.open && app.font_size == original_size + 1 && shown()->view.m.line_h > original_line_height);
     CHECK(!app.prefs.reload_files && !app.prefs.reload_buffers);
     CHECK(app.prefs.eol != original_eol && app.prefs.encoding == EC_ENC_UTF8_BOM);
@@ -1077,33 +1084,33 @@ static void test_preferences(void) {
     CHECK(ec_shortcut_lookup(&restored.prefs, CUI_MOD_CTRL | CUI_MOD_SHIFT, CUI_KEY_F10) == EC_VIEW_OUTPUT_WINDOW);
     ec_app_free(&restored);
     open_preferences();
-    click(301, 233);
-    click(399, 228);         /* Change the draft back */
+    pref_page("General");
+    pref_tick("Reload working files on startup");
     CHECK(app.preferences.draft.reload_files);
-    click(734, 530);         /* Cancel */
+    pref_button("Cancel");
     run(2);
     CHECK(!app.preferences.open && !app.prefs.reload_files && strcmp(ec_shortcut_display(&app, EC_VIEW_OUTPUT_WINDOW), "Ctrl+Shift+F10") == 0);
     CHECK(ec_app_open_text(&app, "sample.ecx", "if True:\n    pass\n", strlen("if True:\n    pass\n")));
     CHECK(shown()->file_type < 0);
     open_preferences();
-    click(311, 379); run(2);
+    pref_page("Settings & Syntax");
     CHECK(app.preferences.page == 4);
     shot("26-settings-syntax");
-    test_field(490, 315, "EC Test");
-    test_field(716, 315, "ecx");
-    test_field(490, 382, "python");
-    test_field(610, 449, "#");
-    click(479, 493); run(2);
+    pref_field("custom type name", "EC Test");
+    pref_field("custom type extensions", "ecx");
+    pref_field("custom type syntax", "python");
+    pref_field("custom type comment", "#");
+    pref_button("Add");
     CHECK(app.preferences.custom_count == 1 && app.preferences.custom_dirty);
     CHECK(strcmp(app.preferences.custom_types[0].name, "EC Test") == 0);
-    test_field(490, 315, "EC Test Renamed");
-    click(488, 493); run(2);
+    pref_field("custom type name", "EC Test Renamed");
+    pref_button("Update");
     CHECK(strcmp(app.preferences.custom_types[0].name, "EC Test Renamed") == 0);
-    test_field(490, 315, "EC Test");
-    click(488, 493); run(2);
+    pref_field("custom type name", "EC Test");
+    pref_button("Update");
     CHECK(strcmp(app.preferences.custom_types[0].name, "EC Test") == 0);
     shot("27-settings-syntax-custom");
-    click(802, 580); run(2);
+    pref_button("OK");
     CHECK(!app.preferences.open && ec_file_type_of_name("sample.ecx") == 13);
     CHECK(shown()->file_type == 13);
     {
@@ -1568,10 +1575,10 @@ static void test_function_list(void) {
 
 static void open_permanent_function_pattern(void) {
     open_preferences();
-    if (app.preferences.page != 4) click(311, 379);
+    if (app.preferences.page != 4) pref_page("Settings & Syntax");
     run(2);
     CHECK(app.preferences.page == 4);
-    click(608, 493); run(2);
+    pref_button("Func Pattern");
     CHECK(app.preferences.function_mode);
 }
 
@@ -1589,16 +1596,16 @@ static void test_permanent_function_pattern(void) {
     CHECK(app.side.show && list->count == 1 && strcmp(list->rows[0].text, "def builtin():") == 0);
     open_permanent_function_pattern();
     CHECK(dlg->function_default && dlg->function_type == ec_file_type_of_stx("python"));
-    click(407, 252); run(2);
+    pref_tick("Use default");
     CHECK(!dlg->function_default);
-    test_field(539, 311, "[");
-    click(802, 580); run(2);
+    preferences_control("permanent function pattern", NULL, (int)dlg->function_edit_generation, 0, "[");
+    pref_button("OK");
     CHECK(dlg->open && dlg->function_error[0] && list->count == 1);
-    test_field(539, 311, pattern);
-    click(407, 346); run(2);
+    preferences_control("permanent function pattern", NULL, (int)dlg->function_edit_generation, 0, pattern);
+    pref_tick("Partial display");
     CHECK(dlg->function_partial);
     shot("37-permanent-function-pattern");
-    click(802, 580); run(2);
+    pref_button("OK");
     CHECK(!dlg->open);
     const ec_function_profile *profile = ec_function_profile_get(&app.prefs, "Python");
     CHECK(profile && profile->partial && strcmp(profile->pattern, pattern) == 0);
@@ -1637,13 +1644,13 @@ static void test_permanent_function_pattern(void) {
 
     open_permanent_function_pattern();
     CHECK(!dlg->function_default && strcmp(dlg->function_pattern, pattern) == 0);
-    click(407, 252); run(2);
+    pref_tick("Use default");
     CHECK(dlg->function_default);
-    click(735, 580); run(2);
+    pref_button("Cancel");
     CHECK(!dlg->open && ec_function_profile_get(&app.prefs, "Python") && list->count == 2);
     open_permanent_function_pattern();
-    click(407, 252); run(2);
-    click(802, 580); run(2);
+    pref_tick("Use default");
+    pref_button("OK");
     CHECK(!dlg->open && !ec_function_profile_get(&app.prefs, "Python"));
     CHECK(list->count == 1 && strcmp(list->rows[0].text, "def builtin():") == 0);
     CHECK(ec_shortcut_set(&app.prefs, command, "", NULL, 0));
@@ -1757,16 +1764,16 @@ static void test_templates(void) {
     shot("39-template-new-menu");
     click(250, 196); run(2);
     CHECK(app.preferences.open && app.preferences.draft.templates.count == 4);
-    click(417, 316); run(2);
+    pref_button("Add");
     CHECK(app.preferences.draft.templates.count == 5);
-    click(803, 579); run(2);
+    pref_button("OK");
     CHECK(app.preferences.open && app.preferences.template_error[0]);
-    test_field(550, 380, "Custom starter");
-    test_field(550, 449, path);
-    for (int i = 0; i < 4; i++) click(555, 315);
+    preferences_control("template name", NULL, (int)app.preferences.template_generation, 0, "Custom starter");
+    preferences_control("template path", NULL, (int)app.preferences.template_generation, 0, path);
+    for (int i = 0; i < 4; i++) pref_button("Up");
     CHECK(app.preferences.template_index == 0);
     shot("38-templates-preferences");
-    click(803, 579); run(2);
+    pref_button("OK");
     CHECK(!app.preferences.open && app.prefs.templates.count == 5);
     CHECK(strcmp(app.prefs.templates.entries[0].name, "Custom starter") == 0);
     CHECK(strcmp(app.prefs.templates.entries[0].path, path) == 0);
@@ -1800,14 +1807,14 @@ static void test_templates(void) {
     template_menu();
     click(250, 196); run(2);
     CHECK(app.preferences.open);
-    click(710, 316); run(2);
+    pref_button("Reset Default");
     CHECK(app.preferences.draft.templates.count == 4);
-    click(735, 579); run(2);
+    pref_button("Cancel");
     CHECK(app.prefs.templates.count == 5);
     template_menu();
     click(250, 196); run(2);
-    click(710, 316); run(2);
-    click(803, 579); run(2);
+    pref_button("Reset Default");
+    pref_button("OK");
     CHECK(app.prefs.templates.count == 4);
     choose_template(1);
     CHECK(shown() && !shown()->doc.path && shown()->file_type == ec_file_type_of_stx("cpp"));
@@ -3582,6 +3589,9 @@ static void test_exit(void) {
 #include "selftest_compare_merge.h"
 #include "selftest_search_web.h"
 #include "selftest_context_help.h"
+#include "selftest_toolbar.h"
+#include "selftest_preferences_tree.h"
+#include "selftest_file_drop.h"
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--fixture-generate-tags")) {
@@ -3728,6 +3738,9 @@ int main(int argc, char **argv) {
     test_search_web();
     test_context_help();
     test_about();
+    test_toolbar_settings();
+    test_preferences_tree();
+    test_file_drop();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

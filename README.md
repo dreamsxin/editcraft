@@ -11,6 +11,8 @@ EditCraft 是一个用 C99 和 [CUI](https://github.com/yappologistic/CUI) 编�
 | [Windows x64 Beta 1](https://github.com/dreamsxin/editcraft/releases/tag/v0.1.0-beta.1) | 基础编辑、查找替换、折叠、打印预览、用户工具、FTP / 显式 FTPS。CLI 仅有 `--version` 和 `inspect`。 |
 | [开发分支基线 `07f49a1`](https://github.com/dreamsxin/editcraft/tree/07f49a14998bf4a1b13ce4e8d1644843ffb336ff) | 增加 Agent 文件编辑 CLI、项目、Ctags、HTML 工具、系统 Git、拼写检查和只读的 Compare Files。下文的 Agent 示例适用于此基线及后续版本。 |
 | WP-24 首批开发版 | 增加差异块双向复制、Search Web 和 Context Help，补齐源码与自检文件，使用新的 EditCraft 程序图标。 |
+| WP-24 第二批工作区 | Preferences 三组导航、标准工具栏定制、Compare Files 比较规则和 `editcraft-cli diff`。 |
+| WP-24 第三批工作区 | 修复从文件管理器拖入文件无法打开的问题，支持多文件和已打开页签复用。 |
 
 [功能规格 §9](docs/02-功能规格.md#9-后续功能与验收条件) 列出后续需求及验收条件。[实施路线 §3](docs/07-实施路线.md#3-工作包) 记录交付范围和验证结果。
 
@@ -88,6 +90,16 @@ with tempfile.TemporaryDirectory() as folder:
 - **返回约定**：上述五个命令在 stdout 输出一个 UTF-8 JSON 对象，含 `version:1` 和 `ok`。失败时含 `code`、`error`。退出码：`0` 成功，`1` 文件或权限错误，`2` 参数错误，`3` 版本、匹配或写入冲突，`4` 文本、范围、大小或文件类型不支持。
 - **文件边界**：写入使用同目录排他暂存文件和原子发布，拒绝末端符号链接、硬链接及非普通文件。`revision` 用于检测内容变化，不是身份凭证。外部写入者仍可能在最后一次核对和替换之间修改文件。只给 Agent 授权的工作目录，避免与其他写入者同时修改。
 
+### 只读比较（WP-24 第二批）
+
+```bash
+editcraft-cli diff before.ini after.ini --json --ignore-space --ignore-case --ignore-eol --ignore-regex 'build=[0-9]+'
+```
+
+成功退出码为 `0`，用 `equal` 区分相同与有差异。`stats` 给出过滤后的行数、增删行和差异块数。`hunks` 中的 `left` / `right` 为去掉 BOM 后的原文 UTF-8 字节范围 `[start,end)`，包含行尾和块内部跳过的行。结果不包含正文。`approximate` 为真时需人工复核。写入前请检查原文和对应侧的 `revision`，不要直接覆盖过滤后的范围。
+
+每侧最多 1 MiB、10,000 行、每行 1,024 字节（不计换行）。`--ignore-regex` 接受最多 255 字节的单行 CUI 正则，拒绝空匹配和部分复杂重复模式。先去除匹配文本，再由 `--ignore-space` 去掉空格与水平制表符，`--ignore-case` 忽略 ASCII 大小写并作用于正则，`--ignore-blank-lines` 跳过空白行，`--ignore-eol` 忽略换行格式及末尾换行差异。
+
 ### 和桌面窗口配合
 
 CLI 编辑的是**磁盘文件**，不读取或修改窗口中的未保存缓冲，也不会加入窗口的撤销栈。请先保存手工修改，CLI 写入后再核对文件变化；必要时对干净文档使用 Document > Reload。Windows 下开启 Lock Files 可能阻止 CLI 写入。
@@ -105,6 +117,8 @@ $state = Join-Path $env:TEMP ("editcraft-" + [guid]::NewGuid() + ".json")
 
 ## 桌面编辑功能
 
+**拖入打开文件（WP-24 第三批）**：从资源管理器把一个或多个文件拖到 EditCraft 主窗口即可打开。重复拖入只切换页签，保留未保存的修改。文件夹和无法打开的文件会跳过。若有保存确认或设置对话框，请先关闭它再拖入。无需开启编辑区的 Allow Drag & Drop。详见 [文件拖放交互](docs/03-界面设计.md#421-从文件管理器拖入文件)。
+
 | 场景 | 功能 |
 | --- | --- |
 | 日常编辑 | 多文档页签、分栏、自动换行、列选区、Select Word All、复合撤销、返回上次保存点 |
@@ -114,6 +128,13 @@ $state = Join-Path $env:TEMP ("editcraft-" + [guid]::NewGuid() + ".json")
 | 项目与工具 | 项目 INI、User Tools、输出窗口、键击录制、工作区恢复、远端文件编辑 |
 
 HTML Tidy 需将 `EDITCRAFT_TIDY` 设为可信可执行文件的绝对路径。Auto Run Groups 默认为关闭，仅在本次会话中显式启用。CLI 文件操作不会触发 GUI 的自动工具组。
+
+### 首选项（WP-24 第二批）
+
+Tools > Preferences 提供 General、File、Tools 三个可折叠分组，共 13 个页面。单击分组名称打开对应页，单击箭头收起或展开。左栏获得焦点后可用上下键选页、左右键折叠和展开。Apply 立即应用并保留窗口，Cancel 只放弃上次 Apply 之后的改动。
+
+- General 可以设置最近文件数量（0–32，0 清空并停用列表）、重开文件时恢复光标和滚动位置，以及 Home 键是否先到首个非空白字符。
+- Tools > Toolbar 可筛选、增删、排序或隐藏标准工具栏按钮，设置分隔线或恢复默认。最多 32 个按钮。User Toolbar 和 HTML Toolbar 仍使用各自的配置方式。
 
 ### Git 与 SSH
 
@@ -141,6 +162,8 @@ HTML Tidy 需将 `EDITCRAFT_TIDY` 设为可信可执行文件的绝对路径。A
 3. **Copy to Right** 将左侧选中的差异块复制到右侧，**Copy to Left** 方向相反。源侧为空会删除目标块。只修改目标页签，不写入磁盘。
 4. 点击 Undo Copy 撤销最近一次复制，或关闭比较窗口，在目标页签按 `Ctrl+Z`。检查结果后再保存。只读目标及近似差异不允许合并。
 
+第二批增加 Rules，与 CLI 的 `diff` 共用规则。启用空白、大小写、空行或正则过滤时，简化视图显示过滤后的文本和行号，暂停双向复制。点击 Show Original 可回到原文继续合并。仅勾选 Ignore EOL 时可以复制。
+
 ### 查找与帮助（WP-24 首批）
 
 - `Shift+F8`（Search Web）：预览选区或光标处的词，可以编辑查询。按 Search 才会通过浏览器将查询发送给 DuckDuckGo。请勿发送敏感信息。
@@ -152,8 +175,8 @@ Tools > Spell Check 检查当前文档。Windows 默认使用系统拼写 API。
 
 ## 后续功能（尚未实现）
 
-- **文件比较**。计划增加空白、大小写、空行和正则忽略规则、手动对齐、差异导航条和大文件比较。目录递归比较与三方合并单独验收。
-- **Agent CLI**。候选命令 `diff`、`compare-dir`、`merge` 用于结构化比较和合并。按行编辑、正则替换与批量文件预览也在规划中。当前自动化脚本请使用上面的五个文件命令。
+- **文件比较**。计划增加手动对齐、差异导航条和大文件比较。目录递归比较与三方合并单独验收。
+- **Agent CLI**。`compare-dir`、`merge`、按行编辑、正则替换与批量文件预览仍在规划中。
 - **编辑和迁移**。任意位置的多光标、自动换行下的列选区、Emmet、设置导入向导和 SFTP 仍有待开发。真实打印和完整的 macOS/Linux 验证仍待进行。
 
 ## 源码构建

@@ -542,15 +542,15 @@ static void test_printing(void) {
      * collects: after 30 frames, or 300 for one that keeps text): the pages are left that long before what is gone is looked for */
     run_keyed(EC_TOOLS_PREFERENCES);
     run(2);
-    preferences_control("User tools", NULL, 0, 0x4A570005u, NULL);
+    pref_page("User tools");
     CHECK(app.preferences.open && app.preferences.page == PRINT_PAGE - 2 && prefs_has("Configure User Tools", -1, 0));
-    preferences_control("Tools", NULL, 0, 0x4A570005u, NULL);
+    pref_page("Tools");
     run(370);
     CHECK(app.preferences.page == TOOLS_PAGE && prefs_has("browser location", 1, 0) && !prefs_has("Configure User Tools", -1, 0));
-    preferences_control("User tools", NULL, 0, 0x4A570005u, NULL);
+    pref_page("User tools");
     run(370);
     CHECK(app.preferences.page == PRINT_PAGE - 2 && prefs_has("Configure User Tools", -1, 0) && !prefs_has("browser location", 1, 0));
-    preferences_control("Print", NULL, 0, 0x4A570005u, NULL);
+    pref_page("Print");
     CHECK(app.preferences.page == PRINT_PAGE && control_in("Preferences", app.preferences.print_generation, "left margin", 0, &x, &y));
     plain_click("Preferences", "Cancel");
     run(2);

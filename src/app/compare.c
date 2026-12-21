@@ -7,8 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The viewer paints at most 1024 bytes of each line. Don't show partial lines. */
-enum { EC_COMPARE_BYTES = 1024 * 1024, EC_COMPARE_LINES = 10000, EC_COMPARE_LINE = 1024 };
+/* Bound allocations and edits here. The shared builder checks the viewer's
+ * line count and per-line byte limits on both original snapshots. */
+enum { EC_COMPARE_BYTES = 1024 * 1024, EC_COMPARE_LINES = 10000 };
 enum { COPY_NONE, COPY_LEFT, COPY_RIGHT, COPY_UNDO };
 
 static size_t compare_lines(const ec_doc *d) {
@@ -16,31 +17,20 @@ static size_t compare_lines(const ec_doc *d) {
     return n && ec_doc_line_start(d, n - 1) == d->len ? n - 1 : n;
 }
 
-static const char *ec_compare_snapshot(const ec_doc *d, char **out, bool *bare_cr) {
-    size_t lines = compare_lines(d);
+static const char *ec_compare_snapshot(const ec_doc *d, char **out) {
     if (d->len > EC_COMPARE_BYTES) return "The text exceeds 1 MiB.";
-    if (lines > EC_COMPARE_LINES) return "The text exceeds 10,000 lines.";
-    for (size_t i = 0; i < lines; i++) {
-        size_t len = ec_doc_line_end(d, i) - ec_doc_line_start(d, i) - (size_t)ec_doc_line_term(d, i);
-        if (len > EC_COMPARE_LINE) return "A line exceeds the viewer's 1,024-byte limit.";
-    }
     char *s = ec_doc_slice(d, 0, d->len);
     if (!s) return "Not enough memory to compare the texts.";
     if (memchr(s, 0, d->len)) { free(s); return "The text contains a NUL byte."; }
-    /* Only the display copy translates standalone CR to LF. */
-    for (size_t i = 0; i < d->len; i++) {
-        if (s[i] == '\r' && s[i + 1] != '\n') { s[i] = '\n'; *bare_cr = true; }
-    }
+    /* The shared diff maps original bytes, including standalone CR. */
     *out = s;
     return NULL;
 }
 
 static void ec_compare_clear(ec_compare *c) {
-    free(c->text[0]);
-    free(c->text[1]);
+    ec_diff_free(&c->data);
     c->text[0] = c->text[1] = NULL;
     c->error = NULL;
-    c->bare_cr = false;
     c->result = (cui_diff_result){0};
 }
 
@@ -48,6 +38,9 @@ void ec_compare_free(ec_app *a) {
     ec_compare *c = &a->compare;
     ec_compare_clear(c);
     c->open = c->pending = false;
+    c->rules_open = c->rules_pending = false;
+    c->rules = (ec_diff_rules){ .ignore_eol = c->rules.ignore_eol };
+    c->rule_error[0] = 0;
     c->action = COPY_NONE;
     c->undo_serial = 0;
     c->notice = NULL;
@@ -87,25 +80,16 @@ static bool can_undo(ec_app *a, const ec_document *d) {
            writable(a, d) && ec_doc_can_undo(&d->doc);
 }
 
-/* Resolve the selected block with exactly the same line diff and flags as
- * the viewer. Split and inline display rows are not document line numbers. */
-static bool selected_hunk(const ec_compare *c, cui_diff_hunk *hunk) {
-    if (c->current < 0 || c->current >= c->result.changes || c->result.approximate) return false;
-    int cap = c->current + 1;
-    cui_diff_hunk *list = malloc((size_t)cap * sizeof *list);
-    if (!list) return false;
-    cui_diff_stats stats;
-    int count = cui_diff_compute(c->text[0], strlen(c->text[0]), c->text[1], strlen(c->text[1]),
-                                 c->ignore_eol ? CUI_DIFF_IGNORE_EOL : 0, list, cap, &stats);
-    bool ok = count == c->result.changes && !stats.approximate;
-    if (ok) *hunk = list[c->current];
-    free(list);
-    return ok;
+/* Filtered rows can omit source lines. Check both at the buttons and again
+ * at execution, and never use a hunk the viewer did not report. */
+static bool copyable(const ec_compare *c) {
+    return !ec_diff_filtered(&c->rules) && !c->rules_pending && !c->data.stats.approximate && !c->result.approximate &&
+           c->data.count == c->result.changes && c->current >= 0 && c->current < c->data.count;
 }
 
 static const char *copy_hunk(ec_compare *c, const ec_doc *src, ec_document *target, int side) {
-    cui_diff_hunk h;
-    if (!selected_hunk(c, &h)) return "Select an exact difference first.";
+    if (!copyable(c)) return "Select an exact difference in the original view first.";
+    cui_diff_hunk h = c->data.hunks[c->current];
     size_t from = side ? h.old_start : h.new_start, n = side ? h.old_count : h.new_count;
     size_t to = side ? h.new_start : h.old_start, count = side ? h.new_count : h.old_count;
     ec_doc *dst = &target->doc;
@@ -124,10 +108,10 @@ static const char *copy_hunk(ec_compare *c, const ec_doc *src, ec_document *targ
     for (size_t i = from; i < from + n; i++) {
         size_t p = ec_doc_line_start(src, i), q = ec_doc_line_end(src, i);
         int ending = ec_doc_line_term(src, i);
-        if (c->ignore_eol) q -= (size_t)ending;
+        if (c->rules.ignore_eol) q -= (size_t)ending;
         ec_doc_copy(src, p, q, text + len, q - p + 1);
         len += q - p;
-        if (c->ignore_eol && (ending || end < dst->len)) { memcpy(text + len, eol, term); len += term; }
+        if (c->rules.ignore_eol && (ending || end < dst->len)) { memcpy(text + len, eol, term); len += term; }
     }
     if (dst->len - (end - begin) + len > EC_COMPARE_BYTES) { free(text); return "Copy would exceed 1 MiB."; }
     ec_view *v = &target->view;
@@ -142,6 +126,64 @@ static const char *copy_hunk(ec_compare *c, const ec_doc *src, ec_document *targ
     c->undo_serial = target->serial;
     c->undo_seq = dst->edit_seq;
     return side ? "Copied to right. Not saved." : "Copied to left. Not saved.";
+}
+
+/* Keep the selected change close to its original byte position when the
+ * rules hide earlier differences or restore skipped lines. */
+static int compare_relocate(const ec_compare *c, const ec_diff_data *next) {
+    if ((!ec_diff_filtered(&c->rules) && !ec_diff_filtered(&c->draft)) ||
+        c->current < 0 || c->current >= c->data.count) return 0;
+    cui_diff_hunk old = c->data.hunks[c->current];
+    int side = old.old_count ? 0 : 1, best = 0;
+    size_t pos, end, distance = SIZE_MAX;
+    ec_diff_range(&c->data, side, side ? old.new_start : old.old_start, side ? old.new_count : old.old_count, &pos, &end);
+    for (int i = 0; i < next->count; i++) {
+        cui_diff_hunk h = next->hunks[i];
+        size_t start;
+        ec_diff_range(next, side, side ? h.new_start : h.old_start, side ? h.new_count : h.old_count, &start, &end);
+        size_t gap = pos < start ? start - pos : pos >= end ? pos - end + 1 : 0;
+        if (gap < distance) { distance = gap; best = i; }
+        if (start >= pos || !gap) break;
+    }
+    return best;
+}
+
+static void compare_refresh(ec_compare *c, ec_document *docs[2]) {
+    ec_diff_data next = {0};
+    char *raw[2] = { NULL, NULL };
+    const char *error = ec_compare_snapshot(&docs[0]->doc, &raw[0]);
+    if (!error) error = ec_compare_snapshot(&docs[1]->doc, &raw[1]);
+    bool apply = c->rules_pending;
+    c->rules_pending = false;
+    char *message = apply ? c->rule_error : c->build_error;
+    size_t cap = apply ? sizeof c->rule_error : sizeof c->build_error;
+    if (error) snprintf(message, cap, "%s", error);
+    else if (!ec_diff_build(&next, raw[0], raw[1], apply ? &c->draft : &c->rules, message, cap)) error = message;
+    free(raw[0]);
+    free(raw[1]);
+    if (apply && error) {
+        /* A bad draft never replaces the live comparison. If a tab changed
+         * too, its sequence still causes a refresh under the old rules. */
+        c->rules_open = true;
+        c->field_generation++;
+        return;
+    }
+    if (apply) {
+        c->current = compare_relocate(c, &next);
+        c->rules = c->draft;
+        c->rules_open = false;
+        c->rule_error[0] = 0;
+        c->notice = NULL;
+    }
+    ec_compare_clear(c);
+    c->pending = false;
+    c->error = error;
+    c->data = next;
+    for (int j = 0; j < 2; j++) {
+        c->seq[j] = docs[j]->doc.edit_seq;
+        c->text[j] = c->data.text[j];
+    }
+    if (c->current < 0) c->current = 0;
 }
 
 /* Run queued edits at frame start, before the editor and either side of
@@ -173,14 +215,8 @@ void ec_compare_pending(ec_app *a) {
         c->action = COPY_NONE;
         c->pending = true;
     } else if (changed) c->notice = NULL;
-    if (!c->pending && !changed) return;
-    ec_compare_clear(c);
-    c->pending = false;
-    for (int j = 0; j < 2; j++) {
-        c->seq[j] = docs[j]->doc.edit_seq;
-        if (!c->error) c->error = ec_compare_snapshot(&docs[j]->doc, &c->text[j], &c->bare_cr);
-    }
-    if (c->current < 0) c->current = 0;
+    if (changed) c->pending = true;
+    if (c->pending || c->rules_pending) compare_refresh(c, docs);
 }
 
 static void compare_navigation(cui_ctx *ui, ec_compare *c) {
@@ -190,17 +226,61 @@ static void compare_navigation(cui_ctx *ui, ec_compare *c) {
     if (cui_button(ui, "Next", .size = CUI_SIZE_SM, .disabled = !count || c->current + 1 >= count)) c->current++;
     cui_checkbox(ui, "Inline", &c->inline_view);
     cui_checkbox(ui, "Show All", &c->show_all);
-    if (cui_checkbox(ui, "Ignore EOL", &c->ignore_eol)) { c->current = 0; c->notice = NULL; }
+    bool ignore_eol = c->rules.ignore_eol;
+    if (cui_checkbox(ui, "Ignore EOL", &ignore_eol)) {
+        c->draft = c->rules;
+        c->draft.ignore_eol = ignore_eol;
+        c->rules_pending = true;
+    }
 }
 
 static void compare_merge(cui_ctx *ui, ec_app *a, ec_document *left, ec_document *right) {
     ec_compare *c = &a->compare;
-    bool selected = c->current >= 0 && c->current < c->result.changes && !c->result.approximate;
+    bool selected = copyable(c);
     if (cui_button(ui, "Copy to Left", .size = CUI_SIZE_SM, .disabled = !selected || !writable(a, left))) c->action = COPY_LEFT;
     cui_tooltip(ui, "Replace the selected block on the left with the right side. An empty side deletes the block.");
     if (cui_button(ui, "Copy to Right", .size = CUI_SIZE_SM, .disabled = !selected || !writable(a, right))) c->action = COPY_RIGHT;
     cui_tooltip(ui, "Replace the selected block on the right with the left side. An empty side deletes the block.");
     if (cui_button(ui, "Undo Copy", .size = CUI_SIZE_SM, .disabled = !can_undo(a, left) && !can_undo(a, right))) c->action = COPY_UNDO;
+}
+
+static void compare_rules_page(cui_ctx *ui, ec_compare *c) {
+    ec_diff_rules *r = &c->draft;
+    cui_heading(ui, "Comparison rules", 3);
+    cui_push_id_int(ui, (int)c->field_generation);
+    int flags = cui_input(ui, "compare pattern", r->pattern, sizeof r->pattern,
+                          .label = "Ignore matches of this regular expression on each line",
+                          .placeholder = "Leave empty to keep all text", .width = CUI_FILL,
+                          .autofocus = true, .select_all = true);
+    cui_pop_id(ui);
+    if (flags & CUI_CHANGED) c->rule_error[0] = 0;
+    if (c->rule_error[0]) cui_text(ui, c->rule_error, .color = CUI_COLOR_DANGER);
+    cui_secondary(ui, "Matches are removed before the other rules run. Each match must contain at least one character.");
+    cui_checkbox(ui, "Ignore spaces and tabs", &r->ignore_space);
+    cui_checkbox(ui, "Ignore ASCII case (including regex matches)", &r->ignore_case);
+    cui_checkbox(ui, "Ignore blank lines", &r->ignore_blank);
+    cui_checkbox(ui, "Ignore EOL", &r->ignore_eol);
+    cui_dialog_footer(ui) {
+        if (cui_button(ui, "Reset")) {
+            c->draft = (ec_diff_rules){0};
+            c->rule_error[0] = 0;
+            c->field_generation++;
+            cui_request_wakeup(ui, 0);
+        }
+        if (cui_button(ui, "Cancel")) c->rules_open = false;
+        if (cui_button(ui, "Apply", .variant = CUI_BUTTON_PRIMARY) || (flags & CUI_SUBMITTED)) c->rules_pending = true;
+    }
+}
+
+static void compare_summary(cui_ctx *ui, const ec_compare *c) {
+    const ec_diff_rules *r = &c->rules;
+    char blank[80] = "", summary[480];
+    if (r->ignore_blank)
+        snprintf(blank, sizeof blank, "  Blank lines (%d left, %d right)", c->data.ignored[0], c->data.ignored[1]);
+    snprintf(summary, sizeof summary, "Ignored:%s%s%s%s%s%s", r->ignore_space ? "  Spaces and tabs" : "",
+             r->ignore_case ? "  ASCII case" : "", blank, r->ignore_eol ? "  EOL" : "",
+             r->pattern[0] ? "  Regex: " : "", r->pattern);
+    cui_text(ui, summary, .font = CUI_FONT_MEDIUM, .color = CUI_COLOR_WARNING, .nowrap = true, .width = CUI_FILL);
 }
 
 static void ec_compare_content(cui_ctx *ui, ec_app *a) {
@@ -260,18 +340,21 @@ static void ec_compare_content(cui_ctx *ui, ec_app *a) {
         }
     }
     if (narrow) cui_row(ui, .gap = 8) { compare_merge(ui, a, left, right); }
-    float height = fminf(580.0f, fmaxf(72.0f, viewport.y - (narrow ? 437 : 395)));
+    bool filtered = ec_diff_filtered(&c->rules);
+    if (filtered) compare_summary(ui, c);
+    float height = fminf(580.0f, fmaxf(72.0f, viewport.y - (narrow ? 437 : 395) - (filtered ? 38 : 0)));
+    int previous_count = c->result.changes;
     c->result = cui_diff_view(ui, "comparison", c->text[0], c->text[1], .height = height, .current = &c->current,
-                              .mode = c->inline_view ? CUI_DIFF_INLINE : CUI_DIFF_SPLIT, .no_fold = c->show_all, .ignore_eol = c->ignore_eol);
-    if (c->result.recomputed || c->result.current_changed) cui_request_wakeup(ui, 0);
+                              .mode = c->inline_view ? CUI_DIFF_INLINE : CUI_DIFF_SPLIT, .no_fold = c->show_all, .ignore_eol = c->rules.ignore_eol);
+    if (previous_count != c->result.changes || c->result.recomputed || c->result.current_changed) cui_request_wakeup(ui, 0);
     cui_row(ui, .gap = 12, .align = CUI_ALIGN_CENTER) {
-        if (c->result.changes)
+        if (c->result.changes != c->data.count) cui_text(ui, "Could not display all differences. Copy disabled.", .color = CUI_COLOR_DANGER);
+        else if (c->result.changes)
             cui_textf(ui, "Change %d of %d    +%d  -%d", c->current + 1, c->result.changes, c->result.added, c->result.removed);
-        else if (c->ignore_eol || !strcmp(c->text[0], c->text[1])) cui_text(ui, "No differences.");
-        else cui_text(ui, "Could not compare the texts.", .color = CUI_COLOR_DANGER);
-        if (c->result.approximate) cui_text(ui, "Approximate diff. Copy disabled.", .color = CUI_COLOR_WARNING);
+        else cui_text(ui, filtered ? "No differences under these rules." : "No differences.");
+        if (c->result.approximate || c->data.stats.approximate) cui_text(ui, "Approximate diff. Copy disabled.", .color = CUI_COLOR_WARNING);
         else if (c->notice) cui_text(ui, c->notice, .color = CUI_COLOR_TEXT_SECONDARY);
-        else if (c->bare_cr) cui_text(ui, "CR compared as LF.", .color = CUI_COLOR_TEXT_MUTED);
+        else if (c->data.bare_cr) cui_text(ui, "CR compared as LF.", .color = CUI_COLOR_TEXT_MUTED);
     }
 }
 
@@ -279,15 +362,31 @@ void ec_compare_dialog(cui_ctx *ui, ec_app *a) {
     ec_compare *c = &a->compare;
     if (!c->open) return;
     a->dialog_open = true;
-    cui_dialog(ui, "Compare Files", &c->open, .width = 980,
-               .description = "Copy replaces the selected block in the destination tab. An empty source deletes it. Changes are not saved automatically.") {
+    bool page = c->rules_open, filtered = ec_diff_filtered(&c->rules);
+    const char *description = page ? "Only Ignore EOL allows copying. Other rules show simplified text without changing either tab."
+        : filtered ? "Simplified view: text and line numbers are normalized. Copy is disabled to protect the original lines."
+        : "Copy replaces the selected block in the destination tab. An empty source deletes it. Changes are not saved automatically.";
+    cui_dialog(ui, "Compare Files", page ? &c->rules_open : &c->open, .width = page ? 640 : 980, .description = description) {
         cui_push_id_int(ui, (int)c->generation);
-        ec_compare_content(ui, a);
-        cui_dialog_footer(ui) {
-            if (cui_button(ui, "Close", .variant = CUI_BUTTON_PRIMARY)) c->open = false;
+        if (page) compare_rules_page(ui, c);
+        else {
+            ec_compare_content(ui, a);
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, "Rules")) {
+                    c->draft = c->rules;
+                    c->rule_error[0] = 0;
+                    c->field_generation++;
+                    c->rules_open = true;
+                }
+                if (filtered && cui_button(ui, "Show Original")) {
+                    c->draft = (ec_diff_rules){0};
+                    c->rules_pending = true;
+                }
+                if (cui_button(ui, "Close", .variant = CUI_BUTTON_PRIMARY)) c->open = false;
+            }
         }
         cui_pop_id(ui);
     }
     if (!c->open) ec_compare_free(a);
-    else if (c->pending || c->action) cui_request_wakeup(ui, 0);
+    else if (c->pending || c->action || c->rules_pending || page != c->rules_open) cui_request_wakeup(ui, 0);
 }

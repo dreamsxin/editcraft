@@ -16,7 +16,7 @@ static void test_spell_options(void) {
     app.preferences.page = 0;
     run_keyed(EC_TOOLS_PREFERENCES);
     run(16);
-    preferences_control("Spell checker", NULL, 0, 0x4A570005u, NULL);
+    pref_page("Spell checker");
     CHECK(app.preferences.open && app.preferences.page == 11);
     ec_spell_options *draft = &app.preferences.draft.spell;
     preferences_control("Skip HTML tags", NULL, 0, tick, NULL);

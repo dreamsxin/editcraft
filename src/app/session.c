@@ -450,6 +450,13 @@ bool ec_session_load(ec_app *a) {
                     if (strcmp(ini.key, key) == 0) a->date_default[i] = ec_flag(ini.value, true);
                 }
             }
+            else if (!strcmp(ini.key, "toolbar_items")) ec_toolbar_read(&a->prefs.toolbar, ini.value);
+            else if (!strcmp(ini.key, "restore_place")) a->prefs.restore_place = ec_flag(ini.value, true);
+            else if (!strcmp(ini.key, "smart_home")) a->prefs.smart_home = ec_flag(ini.value, true);
+            else if (!strcmp(ini.key, "recent_limit")) {
+                long limit = ec_long(ini.value, EC_RECENT_MAX);
+                if (limit >= 0 && limit <= EC_RECENT_MAX) a->prefs.recent_limit = (int)limit;
+            }
             else if (strcmp(ini.key, "reload_files") == 0) a->prefs.reload_files = ec_flag(ini.value, true);
             else if (strcmp(ini.key, "reload_buffers") == 0) a->prefs.reload_buffers = ec_flag(ini.value, true);
             else if (strcmp(ini.key, "create_document") == 0) a->prefs.create_document = ec_flag(ini.value, true);
@@ -502,6 +509,7 @@ bool ec_session_load(ec_app *a) {
         v->fixed_column_paste = a->fixed_column_paste;
     }
     ec_layout_finish_read(&a->prefs.layout);
+    ec_app_trim_recent(a);
     if (a->prefs.reload_buffers) ec_read_recover(a, recover, &recover_count);
 
     /* the documents that were open, in their order */
@@ -644,6 +652,8 @@ bool ec_session_save(ec_app *a) {
     fprintf(f, "\n[preferences]\nreload_files=%d\nreload_buffers=%d\ncreate_document=%d\nline_spacing=%.0f\ndefault_eol=%d\ndefault_encoding=%d\n",
             a->prefs.reload_files, a->prefs.reload_buffers, a->prefs.create_document,
             a->prefs.line_spacing, a->prefs.eol, a->prefs.encoding);
+    ec_toolbar_write(&a->prefs.toolbar, f);
+    fprintf(f, "restore_place=%d\nsmart_home=%d\nrecent_limit=%d\n", a->prefs.restore_place, a->prefs.smart_home, a->prefs.recent_limit);
     fprintf(f, "vcs=%s\n", a->vcs.cli ? "git" : a->vcs.git ? "tortoisegit" : "tortoisesvn");
     fprintf(f, "fixed_column_paste=%d\n", a->fixed_column_paste ? 1 : 0);
     for (int i = 0; i < 4; i++) if (a->prefs.tools.browser[i][0]) fprintf(f, "browser%d=%s\n", i + 1, a->prefs.tools.browser[i]);   /* the Tools page */

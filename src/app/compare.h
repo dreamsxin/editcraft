@@ -3,6 +3,7 @@
 #ifndef EC_COMPARE_H
 #define EC_COMPARE_H
 
+#include "app/diff.h"
 #include <cui/cui.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -10,13 +11,17 @@
 struct ec_app;
 
 typedef struct ec_compare {
-    bool open, pending, bare_cr;
-    bool inline_view, show_all, ignore_eol;
-    unsigned generation;
+    bool open, pending;
+    bool inline_view, show_all;
+    bool rules_open, rules_pending;
+    unsigned generation, field_generation;
+    ec_diff_rules rules, draft;
+    char rule_error[256], build_error[256];
     uint64_t serial[2], seq[2];
     uint64_t undo_serial, undo_seq;
     int current, action;
-    char *text[2];
+    ec_diff_data data;
+    char *text[2]; /* borrowed from data for the viewer */
     const char *error, *notice;
     cui_diff_result result;
 } ec_compare;

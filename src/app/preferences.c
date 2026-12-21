@@ -1,6 +1,7 @@
 #include "app/app.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -474,7 +475,7 @@ static void ec_preferences_all_types(cui_ctx *ui, ec_preferences_dialog *dlg, fl
 /* the pages of the list at the left, in its order: User tools sends on to the
  * dialog of the user tools. */
 enum { EC_PREF_SETTINGS = 4, EC_PREF_TEMPLATES, EC_PREF_COLORS, EC_PREF_LAYOUT, EC_PREF_USER_TOOLS,
-       EC_PREF_TOOLS, EC_PREF_PRINT, EC_PREF_SPELL };
+       EC_PREF_TOOLS, EC_PREF_PRINT, EC_PREF_SPELL, EC_PREF_TOOLBAR };
 enum { EC_TEMPLATE_BROWSE = 1, EC_TEMPLATE_OPEN };
 
 static void ec_template_select(ec_preferences_dialog *dlg, int index) {
@@ -551,6 +552,8 @@ static void ec_preferences_templates(cui_ctx *ui, ec_preferences_dialog *dlg, fl
 void ec_preferences_open(ec_app *a) {
     ec_preferences_dialog *dlg = &a->preferences;
     dlg->draft = a->prefs;
+    ec_toolbar_page_open(&dlg->toolbar);
+    memset(dlg->collapsed, 0, sizeof dlg->collapsed);
     ec_layout_draft_open(&dlg->layout, &a->prefs.layout);
     ec_colors_page_open(&dlg->colors_page);
     dlg->font_size = a->font_size;
@@ -732,7 +735,7 @@ void ec_preferences_pending(ec_app *a) {
     dlg->pending = false;
     bool had_explorer_extensions = dlg->associate_in_explorer && ec_file_types_explorer_extensions(NULL, 0) != 0;
     if (dlg->profile_dirty && !ec_prefs_apply_types(a, dlg)) {
-        dlg->open = true;
+        dlg->open = dlg->reveal_page = true;
         dlg->page = EC_PREF_SETTINGS;
         return;
     }
@@ -740,14 +743,16 @@ void ec_preferences_pending(ec_app *a) {
     if (memcmp(&a->prefs.colors, &dlg->draft.colors, sizeof a->prefs.colors) != 0 && a->config_dir &&
         !ec_colors_settings_save(&dlg->draft.colors, a->config_dir)) {
         ec_app_statusf(a, "The color settings could not be saved.");
-        dlg->open = true;
+        dlg->open = dlg->reveal_page = true;
         dlg->page = EC_PREF_COLORS;
         return;
     }
     ec_prefs_apply_function_patterns(dlg);
     a->prefs = dlg->draft;
+    ec_app_trim_recent(a);
+    dlg->profile_dirty = dlg->custom_dirty = false;
     a->font_size = (float)dlg->font_size;
-    a->editor_focus_request = true;
+    a->editor_focus_request = !dlg->open;
     if (dlg->associate_in_explorer) {
         char extensions[EC_FILE_TYPE_EXT_LIST_CAP];
         bool has_extensions = ec_file_types_explorer_extensions(extensions, sizeof extensions) != 0;
@@ -939,72 +944,200 @@ static void ec_preferences_spell(cui_ctx *ui, ec_app *a, float height) {
     }
 }
 
+/* Display order follows the three Preferences branches. Page IDs stay stable
+ * for commands that open a particular page, regardless of collapsed rows. */
+typedef struct ec_pref_page { const char *label; int page, group; bool root; } ec_pref_page;
+static const ec_pref_page ec_pref_pages[] = {
+    { "General", 0, 0, true }, { "Fonts", 1, 0, false }, { "Colors", EC_PREF_COLORS, 0, false },
+    { "Print", EC_PREF_PRINT, 0, false }, { "File", 2, 1, true },
+    { "Settings & Syntax", EC_PREF_SETTINGS, 1, false }, { "Templates", EC_PREF_TEMPLATES, 1, false },
+    { "Tools", EC_PREF_TOOLS, 2, true }, { "User tools", EC_PREF_USER_TOOLS, 2, false },
+    { "Keyboard", 3, 2, false }, { "Spell checker", EC_PREF_SPELL, 2, false },
+    { "Toolbar", EC_PREF_TOOLBAR, 2, false }, { "Layout", EC_PREF_LAYOUT, 2, false }
+};
+
+enum { EC_PAGE_COUNT = sizeof ec_pref_pages / sizeof ec_pref_pages[0] };
+
+typedef struct ec_page_paint {
+    const ec_pref_page *item;
+    cui_id id;
+    bool selected, collapsed, hover;
+} ec_page_paint;
+
+/* A compact row can shrink to 21 points on a short display. The disclosure
+ * arrow and label have separate actions, even though both select a page. */
+static void ec_paint_page(cui_ctx *ui, cui_rect r, void *user) {
+    const ec_page_paint *p = user;
+    const ec_pref_page *item = p->item;
+    cui_color fg = p->selected || item->root ? CUI_COLOR_FOREGROUND : CUI_COLOR_TEXT_SECONDARY;
+    cui_font font = item->root || p->selected ? CUI_FONT_MEDIUM : CUI_FONT_BODY;
+    float size = cui_theme_get(ui)->text_body * cui_theme_get(ui)->font_scale;
+    cui_text_metrics t = cui_measure_text(ui, font, size, item->label, -1);
+    if (p->selected || p->hover) cui_draw_rect(ui, r, CUI_CORNERS(5), p->selected ? CUI_COLOR_ACCENT_SUBTLE : CUI_COLOR_HOVER);
+    if (cui_focus_visible(ui, p->id)) cui_draw_rect_border(ui, r, CUI_CORNERS(5), CUI_TRANSPARENT, CUI_COLOR_ACCENT, 1);
+    if (item->root) cui_draw_icon(ui, p->collapsed ? CUI_ICON_CHEVRON_RIGHT : CUI_ICON_CHEVRON_DOWN,
+                                  (cui_rect){r.x + 3, r.y, 20, r.h}, 14, fg);
+    cui_draw_text(ui, font, size, (cui_vec2){r.x + (item->root ? 26 : 42), r.y + (r.h - t.height) * 0.5f}, fg, item->label, -1);
+}
+
+static void ec_preferences_tree(cui_ctx *ui, ec_preferences_dialog *dlg, float height) {
+    int selected = 0, row = 0, selected_row = 0;
+    for (int i = 0; i < EC_PAGE_COUNT; i++) if (ec_pref_pages[i].page == dlg->page) selected = i;
+    /* The cursor belongs to the selected page, even when keyboard focus is
+     * still on the row that was clicked before a sequence of arrow keys. */
+    cui_push_id(ui, "categories");
+    for (int i = 0; i < EC_PAGE_COUNT; i++) {
+        if (cui_focused_id(ui) != cui_make_id(ui, ec_pref_pages[i].label)) continue;
+        int step = cui_key_pressed(ui, CUI_KEY_DOWN) ? 1 : cui_key_pressed(ui, CUI_KEY_UP) ? -1 : 0;
+        if (step) {
+            for (int k = selected + step; k >= 0 && k < EC_PAGE_COUNT; k += step) {
+                if (!ec_pref_pages[k].root && dlg->collapsed[ec_pref_pages[k].group]) continue;
+                selected = k;
+                dlg->page = ec_pref_pages[k].page;
+                dlg->reveal_page = true;
+                break;
+            }
+        }
+        if (cui_key_pressed(ui, CUI_KEY_LEFT) || cui_key_pressed(ui, CUI_KEY_RIGHT)) {
+            int group = ec_pref_pages[selected].group;
+            while (selected > 0 && !ec_pref_pages[selected].root) selected--;
+            dlg->page = ec_pref_pages[selected].page;
+            dlg->collapsed[group] = cui_key_pressed(ui, CUI_KEY_LEFT);
+            cui_request_wakeup(ui, 0);
+        }
+        break;
+    }
+    cui_pop_id(ui);
+    if (dlg->reveal_page && !ec_pref_pages[selected].root) dlg->collapsed[ec_pref_pages[selected].group] = false;
+    float size = cui_theme_get(ui)->text_body * cui_theme_get(ui)->font_scale;
+    float width = fmaxf(182, ceilf(cui_measure_text(ui, CUI_FONT_MEDIUM, size, "Settings & Syntax", -1).width) + 68);
+    float h = fmaxf(ceilf(size + 6), fminf(32, floorf((height - 2) / EC_PAGE_COUNT)));
+    cui_box(ui, .width = CUI_PX(width), .height = CUI_PX(height), .border = 1, .border_color = CUI_COLOR_BORDER,
+            .radius = 7, .pad = 1, .bg = CUI_COLOR_SURFACE) {
+        cui_scroll(ui, .id = "preferences pages", .width = CUI_FILL, .height = CUI_FILL) {
+            cui_push_id(ui, "categories");
+            for (int i = 0; i < EC_PAGE_COUNT; i++) {
+                const ec_pref_page *item = &ec_pref_pages[i];
+                bool *fold = &dlg->collapsed[item->group];
+                if (!item->root && *fold) continue;
+                if (selected == i) selected_row = row;
+                cui_id id = cui_make_id(ui, item->label);
+                cui_rect r = cui_get_rect(ui, id);
+                cui_vec2 m = cui_mouse_pos(ui);
+                bool hover = m.x >= r.x && m.x < r.x + r.w && m.y >= r.y && m.y < r.y + r.h;
+                ec_page_paint paint = {item, id, selected == i, *fold, hover};
+                cui_canvas_result result = cui_canvas_ex(ui, item->label, CUI_FILL, CUI_PX(h), ec_paint_page, &paint, sizeof paint,
+                                                         &(cui_canvas_opts){ .focusable = true });
+                if (result.hovered) cui_set_cursor(ui, CUI_CURSOR_HAND);
+                if (item->root && result.clicked && result.hovered && result.mouse.x < 24) {
+                    *fold = !*fold;
+                    if (*fold && ec_pref_pages[selected].group == item->group) dlg->page = item->page;
+                    cui_request_wakeup(ui, 0);
+                } else if (result.clicked) {
+                    dlg->page = item->page;
+                    *fold = false;
+                    cui_request_wakeup(ui, 0);
+                }
+                row++;
+            }
+            cui_pop_id(ui);
+        }
+        if (dlg->reveal_page) {
+            cui_scroll_to(ui, "preferences pages", fmaxf(0, (selected_row + 1) * h - height + 2));
+            dlg->reveal_page = false;
+        }
+    }
+}
+
+static void ec_preferences_general(cui_ctx *ui, ec_preferences *prefs) {
+    bool compact = cui_viewport_size(ui).y < 550;
+    cui_scroll(ui, .id = "general preferences", .height = CUI_FILL, .gap = compact ? 5.0f : 11.0f) {
+        cui_text(ui, "Startup", .font = CUI_FONT_MEDIUM, .size = 15);
+        cui_checkbox(ui, "Reload working files on startup", &prefs->reload_files);
+        cui_checkbox(ui, "Reload unsaved buffers", &prefs->reload_buffers);
+        cui_checkbox(ui, "Create new document on startup", &prefs->create_document);
+        cui_separator(ui);
+        cui_text(ui, "Recent files", .font = CUI_FONT_MEDIUM, .size = 15);
+        double limit = prefs->recent_limit;
+        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+            cui_column(ui, .width = CUI_FILL) {
+                cui_text(ui, "Number of recent files");
+                if (!compact) cui_text(ui, "Set to 0 to clear and disable the list.", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+            }
+            if (cui_number(ui, "recent file limit", &limit, 0, EC_RECENT_MAX, .width = CUI_PX(110))) prefs->recent_limit = (int)limit;
+        }
+        if (compact && !prefs->recent_limit) cui_text(ui, "0 clears and disables the list.", .color = CUI_COLOR_WARNING);
+        cui_checkbox(ui, "Restore cursor and scroll position", &prefs->restore_place, .disabled = !prefs->recent_limit);
+        cui_separator(ui);
+        cui_text(ui, "Editing", .font = CUI_FONT_MEDIUM, .size = 15);
+        cui_checkbox(ui, "HOME key goes to first non-space character", &prefs->smart_home);
+    }
+}
+
 void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
     ec_preferences_dialog *dlg = &a->preferences;
-    static const char *pages[] = { "General", "Fonts", "File", "Keyboard", "Settings & Syntax", "Templates", "Colors", "Layout",
-                                   "User tools", "Tools", "Print", "Spell checker" };
     static const char *eols[] = { "PC (CRLF)", "UNIX (LF)", "Mac (CR)" };
     static const char *encs[] = { "UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "ANSI" };
-    float height = cui_viewport_size(ui).y;
-    float list_height = height < 380 ? 64 : 160;
-    float body_height = dlg->page >= 4 ? 368 : list_height + 110;
-    if (dlg->page == EC_PREF_COLORS || dlg->page == EC_PREF_LAYOUT || dlg->page == EC_PREF_PRINT || dlg->page == EC_PREF_SPELL)
-        body_height = height < 520 ? height - 176 : 390;
     if (!dlg->open) return;
+    float height = cui_viewport_size(ui).y;
+    float body_height = fminf(420, fmaxf(110, height - 202));
+    float list_height = fmaxf(64, body_height - 126);
     a->dialog_open = true;
-    cui_dialog(ui, "Preferences", &dlg->open, .width = 600) {
-        cui_row(ui, .width = CUI_FILL, .height = CUI_PX(body_height), .align = CUI_ALIGN_START, .gap = 16) {
-            cui_scroll(ui, .id = "preferences pages", .width = CUI_PX(100), .height = CUI_PX(body_height), .gap = 4) {
-                for (int i = 0; i < (int)(sizeof pages / sizeof pages[0]); i++) if (cui_nav_item(ui, pages[i], .selected = dlg->page == i)) dlg->page = i;
-            }
-            if (dlg->reveal_page) {
-                /* 32 px per navigation item and a 4 px gap. */
-                cui_scroll_to(ui, "preferences pages", dlg->page * 36.0f + 32.0f - body_height);
-                dlg->reveal_page = false;
-            }
-            cui_column(ui, .width = CUI_FILL, .gap = 8) {
+    cui_dialog(ui, "Preferences", &dlg->open, .width = 760, .draggable = true) {
+        cui_row(ui, .width = CUI_FILL, .height = CUI_PX(body_height), .align = CUI_ALIGN_START, .gap = 18) {
+            ec_preferences_tree(ui, dlg, body_height);
+            cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 8) {
                 switch (dlg->page) {
-                case 0:
-                    cui_checkbox(ui, "Reload working files on startup", &dlg->draft.reload_files);
-                    cui_checkbox(ui, "Reload unsaved buffers", &dlg->draft.reload_buffers);
-                    cui_checkbox(ui, "Create new document on startup", &dlg->draft.create_document);
-                    break;
+                case 0: ec_preferences_general(ui, &dlg->draft); break;
                 case 1:
-                    cui_text(ui, "Edit Window", .size = 15);
-                    cui_number(ui, "editor font size", &dlg->font_size, 6, 72, .label = "Size", .suffix = "pt", .width = CUI_FILL);
-                    cui_number(ui, "editor line spacing", &dlg->draft.line_spacing, 100, 200, .label = "Line space", .suffix = "%", .step = 5, .width = CUI_FILL);
-                    cui_checkbox(ui, "Printer font mirrors screen font", &dlg->draft.print.mirror);
-                    if (!dlg->draft.print.mirror) {
-                        char font[EC_PATH_MAX + 48];
-                        snprintf(font, sizeof font, "Printer font: %s, %d pt", a->printer_font_file[0] ? a->printer_font_file : "the default font",
-                                 (int)(a->printer_font_size + 0.5f));
-                        cui_text(ui, font, .color = CUI_COLOR_TEXT_MUTED);
-                        if (cui_button(ui, "Set Printer Font", .size = CUI_SIZE_SM)) {
-                            dlg->open = false;
-                            ec_app_post_command(EC_VIEW_PRINTER_FONT);
-                            cui_request_wakeup(ui, 0);
+                    cui_scroll(ui, .id = "font preferences", .height = CUI_FILL, .gap = 8) {
+                        cui_text(ui, "Edit Window", .size = 15);
+                        cui_number(ui, "editor font size", &dlg->font_size, 6, 72, .label = "Size", .suffix = "pt", .width = CUI_FILL);
+                        cui_number(ui, "editor line spacing", &dlg->draft.line_spacing, 100, 200, .label = "Line space", .suffix = "%", .step = 5, .width = CUI_FILL);
+                        cui_checkbox(ui, "Printer font mirrors screen font", &dlg->draft.print.mirror);
+                        if (!dlg->draft.print.mirror) {
+                            char font[EC_PATH_MAX + 48];
+                            snprintf(font, sizeof font, "Printer font: %s, %d pt", a->printer_font_file[0] ? a->printer_font_file : "the default font",
+                                     (int)(a->printer_font_size + 0.5f));
+                            cui_text(ui, font, .color = CUI_COLOR_TEXT_MUTED);
+                            if (cui_button(ui, "Set Printer Font", .size = CUI_SIZE_SM)) {
+                                dlg->open = false;
+                                ec_app_post_command(EC_VIEW_PRINTER_FONT);
+                                cui_request_wakeup(ui, 0);
+                            }
                         }
                     }
                     break;
                 case 2:
                     cui_scroll(ui, .id = "file preferences", .height = CUI_PX(body_height), .gap = 8) {
-                    cui_select(ui, "default eol", eols, 3, &dlg->draft.eol, .label = "Create new file as", .width = CUI_FILL);
-                    cui_select(ui, "default encoding", encs, ec_io_has_system_codec() ? 5 : 4, &dlg->draft.encoding,
-                               .label = "Default encoding", .width = CUI_FILL);
-                    cui_checkbox(ui, "Check file modification when saving", &dlg->draft.file_changes.check_save);
-                    cui_checkbox(ui, "Check file modification when activated", &dlg->draft.file_changes.check_activate);
-                    cui_checkbox(ui, "Lock file when checking modification", &dlg->draft.file_changes.lock_check);
-                    cui_checkbox(ui, "Reload modified files automatically", &dlg->draft.file_changes.auto_reload);
-                    cui_checkbox(ui, "Check file deletion", &dlg->draft.file_changes.check_delete);
+                        cui_select(ui, "default eol", eols, 3, &dlg->draft.eol, .label = "Create new file as", .width = CUI_FILL);
+                        cui_select(ui, "default encoding", encs, ec_io_has_system_codec() ? 5 : 4, &dlg->draft.encoding,
+                                   .label = "Default encoding", .width = CUI_FILL);
+                        cui_checkbox(ui, "Check file modification when saving", &dlg->draft.file_changes.check_save);
+                        cui_checkbox(ui, "Check file modification when activated", &dlg->draft.file_changes.check_activate);
+                        cui_checkbox(ui, "Lock file when checking modification", &dlg->draft.file_changes.lock_check);
+                        cui_checkbox(ui, "Reload modified files automatically", &dlg->draft.file_changes.auto_reload);
+                        cui_checkbox(ui, "Check file deletion", &dlg->draft.file_changes.check_delete);
                     }
                     break;
-                case 3: ec_preferences_keyboard(ui, dlg, list_height); break;
-                case EC_PREF_SETTINGS:
-                    if (dlg->function_mode) ec_preferences_functions(ui, dlg);
-                    else if (dlg->all_types) ec_preferences_all_types(ui, dlg, body_height);
-                    else ec_preferences_types(ui, a, height < 500 ? 64 : 96);
+                case 3:
+                    cui_scroll(ui, .id = "keyboard preferences", .height = CUI_FILL, .gap = 8) {
+                        ec_preferences_keyboard(ui, dlg, list_height);
+                    }
                     break;
-                case EC_PREF_TEMPLATES: ec_preferences_templates(ui, dlg, height < 500 ? 64 : 120); break;
+                case EC_PREF_SETTINGS:
+                    cui_scroll(ui, .id = "settings preferences", .height = CUI_FILL, .gap = 8, .horizontal = true) {
+                        if (dlg->function_mode) ec_preferences_functions(ui, dlg);
+                        else if (dlg->all_types) ec_preferences_all_types(ui, dlg, fmaxf(310, body_height));
+                        else ec_preferences_types(ui, a, height < 500 ? 64 : 96);
+                    }
+                    break;
+                case EC_PREF_TEMPLATES:
+                    cui_scroll(ui, .id = "template preferences", .height = CUI_FILL, .gap = 8, .horizontal = true) {
+                        ec_preferences_templates(ui, dlg, height < 500 ? 64 : 120);
+                    }
+                    break;
+                case EC_PREF_TOOLBAR: ec_toolbar_page(ui, &dlg->toolbar, &dlg->draft.toolbar, body_height); break;
                 case EC_PREF_COLORS:
                     cui_scroll(ui, .id = "colors preferences", .height = CUI_FILL) {
                         ec_colors_page_draw(ui, &dlg->colors_page, &dlg->draft.colors);
@@ -1049,7 +1182,9 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
         }
         cui_dialog_footer(ui) {
             if (cui_button(ui, "Cancel")) dlg->open = false;
-            if (cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY)) {
+            bool apply = cui_button(ui, "Apply");
+            bool accept = cui_button(ui, "OK", .variant = CUI_BUTTON_PRIMARY);
+            if (dlg->open && (apply || accept)) {
                 int invalid = -1;
                 for (int i = 0; i < dlg->draft.templates.count; i++) {
                     if (!ec_template_valid(&dlg->draft.templates.entries[i])) { invalid = i; break; }
@@ -1065,7 +1200,8 @@ void ec_preferences_panel(cui_ctx *ui, ec_app *a) {
                          !ec_prefs_spell_source(dlg, 1, dlg->draft.spell.language[1])) {
                     dlg->page = EC_PREF_SPELL;
                     dlg->reveal_page = true;
-                } else { dlg->pending = true; dlg->open = false; cui_request_wakeup(ui, 0); }
+                } else { dlg->pending = true; dlg->open = apply; cui_request_wakeup(ui, 0); }
+                if (!dlg->pending) dlg->reveal_page = true;
             }
         }
     }

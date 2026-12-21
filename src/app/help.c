@@ -158,22 +158,22 @@ static bool ec__hit(cui_ctx *ui, const char *id, cui_vec2 p) {
 
 /* Icon buttons use the tooltip as the scope and the icon as the inner ID.
  * Save All has a visible label, so it is an ordinary button instead. */
-static int ec__standard_target(cui_ctx *ui, cui_vec2 p) {
-    static const struct { const char *tip, *icon; int cmd; } buttons[] = {
-        { "New", CUI_ICON_FILE, EC_FILE_NEW_TEXT }, { "Open", CUI_ICON_FOLDER_OPEN, EC_FILE_OPEN },
-        { "Save", CUI_ICON_SAVE, EC_FILE_SAVE }, { "Undo", CUI_ICON_UNDO_2, EC_EDIT_UNDO },
-        { "Redo", CUI_ICON_REDO_2, EC_EDIT_REDO }, { "Cut", CUI_ICON_SCISSORS, EC_EDIT_CUT },
-        { "Copy", CUI_ICON_COPY, EC_EDIT_COPY }, { "Paste", CUI_ICON_CLIPBOARD, EC_EDIT_PASTE },
-        { "Larger font", CUI_ICON_ZOOM_IN, EC_VIEW_FONT_LARGER },
-        { "Smaller font", CUI_ICON_ZOOM_OUT, EC_VIEW_FONT_SMALLER }
-    };
+static int ec__standard_target(cui_ctx *ui, const ec_app *a, cui_vec2 p) {
+    int count, cmd = EC_VIEW_TOOLBAR;
+    const ec_toolbar_item *items = ec_toolbar_items(&a->prefs.toolbar, &count);
     cui_push_id(ui, "standard");
-    int cmd = ec__hit(ui, "All", p) ? EC_FILE_SAVE_ALL : EC_VIEW_TOOLBAR;
-    for (size_t i = 0; i < sizeof buttons / sizeof *buttons; i++) {
-        cui_push_id(ui, buttons[i].tip);
-        bool hit = ec__hit(ui, buttons[i].icon, p);
-        cui_pop_id(ui);
-        if (hit) { cmd = buttons[i].cmd; break; }
+    for (int i = 0; i < count; i++) {
+        int id = items[i].command;
+        const char *icon = ec_toolbar_icon(id);
+        if (items[i].hidden || !icon) continue;
+        bool hit;
+        if (id == EC_FILE_SAVE_ALL) hit = ec__hit(ui, "All", p);
+        else {
+            cui_push_id(ui, ec_toolbar_tip(id));
+            hit = ec__hit(ui, icon, p);
+            cui_pop_id(ui);
+        }
+        if (hit) { cmd = id; break; }
     }
     cui_pop_id(ui);
     return cmd;
@@ -223,7 +223,7 @@ static int ec__context_target(cui_ctx *ui, ec_app *a) {
         if (clear.h && p.y >= clear.y) return EC_VIEW_OUTPUT_WINDOW;
     }
     if (a->print.preview) return EC_FILE_PRINT_PREVIEW;
-    if (a->show_toolbar && ec__hit(ui, "standard", p)) return ec__standard_target(ui, p);
+    if (a->show_toolbar && ec__hit(ui, "standard", p)) return ec__standard_target(ui, a, p);
     if (a->show_user_toolbar && ec__hit(ui, "user tools", p)) return EC_TOOLS_CONFIGURE_USER_TOOLS;
     if (a->show_browser_toolbar && ec__hit(ui, "browser", p)) return EC_VIEW_BROWSER_TOOLBAR;
     if (ec_html_toolbar_visible(a) && ec__hit(ui, "html", p)) return EC_VIEW_HTML_TOOLBAR;

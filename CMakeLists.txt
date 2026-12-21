@@ -122,6 +122,8 @@ add_library(editcraft_app STATIC
     src/app/git_cli.c
     src/platform/git_host.c
     src/app/compare.c
+    src/app/diff.c
+    src/app/toolbar.c
     src/app/search_web.c
     src/app/spell.c
     src/app/spell_dict.c
@@ -191,6 +193,9 @@ if(EC_BUILD_TESTS)
     target_compile_definitions(test_ec_history_limit PRIVATE EC_UNDO_MAX_BYTES=262144)
     add_test(NAME ec_history_limit COMMAND test_ec_history_limit)
     if(TARGET editcraft_app)
+        add_executable(test_diff tests/test_diff.c)
+        target_link_libraries(test_diff PRIVATE editcraft_app ec_warnings)
+        add_test(NAME diff COMMAND test_diff)
         add_executable(test_spell_dict tests/test_spell_dict.c)
         target_link_libraries(test_spell_dict PRIVATE editcraft_app ec_warnings)
         add_test(NAME spell_dict COMMAND test_spell_dict)
@@ -217,5 +222,11 @@ if(EC_BUILD_SELFTEST AND EC_BUILD_APP)
     endif()
     if(EC_BUILD_TESTS)
         add_test(NAME selftest COMMAND ec_selftest)
+        if(WIN32)
+            add_executable(test_file_drop_win32 tests/test_file_drop_win32.c)
+            target_link_libraries(test_file_drop_win32 PRIVATE editcraft_app ec_warnings)
+            add_test(NAME file_drop_win32 COMMAND test_file_drop_win32)
+            set_tests_properties(file_drop_win32 PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+        endif()
     endif()
 endif()

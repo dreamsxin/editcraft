@@ -234,7 +234,7 @@ void ec_app_move_tab(ec_app *a, int from, int to) {
 
 /* where the caret was when the file was closed last time, if it was */
 static void ec_restore_place(ec_app *a, ec_document *d) {
-    if (!d->doc.path) return;
+    if (!d->doc.path || !a->prefs.restore_place) return;
     for (int i = 0; i < a->recent_count; i++) {
         if (a->recent[i] && strcmp(a->recent[i], d->doc.path) == 0) {
             d->view.caret = d->view.anchor = a->recent_caret[i] <= d->doc.len ? a->recent_caret[i] : d->doc.len;
@@ -257,14 +257,22 @@ static void ec_remember_place(ec_app *a, const ec_document *d) {
     }
 }
 
+void ec_app_trim_recent(ec_app *a) {
+    while (a->recent_count > a->prefs.recent_limit) {
+        free(a->recent[--a->recent_count]);
+        a->recent[a->recent_count] = NULL;
+    }
+}
+
 void ec_app_set_recent(ec_app *a, const char *path) {
+    if (!a->prefs.recent_limit) return;
     char *copy = ec_strdup(path);
     int at = -1;
     if (!copy) return;                            /* path may be the entry this call replaces */
     for (int i = 0; i < a->recent_count; i++) if (a->recent[i] && strcmp(a->recent[i], path) == 0) { at = i; break; }
     if (at < 0) {                                   /* a new one: the oldest goes when the list is full */
-        if (a->recent_count == EC_RECENT_MAX) {
-            free(a->recent[EC_RECENT_MAX - 1]);
+        if (a->recent_count == a->prefs.recent_limit) {
+            free(a->recent[a->recent_count - 1]);
             a->recent_count--;
         }
     } else {
@@ -461,6 +469,59 @@ static bool ec_open_file(ec_app *a, const char *path, ec_enc enc, bool recent, c
 }
 
 bool ec_app_open(ec_app *a, const char *path) { return ec_open_file(a, path, (ec_enc)-1, true, NULL, 0, NULL, NULL); }
+
+/* OS drops live in CUI only until end_frame. Consume them once at frame
+ * start, before any widget takes pointers into the movable document array. */
+static void ec_open_dropped_files(cui_ctx *ui, ec_app *a) {
+    int count = cui_dropped_file_count(ui);
+    if (!count) return;
+    if (a->dialog_open || ec_dialog_opened(a) || a->ask != EC_ASK_NONE || a->workspace_session.reload ||
+        a->print.run.on || a->exit_discard_dirty) {
+        ec_status(a, "Finish the current dialog or operation, then drop the files again.");
+        return;
+    }
+    int opened = 0, reused = 0, skipped = 0, unlocked = 0;
+    const char *failed = NULL;
+    for (int i = 0; i < count; i++) {
+        const char *path = cui_dropped_file(ui, i);
+        if (!path || !*path) { skipped++; continue; }
+        /* Check identity before reading. A second drop must preserve unsaved
+         * changes even if the file now has different bytes on disk. */
+        int existing = -1;
+        for (int k = 0; k < a->count; k++) {
+            const ec_document *d = &a->docs[k];
+            if (!d->remote && d->doc.path && ec_host_filechange_same_path(d->doc.path, path)) {
+                existing = k;
+                break;
+            }
+        }
+        if (existing >= 0) {
+            ec_app_activate(a, existing);
+            reused++;
+        } else {
+            ec_host_stamp stamp;
+            if (!ec_host_file_stamp(path, &stamp) || !ec_app_open(a, path)) {
+                if (!failed) failed = ec_path_name(path);
+                skipped++;
+                continue;
+            }
+            opened++;
+            if (a->lock_files && !a->docs[a->active].lock) unlocked++;
+        }
+    }
+    if (opened || reused) {
+        if (a->record.playing) ec_record_stop(a, "Playback stopped by file drop.");
+        if (a->print.preview) ec_print_preview_toggle(a);
+        a->split_placing.on = a->split_placing.dragging = false;
+        a->editor_focus_request = true;
+        cui_request_wakeup(ui, 0);
+    }
+    if (unlocked) ec_app_statusf(a, "Opened %d, already open %d, skipped %d. Could not lock %d file(s).", opened, reused, skipped, unlocked);
+    else if (skipped) ec_app_statusf(a, "Opened %d, already open %d, skipped %d. Cannot open %s", opened, reused, skipped,
+                                     failed && *failed ? failed : "this item. Drop regular files only.");
+    else if (count > 1) ec_app_statusf(a, "Opened %d, already open %d.", opened, reused);
+    else ec_app_statusf(a, reused ? "Already open: %s" : "Opened %s", a->docs[a->active].doc.name);
+}
 
 bool ec_app_open_at_tag(ec_app *a, const char *path, const ec_tag *tag, size_t *pos) {
     return ec_open_file(a, path, (ec_enc)-1, true, NULL, 0, tag, pos);
@@ -1865,6 +1926,10 @@ static void ec_run_queue(ec_app *a) {
             else if (e->key == CUI_KEY_ESCAPE && d && ec_view_clip_cancel(&d->view)) { /* leave Cliptext navigation */ }
             else if (e->key == CUI_KEY_ESCAPE && a->find_files.show) a->find_files.show = false;
             else if (e->key == CUI_KEY_ESCAPE && a->find.open) a->find.open = false;   /* the Find panel's own Escape */
+            else if (d && !a->prefs.smart_home && e->key == CUI_KEY_HOME && !(e->mods & ~CUI_MOD_SHIFT)) {
+                ec_view *v = &d->view;
+                ec_view_move_to_row(v, ec_view_caret_line(v), ec_view_caret_row(v), 0, (e->mods & CUI_MOD_SHIFT) != 0);
+            }
             else if (d && !(e->key == CUI_KEY_INSERT && a->lock_insert)) ec_editor_key(&d->view, e->mods, e->key);   /* Lock Insert Mode: the Insert key does nothing */
         }
         else if (d && e->kind == EV_TEXT && e->text) {
@@ -2040,7 +2105,7 @@ static void ec_no_document(cui_ctx *ui, ec_app *a) {
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
         cui_spacer(ui);
         if (cui_empty_state(ui, "No document is open", .icon = CUI_ICON_FILE_TEXT,
-                            .description = "New creates an empty document. Open shows a file of yours.", .action = "New document"))
+                            .description = "Drop files here or use File > Open (Ctrl+O).", .action = "New document"))
             ec_app_new(a);
         cui_spacer(ui);
     }
@@ -2084,6 +2149,7 @@ void ec_app_frame(cui_ctx *ui, ec_app *a) {
     ec_print_pending(a, ui);                       /* the next pages of a job go to the printer; Printer Setup that was asked for */
     ec_fonts_pending(a, ui);
     ec_winlist_pending(a);
+    ec_open_dropped_files(ui, a);
     ec_filechanges_pending(ui, a, a->ask == EC_ASK_NONE && !a->menu_open && !a->dialog_open && !ec_dialog_opened(a));
     if (!a->workspace_session.reload && a->ask != EC_ASK_EXIT && !ec_filechanges_dialog_open(a)) ec_app_watch(ui, a);
     if (a->paste_filter.pending) ec_paste_filter_pending(a);
@@ -2223,6 +2289,8 @@ void ec_app_init(ec_app *a, const char *config_dir) {
     a->font_fallback = -1;
     a->prefs.reload_files = a->prefs.reload_buffers = a->prefs.create_document = true;
     a->prefs.line_spacing = 100;
+    a->prefs.smart_home = a->prefs.restore_place = true;
+    a->prefs.recent_limit = EC_RECENT_MAX;
     a->vcs.cli = true;
     a->prefs.spell = (ec_spell_options){ .ignore_urls = true, .ignore_caps = true, .ignore_mixed = true,
                                          .skip_html = true, .latin_only = true };

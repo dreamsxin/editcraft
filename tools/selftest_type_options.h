@@ -63,7 +63,7 @@ static void test_type_options_form(const char *acp_path, int file_type) {
     CHECK(!app.preferences.open && !app.dialog_open);
     for (int save = 0; save <= 1; save++) {
         open_preferences();
-        type_options_click("Settings & Syntax", 0x4A570005u, false);
+        pref_page("Settings & Syntax");
         type_options_click("Type Settings", 0, false);
         CHECK(app.preferences.all_types && app.preferences.type_origins[app.preferences.type_index] == file_type);
         type_options_input("type completion path", acp_path);

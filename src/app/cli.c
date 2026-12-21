@@ -1,6 +1,7 @@
 /* The console companion edits disk files, not a running editor's buffers. */
 #include "app/host.h"
 #include "app/cli_file.h"
+#include "app/diff.h"
 #include "core/ec_doc.h"
 
 #include <stdio.h>
@@ -19,11 +20,18 @@ static const char usage[] =
     "       editcraft-cli inspect <snapshot.json>\n"
     "       editcraft-cli read FILE [--start N] [--end N]\n"
     "       editcraft-cli find FILE --text STRING\n"
+    "       editcraft-cli diff LEFT RIGHT [--json] [--ignore-space] [--ignore-case]\n"
+    "                          [--ignore-blank-lines] [--ignore-eol] [--ignore-regex PATTERN]\n"
     "       editcraft-cli create FILE (--text STRING | --stdin) [--dry-run]\n"
     "       editcraft-cli edit FILE --start N --end N (--text STRING | --stdin) [OPTIONS]\n"
     "       editcraft-cli replace FILE --old STRING (--new STRING | --stdin) [--all] [OPTIONS]\n"
     "OPTIONS: --if-revision TOKEN  --dry-run\n"
     "UTF-8 byte ranges [start,end), excluding the BOM. Equal offsets insert; empty text deletes.\n"
+    "Diff is read-only; JSON by default, exit 0 even for differences. No file text is returned.\n"
+    "Diff limits per side: 1 MiB without BOM, 10,000 lines, 1,024 bytes per line without EOL.\n"
+    "Bare CR compares as LF. Ignore space removes spaces and tabs. Ignore case is ASCII only.\n"
+    "PATTERN: single-line CUI regex, up to 255 UTF-8 bytes. Empty matches are invalid.\n"
+    "Diff stats reflect filters. Hunk ranges use original bytes. Check approximate before use.\n"
     "File commands return JSON. Exit: 0 success, 1 I/O, 2 usage, 3 conflict, 4 invalid data.\n";
 
 static int inspect(const char *path) {
@@ -124,6 +132,97 @@ static bool valid(const char *s, size_t len) {
     return len <= CLI_LIMIT && !memchr(s, 0, len) && ec_utf8_valid(s, len);
 }
 
+static size_t bom_size(const char *s, size_t len) {
+    return len >= 3 && !memcmp(s, "\xef\xbb\xbf", 3) ? 3 : 0;
+}
+
+static int diff_args(char **args, ec_diff_rules *rules) {
+    bool json = false;
+    for (int i = 2; i <= 3; i++) {
+        if (!args[i] || !*args[i] || !strncmp(args[i], "--", 2))
+            return fail(2, "Expected diff LEFT RIGHT followed by optional filters.");
+    }
+    for (int i = 4; args[i]; i++) {
+        const char *key = args[i];
+        if (!strcmp(key, "--json") && !json) json = true;
+        else if (!strcmp(key, "--ignore-space") && !rules->ignore_space) rules->ignore_space = true;
+        else if (!strcmp(key, "--ignore-case") && !rules->ignore_case) rules->ignore_case = true;
+        else if (!strcmp(key, "--ignore-blank-lines") && !rules->ignore_blank) rules->ignore_blank = true;
+        else if (!strcmp(key, "--ignore-eol") && !rules->ignore_eol) rules->ignore_eol = true;
+        else if (!strcmp(key, "--ignore-regex") && !rules->pattern[0]) {
+            const char *pattern = args[++i];
+            if (!pattern || !*pattern) return fail(2, "Expected a nonempty --ignore-regex PATTERN.");
+            size_t n = strlen(pattern);
+            if (n >= sizeof rules->pattern || !ec_utf8_valid(pattern, n))
+                return fail(EC_CLI_INVALID, "Expected a UTF-8 pattern of at most 255 bytes.");
+            memcpy(rules->pattern, pattern, n + 1);
+        } else return fail(2, "Unknown or duplicate diff option. See editcraft-cli --help.");
+    }
+    return 0;
+}
+
+typedef struct {
+    char *raw;
+    size_t bom, bytes;
+    char token[32];
+} diff_input;
+
+static void diff_json(const diff_input inputs[2], const ec_diff_data *data) {
+    const cui_diff_stats *stats = &data->stats;
+    printf("{\"version\":1,\"ok\":true,\"equal\":%s,\"approximate\":%s",
+           data->count ? "false" : "true", stats->approximate ? "true" : "false");
+    for (int side = 0; side < 2; side++) {
+        const diff_input *in = &inputs[side];
+        printf(",\"%s\":{\"revision\":\"%s\",\"bytes\":%zu,\"bom\":%s}",
+               side ? "right" : "left", in->token, in->bytes, in->bom ? "true" : "false");
+    }
+    printf(",\"stats\":{\"left_lines\":%d,\"right_lines\":%d,\"added\":%d,\"removed\":%d,\"hunks\":%d},\"hunks\":[",
+           stats->old_lines, stats->new_lines, stats->added, stats->removed, data->count);
+    for (int i = 0; i < data->count; i++) {
+        const cui_diff_hunk *h = &data->hunks[i];
+        size_t a, b, c, d;
+        ec_diff_range(data, 0, h->old_start, h->old_count, &a, &b);
+        ec_diff_range(data, 1, h->new_start, h->new_count, &c, &d);
+        printf("%s{\"left\":{\"start\":%zu,\"end\":%zu},\"right\":{\"start\":%zu,\"end\":%zu}}",
+               i ? "," : "", a, b, c, d);
+    }
+    puts("]}");
+}
+
+static int diff_command(char **args) {
+    ec_diff_rules rules = {0};
+    int code = diff_args(args, &rules);
+    if (code) return code;
+    diff_input inputs[2] = {0};
+    ec_diff_data data = {0};
+    char error[256] = {0};
+    for (int side = 0; side < 2; side++) {
+        diff_input *in = &inputs[side];
+        size_t size;
+        code = ec_cli_read(args[2 + side], &in->raw, &size);
+        if (code) {
+            fail(code, side ? "Cannot read right file." : "Cannot read left file.");
+            goto done;
+        }
+        in->bom = bom_size(in->raw, size);
+        in->bytes = size - in->bom;
+        if (!valid(in->raw + in->bom, in->bytes)) {
+            code = fail(EC_CLI_INVALID, "Expected UTF-8 files without NUL bytes.");
+            goto done;
+        }
+        revision(in->raw, size, in->token);
+    }
+    if (!ec_diff_build(&data, inputs[0].raw + inputs[0].bom, inputs[1].raw + inputs[1].bom,
+                       &rules, error, sizeof error))
+        code = fail(EC_CLI_INVALID, *error ? error : "Cannot compare the files.");
+    else diff_json(inputs, &data);
+done:
+    ec_diff_free(&data);
+    free(inputs[0].raw);
+    free(inputs[1].raw);
+    return code;
+}
+
 static bool boundary(const char *s, size_t pos) {
     return !pos || (((unsigned char)s[pos] & 0xc0) != 0x80 && !(s[pos] == '\n' && s[pos - 1] == '\r'));
 }
@@ -147,7 +246,7 @@ static void find_text(const char *text, const char *needle) {
 }
 
 static int execute(request *r, const char *raw, size_t size) {
-    size_t bom = size >= 3 && !memcmp(raw, "\xef\xbb\xbf", 3) ? 3 : 0;
+    size_t bom = bom_size(raw, size);
     const char *text = raw + bom;
     size_t len = size - bom, n = r->text ? strlen(r->text) : 0;
     char token[32];
@@ -203,7 +302,7 @@ static int execute(request *r, const char *raw, size_t size) {
     if (!code) {
         char next[32];
         revision(result, total, next);
-        size_t result_bom = total >= 3 && !memcmp(result, "\xef\xbb\xbf", 3) ? 3 : 0;
+        size_t result_bom = bom_size(result, total);
         printf("{\"version\":1,\"ok\":true,\"revision\":\"%s\",\"bytes\":%zu,\"count\":%zu,\"written\":%s,\"changed\":%s",
                r->preview ? token : next, total - result_bom, count, write ? "true" : "false", changed ? "true" : "false");
         if (r->preview) {
@@ -257,6 +356,6 @@ int main(int argc, char **argv) {
         if (!args[2] && !strcmp(args[1], "--help")) { fputs(usage, stdout); return 0; }
         if (!strcmp(args[1], "inspect") && args[2] && !args[3]) return inspect(args[2]);
     }
-    int code = file_command(args);
+    int code = args[1] && !strcmp(args[1], "diff") ? diff_command(args) : file_command(args);
     return fflush(stdout) || ferror(stdout) ? EC_CLI_IO : code;
 }
