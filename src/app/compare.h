@@ -16,6 +16,10 @@ typedef struct ec_compare {
     bool rules_open, rules_pending;
     unsigned generation, field_generation;
     ec_diff_rules rules, draft;
+    ec_diff_alignment alignment, proposed; /* indices in the original documents */
+    bool align_open, align_pending;
+    int selected_pair;
+    char line[2][16], align_error[256];
     char rule_error[256], build_error[256];
     uint64_t serial[2], seq[2];
     uint64_t undo_serial, undo_seq;

@@ -1188,7 +1188,17 @@ static void test_context_menu(void) {
     button(CUI_MOUSE_RIGHT, true);
     button(CUI_MOUSE_RIGHT, false);
     CHECK(app.menu_open);
+    cui_rect panel = cui_get_rect(ui, cui_make_id(ui, "editor-menu") ^ 0xC7Cu);
+    CHECK(panel.x == 300 && panel.y == 200 && panel.w >= 180 && panel.w < EC_WIDTH / 3);
     shot("11-editor-menu");
+    click(160, 120);  /* above the panel, still on the same editor */
+    run(2);
+    CHECK(!app.menu_open);
+    mouse(EC_WIDTH - 45, EC_HEIGHT - 96, 1);
+    button(CUI_MOUSE_RIGHT, true);
+    button(CUI_MOUSE_RIGHT, false);
+    cui_rect edge = cui_get_rect(ui, cui_make_id(ui, "editor-menu") ^ 0xC7Cu);
+    CHECK(app.menu_open && edge.w == panel.w && edge.x + edge.w <= EC_WIDTH && edge.y + edge.h <= EC_HEIGHT);
     key(CUI_KEY_ESCAPE, 0);
     run(1);
     CHECK(!app.menu_open);
@@ -3587,6 +3597,7 @@ static void test_exit(void) {
 #include "selftest_spell_options.h"
 #include "selftest_git_cli.h"
 #include "selftest_compare_merge.h"
+#include "selftest_compare_align.h"
 #include "selftest_search_web.h"
 #include "selftest_context_help.h"
 #include "selftest_toolbar.h"
@@ -3741,6 +3752,7 @@ int main(int argc, char **argv) {
     test_toolbar_settings();
     test_preferences_tree();
     test_file_drop();
+    test_compare_align();
     test_exit();
     test_exit_without_workspace();
     test_close_request();

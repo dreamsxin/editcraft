@@ -1911,8 +1911,45 @@ static void build_range_menu(cui_ctx *ui, void *user) {
     }
 }
 
+typedef struct { bool open, picked; } wide_menu_ctx;
+
+static void build_wide_menu(cui_ctx *ui, void *user) {
+    wide_menu_ctx *m = user;
+    cui_button(ui, "Wide target", .full_width = true);
+    m->open = false;
+    cui_context_menu(ui, "wide-menu") {
+        m->open = true;
+        if (cui_menu_item(ui, "Copy", .shortcut = "Ctrl+C")) m->picked = true;
+    }
+}
+
+static void test_wide_context_menu(void) {
+    cui_ctx *ui = new_ctx();
+    wide_menu_ctx m = {0};
+    run(ui, build_wide_menu, &m, 2);
+    cui_rect target = cui_get_rect(ui, cui_make_id(ui, "Wide target"));
+    cui_vec2 point = center(target);
+    CHECK(target.w > 500);
+    for (int i = 0; i < 2; i++) {
+        cui_input_mouse_move(ui, point.x, point.y);
+        cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+        run(ui, build_wide_menu, &m, 1);
+        cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+        run(ui, build_wide_menu, &m, 2);
+        cui_rect panel = cui_get_rect(ui, cui_make_id(ui, "wide-menu") ^ 0xC7Cu);
+        CHECK(m.open && panel.w >= 180 && panel.w < target.w / 2);
+        CHECK_NEAR(panel.x, point.x, 1);
+        if (!i) click_at(ui, build_wide_menu, &m, target.x + 20, target.y + 4);
+        else click_at(ui, build_wide_menu, &m, center(panel).x, center(panel).y);
+        run(ui, build_wide_menu, &m, 1);
+        CHECK(!m.open && m.picked == (i != 0));
+    }
+    cui_destroy(ui);
+}
+
 /** A context menu uses the arrow keys even when its anchor keeps focus. */
 static void test_range_slider_context_menu(void) {
+    test_wide_context_menu();
     printf("range slider: a context menu owns its arrow keys\n");
     cui_ctx *ui = new_ctx();
     range_menu_ctx r = { 20, 75, false };
@@ -8679,12 +8716,15 @@ typedef struct {
     bool no_fold;
     float width;
     cui_diff_result r;
+    const cui_diff_anchor *anchors;
+    int anchor_count;
 } diff_ctx;
 static void build_diff(cui_ctx *ui, void *u) {
     diff_ctx *d = u;
     cui_column(ui, .pad = 10) {
         d->r = cui_diff_view(ui, "dv", d->a, d->b, .mode = d->mode, .current = d->current, .no_fold = d->no_fold,
-                             .width = d->width > 0 ? CUI_PX(d->width) : CUI_FILL, .height = 300, .language = "c");
+                             .width = d->width > 0 ? CUI_PX(d->width) : CUI_FILL, .height = 300, .language = "c",
+                             .anchors = d->anchors, .anchor_count = d->anchor_count);
     }
 }
 static void diff_key(cui_ctx *ui, diff_ctx *d, cui_key k, int mods) {
@@ -8694,8 +8734,85 @@ static void diff_key(cui_ctx *ui, diff_ctx *d, cui_key k, int mods) {
     run(ui, build_diff, d, 1);
 }
 
+static void test_diff_anchors(void) {
+    cui_diff_stats st;
+    cui_diff_hunk h[8];
+    cui_diff_anchor first = { 0, 0 };
+    CHECK(cui_diff_compute_anchored("", 0, "", 0, 0, NULL, 0, NULL, 0, &st) == 0 && st.old_lines == 0 && st.new_lines == 0);
+    CHECK(cui_diff_compute_anchored("", 0, "x", 1, 0, &first, 1, h, 8, &st) == -1);
+    CHECK(cui_diff_compute_anchored("x", 1, "x", 1, 0, NULL, 1, h, 8, NULL) == -1);
+    CHECK(cui_diff_compute_anchored("x", 1, "x", 1, 0, &first, -1, h, 8, NULL) == -1);
+    const char *t = "a\nb\nc\n";
+    const cui_diff_anchor invalid[][2] = {
+        { { -1, 0 }, { 1, 1 } }, { { 0, -1 }, { 1, 1 } }, { { 0, 0 }, { 3, 2 } }, { { 0, 0 }, { 2, 3 } },
+        { { 0, 0 }, { 0, 1 } }, { { 0, 0 }, { 1, 0 } }, { { 1, 0 }, { 0, 1 } }, { { 0, 1 }, { 1, 0 } }
+    };
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
+        CHECK(cui_diff_compute_anchored(t, strlen(t), t, strlen(t), 0, invalid[i], 2, h, 8, &st) == -1);
+        CHECK(st.hunks == 0 && st.old_lines == 0 && st.new_lines == 0);
+    }
+    CHECK(cui_diff_compute_anchored("a\r\n", 3, "a", 1, 0, &first, 1, h, 8, &st) == 1);
+    CHECK(cui_diff_compute_anchored("a\r\n", 3, "a", 1, CUI_DIFF_IGNORE_EOL, &first, 1, h, 8, &st) == 0);
+
+    /* Equal lines cannot slide past an anchor, even with identical texts. */
+    const char *dup = "x\nx\nx\n";
+    cui_diff_anchor offset = { 0, 1 };
+    CHECK(cui_diff_compute_anchored(dup, strlen(dup), dup, strlen(dup), 0, &offset, 1, h, 8, &st) == 2);
+    CHECK(h[0].old_start == 0 && h[0].old_count == 0 && h[0].new_start == 0 && h[0].new_count == 1);
+    CHECK(h[1].old_start == 2 && h[1].old_count == 1 && h[1].new_start == 3 && h[1].new_count == 0);
+    CHECK(cui_diff_compute_anchored(dup, strlen(dup), dup, strlen(dup), 0, &offset, 0, h, 8, &st) == 0);
+
+    /* A normal match would pair 'left' with 'left'. Instead, force the two
+     * middle pairs, keeping both replacements separate from their neighbors. */
+    const char *a = "left\nold\nmore\ntail\nkeep\n", *b = "extra\nnew\nleft\nother\nend\nkeep\n";
+    cui_diff_anchor pair[] = { { 1, 2 }, { 2, 3 }, { 4, 5 } };
+    CHECK(cui_diff_compute_anchored(a, strlen(a), b, strlen(b), 0, pair, 3, NULL, 0, &st) == 4);
+    CHECK(st.hunks == 4 && st.removed == 4 && st.added == 5 && st.old_lines == 5 && st.new_lines == 6 && !st.approximate);
+    CHECK(cui_diff_compute_anchored(a, strlen(a), b, strlen(b), 0, pair, 3, h, 8, &st) == 4);
+    CHECK(h[0].old_start == 0 && h[0].old_count == 1 && h[0].new_start == 0 && h[0].new_count == 2);
+    for (int i = 1; i < 4; i++) CHECK(h[i].old_start == i && h[i].old_count == 1 && h[i].new_start == i + 1 && h[i].new_count == 1);
+
+    cui_ctx *ui = new_ctx();
+    diff_ctx d = { a, b, CUI_DIFF_SPLIT, NULL, true, 0, { 0 }, pair, 3 };
+    cui_diff_row rows[8];
+    run(ui, build_diff, &d, 1);
+    CHECK(d.r.recomputed && d.r.mode == CUI_DIFF_SPLIT && d.r.changes == st.hunks);
+    CHECK(d.r.removed == st.removed && d.r.added == st.added && d.r.approximate == st.approximate);
+    CHECK(cui_diff_view_rows(ui, "dv", rows, 0, 8) == 6);
+    CHECK(rows[0].kind == CUI_DIFF_ROW_CHANGED && rows[0].old_line == 0 && rows[0].new_line == 0 && rows[0].change == 0);
+    CHECK(rows[1].kind == CUI_DIFF_ROW_ADDED && rows[1].old_line == -1 && rows[1].new_line == 1 && rows[1].change == 0);
+    for (int i = 1; i < 4; i++) {
+        CHECK(rows[i + 1].kind == CUI_DIFF_ROW_CHANGED && rows[i + 1].change == i);
+        CHECK(rows[i + 1].old_line == h[i].old_start && rows[i + 1].new_line == h[i].new_start);
+    }
+    CHECK(rows[5].kind == CUI_DIFF_ROW_SAME && rows[5].old_line == 4 && rows[5].new_line == 5 && rows[5].change == -1);
+
+    cui_diff_anchor copy[3];
+    memcpy(copy, pair, sizeof copy);
+    d.anchors = copy;
+    run(ui, build_diff, &d, 1);
+    CHECK(!d.r.recomputed);   /* same pairs in different storage */
+    copy[0].old_line = 0;     /* the same array now forces 'left' beside 'left' */
+    run(ui, build_diff, &d, 1);
+    CHECK(d.r.recomputed && cui_diff_view_rows(ui, "dv", rows, 0, 8) == 7);
+    CHECK(rows[2].kind == CUI_DIFF_ROW_SAME && rows[2].old_line == 0 && rows[2].new_line == 2);
+    copy[0].new_line = 3;     /* invalid: duplicate on the right, no stale rows */
+    run(ui, build_diff, &d, 1);
+    CHECK(d.r.recomputed && d.r.changes == 0 && cui_diff_view_rows(ui, "dv", NULL, 0, 0) == 0);
+    copy[0].new_line = 2;
+    run(ui, build_diff, &d, 1);
+    CHECK(d.r.recomputed && d.r.changes > 0);
+    d.anchor_count = 0;       /* cancel alignment, restore the ordinary script */
+    run(ui, build_diff, &d, 1);
+    CHECK(d.r.recomputed && df_diff(a, b, 0, h, 8, &st) == d.r.changes);
+    CHECK(d.r.removed == st.removed && d.r.added == st.added && d.r.approximate == st.approximate);
+    CHECK(cui_diff_view_rows(ui, "dv", rows, 0, 8) == 7 && rows[3].old_line == 1 && rows[3].new_line == 3);
+    cui_destroy(ui);
+}
+
 static void test_diff(void) {
-    printf("diff viewer: Myers, words, folds, navigation, rows, limits\n");
+    printf("diff viewer: Myers, anchors, words, folds, navigation, rows, limits\n");
+    test_diff_anchors();
     cui_diff_hunk h[64];
     cui_diff_stats st;
 
@@ -8841,7 +8958,7 @@ static void test_diff(void) {
     }
     cui_ctx *ui = new_ctx();
     int cur = -1;
-    diff_ctx d = { va, vb, CUI_DIFF_SPLIT, &cur, false, 0, { 0 } };
+    diff_ctx d = { va, vb, CUI_DIFF_SPLIT, &cur, false, 0, { 0 }, NULL, 0 };
     run(ui, build_diff, &d, 1);
     CHECK(d.r.recomputed);
     run(ui, build_diff, &d, 3);
@@ -8935,7 +9052,7 @@ static void test_diff(void) {
     memset(longa, 'x', sizeof longa); memset(longb, 'x', sizeof longb);
     memcpy(longa, "\t\xff\xfe\xe2\x82\n", 6); memcpy(longb, "\t\xff\xfd\xe2\x82\xac\n", 7);
     longa[2990] = '\n'; longb[2990] = 'y'; longa[2999] = longb[2999] = 0;
-    diff_ctx d2 = { longa, longb, CUI_DIFF_SPLIT, NULL, true, 0, { 0 } };
+    diff_ctx d2 = { longa, longb, CUI_DIFF_SPLIT, NULL, true, 0, { 0 }, NULL, 0 };
     run(ui, build_diff, &d2, 3);
     CHECK(d2.r.changes >= 1);
     d2.a = "a\r\nb\r\nc"; d2.b = "a\nb\nc\n";

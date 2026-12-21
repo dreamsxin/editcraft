@@ -1,6 +1,7 @@
 /* Compare snapshots of open text buffers. Copying a change is a single edit
  * of the destination tab. Saving it stays with the user. */
 #include "app/app.h"
+#include "app/compare_map.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -34,9 +35,16 @@ static void ec_compare_clear(ec_compare *c) {
     c->result = (cui_diff_result){0};
 }
 
+static void clear_alignment(ec_compare *c) {
+    c->align_open = c->align_pending = false;
+    c->alignment.count = c->proposed.count = 0;
+    c->align_error[0] = 0;
+}
+
 void ec_compare_free(ec_app *a) {
     ec_compare *c = &a->compare;
     ec_compare_clear(c);
+    clear_alignment(c);
     c->open = c->pending = false;
     c->rules_open = c->rules_pending = false;
     c->rules = (ec_diff_rules){ .ignore_eol = c->rules.ignore_eol };
@@ -83,7 +91,7 @@ static bool can_undo(ec_app *a, const ec_document *d) {
 /* Filtered rows can omit source lines. Check both at the buttons and again
  * at execution, and never use a hunk the viewer did not report. */
 static bool copyable(const ec_compare *c) {
-    return !ec_diff_filtered(&c->rules) && !c->rules_pending && !c->data.stats.approximate && !c->result.approximate &&
+    return !ec_diff_filtered(&c->rules) && !c->rules_pending && !c->align_pending && !c->data.stats.approximate && !c->result.approximate &&
            c->data.count == c->result.changes && c->current >= 0 && c->current < c->data.count;
 }
 
@@ -111,7 +119,8 @@ static const char *copy_hunk(ec_compare *c, const ec_doc *src, ec_document *targ
         if (c->rules.ignore_eol) q -= (size_t)ending;
         ec_doc_copy(src, p, q, text + len, q - p + 1);
         len += q - p;
-        if (c->rules.ignore_eol && (ending || end < dst->len)) { memcpy(text + len, eol, term); len += term; }
+        /* A forced pair can place an unterminated source line before a suffix. */
+        if ((c->rules.ignore_eol && ending) || (!ending && end < dst->len)) { memcpy(text + len, eol, term); len += term; }
     }
     if (dst->len - (end - begin) + len > EC_COMPARE_BYTES) { free(text); return "Copy would exceed 1 MiB."; }
     ec_view *v = &target->view;
@@ -153,14 +162,29 @@ static void compare_refresh(ec_compare *c, ec_document *docs[2]) {
     char *raw[2] = { NULL, NULL };
     const char *error = ec_compare_snapshot(&docs[0]->doc, &raw[0]);
     if (!error) error = ec_compare_snapshot(&docs[1]->doc, &raw[1]);
-    bool apply = c->rules_pending;
-    c->rules_pending = false;
-    char *message = apply ? c->rule_error : c->build_error;
-    size_t cap = apply ? sizeof c->rule_error : sizeof c->build_error;
+    bool apply = c->rules_pending, align = c->align_pending;
+    c->rules_pending = c->align_pending = false;
+    char *message = align ? c->align_error : apply ? c->rule_error : c->build_error;
+    size_t cap = align ? sizeof c->align_error : apply ? sizeof c->rule_error : sizeof c->build_error;
     if (error) snprintf(message, cap, "%s", error);
-    else if (!ec_diff_build(&next, raw[0], raw[1], apply ? &c->draft : &c->rules, message, cap)) error = message;
+    else if (!ec_diff_build_aligned(&next, raw[0], raw[1], apply ? &c->draft : &c->rules,
+                                    align ? &c->proposed : &c->alignment, message, cap)) error = message;
     free(raw[0]);
     free(raw[1]);
+    if (align) {
+        if (error) return;
+        c->alignment = c->proposed;
+        c->align_open = false;
+        c->notice = NULL;
+        c->current = 0;
+        if (c->alignment.count) {
+            cui_diff_anchor row = next.viewer.pairs[c->selected_pair];
+            for (int i = 0; i < next.count; i++) {
+                c->current = i;
+                if (next.hunks[i].old_start >= row.old_line && next.hunks[i].new_start >= row.new_line) break;
+            }
+        }
+    }
     if (apply && error) {
         /* A bad draft never replaces the live comparison. If a tab changed
          * too, its sequence still causes a refresh under the old rules. */
@@ -214,9 +238,12 @@ void ec_compare_pending(ec_app *a) {
         } else c->notice = copy_hunk(c, &docs[1 - side]->doc, target, side);
         c->action = COPY_NONE;
         c->pending = true;
-    } else if (changed) c->notice = NULL;
-    if (changed) c->pending = true;
-    if (c->pending || c->rules_pending) compare_refresh(c, docs);
+    } else if (changed) c->notice = c->align_open || c->alignment.count ? "Text changed. Alignment cleared." : NULL;
+    if (changed || c->seq[0] != docs[0]->doc.edit_seq || c->seq[1] != docs[1]->doc.edit_seq) {
+        clear_alignment(c);
+        c->pending = true;
+    }
+    if (c->pending || c->rules_pending || c->align_pending) compare_refresh(c, docs);
 }
 
 static void compare_navigation(cui_ctx *ui, ec_compare *c) {
@@ -323,6 +350,7 @@ static void ec_compare_content(cui_ctx *ui, ec_app *a) {
             c->serial[changed] = a->docs[ids[pick[changed]]].serial;
             c->undo_serial = 0;
         }
+        clear_alignment(c);
         c->notice = NULL;
         c->pending = true;
         c->current = 0;
@@ -344,17 +372,138 @@ static void ec_compare_content(cui_ctx *ui, ec_app *a) {
     if (filtered) compare_summary(ui, c);
     float height = fminf(580.0f, fmaxf(72.0f, viewport.y - (narrow ? 437 : 395) - (filtered ? 38 : 0)));
     int previous_count = c->result.changes;
-    c->result = cui_diff_view(ui, "comparison", c->text[0], c->text[1], .height = height, .current = &c->current,
-                              .mode = c->inline_view ? CUI_DIFF_INLINE : CUI_DIFF_SPLIT, .no_fold = c->show_all, .ignore_eol = c->rules.ignore_eol);
+    cui_row(ui, .gap = 6, .width = CUI_FILL) {
+        c->result = cui_diff_view(ui, "comparison", c->text[0], c->text[1], .height = height, .width = CUI_FILL,
+                                  .current = &c->current, .mode = c->inline_view ? CUI_DIFF_INLINE : CUI_DIFF_SPLIT,
+                                  .no_fold = c->show_all, .ignore_eol = c->rules.ignore_eol,
+                                  .anchors = c->data.viewer.pairs, .anchor_count = c->data.viewer.count);
+        ec_compare_map(ui, &c->data, &c->current, height);
+    }
     if (previous_count != c->result.changes || c->result.recomputed || c->result.current_changed) cui_request_wakeup(ui, 0);
     cui_row(ui, .gap = 12, .align = CUI_ALIGN_CENTER) {
         if (c->result.changes != c->data.count) cui_text(ui, "Could not display all differences. Copy disabled.", .color = CUI_COLOR_DANGER);
         else if (c->result.changes)
             cui_textf(ui, "Change %d of %d    +%d  -%d", c->current + 1, c->result.changes, c->result.added, c->result.removed);
         else cui_text(ui, filtered ? "No differences under these rules." : "No differences.");
+        if (c->alignment.count) cui_textf(ui, "Aligned pairs: %d", c->alignment.count);
         if (c->result.approximate || c->data.stats.approximate) cui_text(ui, "Approximate diff. Copy disabled.", .color = CUI_COLOR_WARNING);
         else if (c->notice) cui_text(ui, c->notice, .color = CUI_COLOR_TEXT_SECONDARY);
         else if (c->data.bare_cr) cui_text(ui, "CR compared as LF.", .color = CUI_COLOR_TEXT_MUTED);
+    }
+}
+
+static void begin_alignment(ec_compare *c) {
+    c->align_open = true;
+    c->field_generation++;
+    c->align_error[0] = 0;
+    c->proposed = c->alignment;
+    c->selected_pair = 0;
+    cui_diff_hunk h = {0};
+    if (c->current >= 0 && c->current < c->data.count) h = c->data.hunks[c->current];
+    for (int side = 0; side < 2; side++) {
+        int row = side ? h.new_start : h.old_start;
+        int lines = c->data.lines[side];
+        int line = row < lines - c->data.ignored[side] ? c->data.source[side][row] : lines - 1;
+        snprintf(c->line[side], sizeof c->line[side], "%d", line + 1);
+    }
+}
+
+static int alignment_line(const char *s, int limit) {
+    int n = 0;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') return -1;
+        n = n * 10 + (*s - '0');
+        if (n > limit) return -1;
+    }
+    return n - 1;
+}
+
+static const char *add_pair(ec_compare *c, int left, int right) {
+    ec_diff_alignment *draft = &c->proposed;
+    if (left < 0 || right < 0) return "Enter a valid line number for each file.";
+    if (c->data.map[0][left].row < 0 || c->data.map[1][right].row < 0)
+        return "A rule hides this line. Use Show Original first.";
+    if (draft->count == EC_DIFF_ANCHORS) return "Remove a pair before adding another.";
+    int at = 0;
+    for (int i = 0; i < draft->count; i++) {
+        cui_diff_anchor pair = draft->pairs[i];
+        if (pair.old_line == left || pair.new_line == right) return "A line can belong to only one pair.";
+        if ((pair.old_line < left) != (pair.new_line < right)) return "This pair crosses an existing alignment.";
+        if (pair.old_line < left) at++;
+    }
+    memmove(draft->pairs + at + 1, draft->pairs + at, (size_t)(draft->count - at) * sizeof *draft->pairs);
+    draft->pairs[at] = (cui_diff_anchor){left, right};
+    draft->count++;
+    c->selected_pair = at;
+    return NULL;
+}
+
+static void compare_align_page(cui_ctx *ui, ec_app *a) {
+    ec_compare *c = &a->compare;
+    ec_diff_alignment *draft = &c->proposed;
+    int line[2], flags = 0;
+    cui_heading(ui, "Align lines", 3);
+    cui_push_id_int(ui, (int)c->field_generation);
+    cui_row(ui, .gap = 16, .width = CUI_FILL) {
+        for (int side = 0; side < 2; side++) {
+            char label[64];
+            snprintf(label, sizeof label, "%s line (1-%d)", side ? "Right" : "Left", c->data.lines[side]);
+            flags |= cui_input(ui, side ? "right line" : "left line", c->line[side], sizeof c->line[side],
+                               .label = label, .width = CUI_FILL, .autofocus = !side, .select_all = true);
+            line[side] = alignment_line(c->line[side], c->data.lines[side]);
+        }
+    }
+    cui_pop_id(ui);
+    if (flags & CUI_CHANGED) c->align_error[0] = 0;
+    cui_row(ui, .gap = 16, .width = CUI_FILL) {
+        for (int side = 0; side < 2; side++) {
+            char preview[1025] = "";
+            for (int i = 0; line[side] >= 0 && i < a->count; i++) if (a->docs[i].serial == c->serial[side]) {
+                const ec_doc *doc = &a->docs[i].doc;
+                ec_diff_line original = c->data.map[side][line[side]];
+                ec_doc_copy(doc, original.begin, original.end, preview, sizeof preview);
+                preview[strcspn(preview, "\r\n")] = 0;
+                break;
+            }
+            cui_text(ui, line[side] < 0 ? "Out of range" : *preview ? preview : "(empty line)",
+                     .font = a->editor_font, .nowrap = true, .width = CUI_FILL);
+        }
+    }
+    cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER, .width = CUI_FILL) {
+        if (cui_button(ui, "Add Pair") || (flags & CUI_SUBMITTED)) {
+            const char *error = add_pair(c, line[0], line[1]);
+            snprintf(c->align_error, sizeof c->align_error, "%s", error ? error : "");
+            cui_request_wakeup(ui, 0);
+        }
+        cui_textf(ui, "%d / %d pairs", draft->count, EC_DIFF_ANCHORS);
+        cui_box(ui, .width = CUI_FILL) {}
+        if (cui_button(ui, "Remove", .disabled = !draft->count)) {
+            int at = c->selected_pair;
+            draft->count--;
+            memmove(draft->pairs + at, draft->pairs + at + 1, (size_t)(draft->count - at) * sizeof *draft->pairs);
+            if (at && at == draft->count) c->selected_pair--;
+            c->align_error[0] = 0;
+            cui_request_wakeup(ui, 0);
+        }
+        if (cui_button(ui, "Clear All", .disabled = !draft->count)) {
+            draft->count = c->selected_pair = 0;
+            c->align_error[0] = 0;
+            cui_request_wakeup(ui, 0);
+        }
+    }
+    if (c->align_error[0]) cui_text(ui, c->align_error, .color = CUI_COLOR_DANGER);
+    float height = fminf(180, fmaxf(44, cui_viewport_size(ui).y - 420));
+    cui_scroll(ui, .id = "alignment pairs", .height = CUI_PX(height), .gap = 3) {
+        if (!draft->count) cui_secondary(ui, "Automatic alignment. Use Add Pair to fix two lines together.");
+        for (int i = 0; i < draft->count; i++) {
+            char label[72];
+            snprintf(label, sizeof label, "Left %d     /     Right %d", draft->pairs[i].old_line + 1, draft->pairs[i].new_line + 1);
+            if (cui_list_item(ui, label, .selected = c->selected_pair == i)) c->selected_pair = i;
+        }
+    }
+    cui_dialog_footer(ui) {
+        if (cui_button(ui, "Cancel")) c->align_open = false;
+        if (cui_button(ui, "Apply", .variant = CUI_BUTTON_PRIMARY)) c->align_pending = true;
     }
 }
 
@@ -362,16 +511,21 @@ void ec_compare_dialog(cui_ctx *ui, ec_app *a) {
     ec_compare *c = &a->compare;
     if (!c->open) return;
     a->dialog_open = true;
-    bool page = c->rules_open, filtered = ec_diff_filtered(&c->rules);
-    const char *description = page ? "Only Ignore EOL allows copying. Other rules show simplified text without changing either tab."
+    bool page = c->rules_open, align = c->align_open, filtered = ec_diff_filtered(&c->rules);
+    const char *description = align ? "Pair original line numbers in ascending order. Editing or switching tabs clears the pairs."
+        : page ? "Only Ignore EOL allows copying. Other rules show simplified text without changing either tab."
         : filtered ? "Simplified view: text and line numbers are normalized. Copy is disabled to protect the original lines."
         : "Copy replaces the selected block in the destination tab. An empty source deletes it. Changes are not saved automatically.";
-    cui_dialog(ui, "Compare Files", page ? &c->rules_open : &c->open, .width = page ? 640 : 980, .description = description) {
+    bool *open = align ? &c->align_open : page ? &c->rules_open : &c->open;
+    cui_dialog(ui, "Compare Files", open, .width = page || align ? 640 : 980, .description = description) {
         cui_push_id_int(ui, (int)c->generation);
-        if (page) compare_rules_page(ui, c);
+        if (align) compare_align_page(ui, a);
+        else if (page) compare_rules_page(ui, c);
         else {
             ec_compare_content(ui, a);
             cui_dialog_footer(ui) {
+                if (cui_button(ui, "Align", .disabled = c->pending || c->error || !c->data.lines[0] || !c->data.lines[1]))
+                    begin_alignment(c);
                 if (cui_button(ui, "Rules")) {
                     c->draft = c->rules;
                     c->rule_error[0] = 0;
@@ -388,5 +542,5 @@ void ec_compare_dialog(cui_ctx *ui, ec_app *a) {
         cui_pop_id(ui);
     }
     if (!c->open) ec_compare_free(a);
-    else if (c->pending || c->action || c->rules_pending || page != c->rules_open) cui_request_wakeup(ui, 0);
+    else if (c->pending || c->action || c->rules_pending || c->align_pending || align != c->align_open || page != c->rules_open) cui_request_wakeup(ui, 0);
 }

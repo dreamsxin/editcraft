@@ -246,7 +246,9 @@ bool cui_context_menu_begin(cui_ctx *ui, const char *id) {
         if (p) { p->at_mouse = true; p->mouse.x = ui->mx; p->mouse.y = ui->my; }
     }
     if (!cui__popup_get(ui, pid, false)) return false;
-    return cui__popup_begin(ui, pid, anchor, CUI_PLACE_BOTTOM_START, 0, 6, 0, true);
+    /* The target only detects the right click. A point menu must neither
+     * inherit its width nor exempt it from outside-click dismissal. */
+    return cui__popup_begin(ui, pid, 0, CUI_PLACE_BOTTOM_START, 0, 6, 0, true);
 }
 
 void cui_context_menu_end(cui_ctx *ui) { cui__popup_end(ui); }

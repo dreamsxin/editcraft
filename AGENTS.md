@@ -1,13 +1,13 @@
 # AGENTS.md — EditCraft 工作区说明
 
-EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-21）：M0、M1 已验收。02 §2 的 P0·M2（31/31）与 P1·M2（44/44）菜单行均已就绪，Windows x64 `v0.1.0-beta.1` 已预发布。WP-23 已实现 Open Header、Copy URL、Go to File、Select Word All 与 Copy as HTML，第三批新增过滤粘贴、粘贴缩进和 HTML/JSON 转换。第四批加入行反转、空格合并、数字选择、Sum 和跨文档导航。第五批加入 ACP 展开、Cliptext 补全、Quick Insert 和批量文档设置。第六批接入 Project 菜单和项目 INI。第七批加入 Ctags 导航、补全、分类与项目关联。第八批加入窗口状态、跨行页签、同步滚动、光标指示、文件锁、属性页和保存点。第九批加入 HTML 工具、Permanent Settings、自动运行组和 Agent 文件编辑 CLI。第十批默认调用系统 Git，另支持 Tortoise 后端、页签比较和拼写检查。P1·M3 53/53 行就绪，WP-24 首批加入差异块合并、Search Web 和 Context Help，命令表 343/357 个 ID 就绪，WP-24 第二批接入三组 13 页首选项、标准工具栏配置、比较规则及 CLI diff。第三批修复外部文件拖入。Windows Debug/Release 各十四套测试通过。WP-22 已接入 Suggest、Hex Viewer、分栏、浏览器预览、打印、折叠、键击录制和远端文件。任意位置的多输入点、换行布局下的列选区、真实打印与完整跨平台验证仍待完成。启动 <200 ms 尚未稳定达标。权威进度与兼容缺口见 `docs/07-实施路线.md` §3、§6。
+EditCraft：复刻 EditPlus（ES-Computing）完整功能面的跨平台文本编辑器。界面库为 [CUI](https://github.com/yappologistic/CUI)（MIT，C99），**内嵌**于本仓库。当前状态（2026-12-21）：M0、M1 已验收。02 §2 的 P0·M2（31/31）与 P1·M2（44/44）菜单行均已就绪，Windows x64 `v0.1.0-beta.1` 已预发布。WP-23 已实现 Open Header、Copy URL、Go to File、Select Word All 与 Copy as HTML，第三批新增过滤粘贴、粘贴缩进和 HTML/JSON 转换。第四批加入行反转、空格合并、数字选择、Sum 和跨文档导航。第五批加入 ACP 展开、Cliptext 补全、Quick Insert 和批量文档设置。第六批接入 Project 菜单和项目 INI。第七批加入 Ctags 导航、补全、分类与项目关联。第八批加入窗口状态、跨行页签、同步滚动、光标指示、文件锁、属性页和保存点。第九批加入 HTML 工具、Permanent Settings、自动运行组和 Agent 文件编辑 CLI。第十批默认调用系统 Git，另支持 Tortoise 后端、页签比较和拼写检查。P1·M3 53/53 行就绪，WP-24 首批加入差异块合并、Search Web 和 Context Help，命令表 343/357 个 ID 就绪，WP-24 第二批接入三组 13 页首选项、标准工具栏配置、比较规则及 CLI diff。第三批修复外部文件拖入。第四批接入 Compare Files 手动行对齐和差异导航条。Windows Debug/Release 各十五套测试通过。WP-22 已接入 Suggest、Hex Viewer、分栏、浏览器预览、打印、折叠、键击录制和远端文件。任意位置的多输入点、换行布局下的列选区、真实打印与完整跨平台验证仍待完成。启动 <200 ms 尚未稳定达标。权威进度与兼容缺口见 `docs/07-实施路线.md` §3、§6。
 
 ## 构建与测试（Git Bash / Win32）
 
 ```bash
 cmake -S . -B build && cmake --build build --config Debug   # MSVC /W4 零警告是门禁；assets/ 会复制到 build/Debug/
-ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、ec_syntax、ec_search、ec_font、ec_datetime、ec_print、ec_tags、ec_history_limit、diff、spell_dict、cli、selftest、file_drop_win32 十四套（cli 需 Python 3.9+，最后一项限 Win32）
-build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 132 张界面 PNG（带截图约三分钟，不带截图目录时整套约数秒）
+ctest --test-dir build -C Debug --output-on-failure          # ec_doc、ec_view、ec_syntax、ec_search、ec_font、ec_datetime、ec_print、ec_tags、ec_history_limit、diff、compare_map、spell_dict、cli、selftest、file_drop_win32 十五套（cli 需 Python 3.9+，最后一项限 Win32）
+build/Debug/ec_selftest.exe "$(cygpath -w /tmp/shots)"       # 无窗口自检 + 134 张界面 PNG（带截图约三分钟，不带截图目录时整套约数秒）
 build/Debug/editcraft.exe [文件...]                           # 真实窗口；程序旁有 config/ 即便携模式
 build/Debug/test_ec_syntax.exe <某个.stx>                     # 打印一个语法文件的解析结果
 powershell -File tools/perf_win32.ps1                         # Debug/Release Win32 性能复测
@@ -17,7 +17,7 @@ powershell -File tools/perf_win32.ps1                         # Debug/Release Wi
 
 ```bash
 cmake -S . -B build-cui -DEC_CUI_TESTS=ON -DEC_BUILD_APP=OFF -DEC_BUILD_SELFTEST=OFF
-cmake --build build-cui --config Debug && ctest --test-dir build-cui -C Debug   # 37 项，约 3–8 分钟；命令外套 timeout，新测试先单独跑
+cmake --build build-cui --config Debug && ctest --test-dir build-cui -C Debug   # 39 项（含 9 项核心测试），约 3–8 分钟；命令外套 timeout，新测试先单独跑
 ```
 
 测试约定：`tests/test_util.h` 提供 CHECK/随机数；MSVC 调试运行时已把断言重定向到 stderr（勿删，否则坏堆会弹对话框挂住测试）。自检程序用与真实程序相同的 `ec_app_frame`，喂输入用 `cui_input_*`，**不要**在自检里绕过输入钩子直接调命令。
@@ -28,7 +28,7 @@ cmake --build build-cui --config Debug && ctest --test-dir build-cui -C Debug   
 - **命令只在帧开始处执行**：输入钩子（`src/app/app.c` 的 `ec_input`）只入队；命令可能弹文件对话框（阻塞），回调期间不能构建界面。
 - **编辑器收键的判定是"没东西占键盘"**（`!menu_open && !dialog_open && !field_focused`），不是"编辑器有焦点"——焦点标记滞后一两帧，按后者判定会丢键（自检抓到过）。
 - **命令表是唯一事实源**（`src/app/commands.c` 的 X 宏）：菜单树、默认键位、就绪标志、右键菜单都从它渲染。加命令 = 加一行 X 宏 + （如需）加菜单行 + 实现分支 + 设 ready。
-- **CUI 修改规则**：只做加法或修缺陷，不改既有 API 行为；每项登记 `third_party/README.md`（C-1..C-7）并带 CUI 套件内的新测试；配套脚本 `tools/cui_local_changes.sh` 生成对上游的差异补丁。CUI 全量重编译时上游代码自带两条警告（`cui_planning.c` 的 C4456、CUI 测试目标包含 `cui.h` 的 C4819），不是本项目引入的，不必处理。
+- **CUI 修改规则**：只做加法或修缺陷，不改既有 API 行为；每项登记 `third_party/README.md`（C-1..C-9）并带 CUI 套件内的新测试；配套脚本 `tools/cui_local_changes.sh` 生成对上游的差异补丁。CUI 全量重编译时上游代码自带两条警告（`cui_planning.c` 的 C4456、CUI 测试目标包含 `cui.h` 的 C4819），不是本项目引入的，不必处理。
 - **核心层 API 的语义以测试为准**：发现调用方用错了，改调用方，不要改语义（例：`ec_doc_copy` 返回的是**整个区间的长度**而不是已拷贝的字节数，`test_ec_doc` 锁定了这一点）。
 - **语法高亮**：`.stx` 解析与词法在 `src/core/ec_syntax*.c`（纯 C99，`test_ec_syntax` 用"逐字节着色图"断言）；文件类型表与语法文件查找在 `src/app/filetype.c`；`assets/syntax/*.stx` 是**本项目自写**的关键字表——ES-Computing 的 `.stx` 版权不属我们，不得拷入仓库。语法颜色一律映射到 CUI 主题色槽，不写死 RGB。
 - **自动换行**：布局在 `src/core/ec_view_wrap.c`。显示行的绘制、命中、输入法锚点一律用 `ec_view_caret_row`/`ec_view_caret_x`，不用 `ec_view_row_of`（折行边界处两者不同，见 `docs/04` §5.6）。`ec_view_init` 只用于还不是视图的内存；文档关闭/替换/重载处要 `ec_view_rows_free`（与 `ec_lex_cache_free` 并列）。
@@ -82,5 +82,5 @@ cmake --build build-cui --config Debug && ctest --test-dir build-cui -C Debug   
 - 内置 `cui_code_editor` 仅 10 种语言、定长缓冲、不可换行 → 产品编辑控件基于 `cui_canvas(.focusable, .component_input)` 自研（已实现于 `src/app/editor.c`）。
 - 正则引擎无 lookaround/backref，CUI 的 10 个组槽中 0 是完整匹配，1–9 是捕获组，适配层 `ec_cui_regex` 把第 1 组放到核心输出数组下标 0；EditPlus 方言与它几乎恒等（附录 A §11）。
 - IME：提交文本可用、无行内合成；`cui_text_input()`（本地修改 C-3）让自绘控件上报光标位置定位候选窗。
-- 无屏幕阅读器无障碍；Wayland 走 SDL2/GLFW。菜单可滚动、子菜单、扩展按键、输入框全选、关闭窗口前征求应用意见、十六进制视图取得键盘（`cui_hex_view_opts.focus`）均为本地修改（C-1..C-7）。输入框全选的入口只有 `cui_input_opts.select_all`（C-5）；表格、树表内联编辑的全选是库内部触发的。
+- 无屏幕阅读器无障碍；Wayland 走 SDL2/GLFW。菜单可滚动、子菜单、扩展按键、输入框全选、关闭窗口前征求应用意见、十六进制视图取得键盘（`cui_hex_view_opts.focus`）、强制行配对（`cui_diff_compute_anchored`）、右键菜单定位与关闭修复均为本地修改（C-1..C-9）。输入框全选的入口只有 `cui_input_opts.select_all`（C-5）；表格、树表内联编辑的全选是库内部触发的。
 - 用 `cui_app`（真实窗口）写的 CUI 测试每帧要 `cui_request_wakeup`：`cui_app_frame` 在没有任何请求时会一直等输入，不返回。

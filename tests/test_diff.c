@@ -221,8 +221,41 @@ static void check_random_rows(void) {
     }
 }
 
+static void check_alignment(void) {
+    const char *left = "\n甲\r\n乙", *right = "丙\n\n丁\n";
+    ec_diff_alignment pairs = {.pairs = {{1, 2}}, .count = 1};
+    ec_diff_rules rules = {.ignore_blank = true};
+    ec_diff_data data;
+    char error[160];
+    bool ok = ec_diff_build_aligned(&data, left, right, &rules, &pairs, error, sizeof error);
+    CHECK(ok && !error[0]);
+    if (ok) {
+        /* Two retained rows per side, but three adjacent changes. */
+        CHECK(data.count == 3 && data.viewer.count == 1);
+        CHECK(data.viewer.pairs[0].old_line == 0 && data.viewer.pairs[0].new_line == 1);
+        if (data.count == 3) {
+            CHECK(!data.hunks[0].old_count && !data.hunks[2].new_count);
+            cui_diff_hunk h = data.hunks[1];
+            expect_range(&data, 0, h.old_start, h.old_count, (size_t)(strstr(left, "甲") - left), (size_t)(strstr(left, "乙") - left));
+            expect_range(&data, 1, h.new_start, h.new_count, (size_t)(strstr(right, "丁") - right), strlen(right));
+        }
+        ec_diff_free(&data);
+    }
+    const ec_diff_alignment invalid[] = {
+        {.count = -1}, {.count = EC_DIFF_ANCHORS + 1}, {.pairs = {{0, 0}}, .count = 1},
+        {.pairs = {{1, 3}}, .count = 1}, {.pairs = {{1, 2}, {2, 0}}, .count = 2},
+        {.pairs = {{1, 0}, {1, 2}}, .count = 2}
+    };
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
+        CHECK(!ec_diff_build_aligned(&data, left, right, &rules, &invalid[i], error, sizeof error));
+        CHECK(error[0] && !data.text[0] && !data.text[1] && !data.viewer.count);
+        ec_diff_free(&data);
+    }
+}
+
 int main(void) {
     ec_test_start();
+    check_alignment();
     check_rules();
     check_mapping();
     check_patterns();

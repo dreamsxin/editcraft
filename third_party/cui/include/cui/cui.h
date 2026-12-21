@@ -1842,8 +1842,8 @@ CUI_API void cui_code_editor_find(cui_ctx *ui, const char *id, const char *query
 
 /* Diff viewer: compares two versions of a text line by line, side by side or
  * inline, with changed words marked inside changed lines. The texts are yours
- * (UTF-8, read during the call); the view keeps a copy and diffs again only
- * when one of them changes, so it is cheap to call every frame.
+ * (UTF-8, read during the call). The view keeps a copy and diffs again only
+ * when a text, the anchors or the line comparison changes.
  *
  *     static cui_diff_mode mode = CUI_DIFF_SPLIT;
  *     static int change = 0;                       (the selected change, -1 none)
@@ -1872,6 +1872,11 @@ CUI_API void cui_code_editor_find(cui_ctx *ui, const char *id, const char *query
  * the previous one, arrows and Page Up/Down scroll, E opens every fold and
  * Shift+E folds them again, Esc clears the selected change. A click on a
  * change selects it. Only the rows in sight are built. */
+/* Force pairs of existing lines (0 based, strictly increasing on both sides).
+ * Each gap is diffed separately. Equal anchors stay paired; unequal ones each
+ * get a separate 1:1 hunk, even next to another change. A final newline does
+ * not create an extra line; an empty text has no lines. */
+typedef struct cui_diff_anchor { int old_line, new_line; } cui_diff_anchor;
 typedef enum cui_diff_mode { CUI_DIFF_SPLIT = 0, CUI_DIFF_INLINE = 1 } cui_diff_mode;
 typedef struct cui_diff_opts {
     int _;
@@ -1886,6 +1891,8 @@ typedef struct cui_diff_opts {
     cui_size width;             /* default fill */
     float height;               /* default: the rows, up to 420; negative fills the space */
     float size;                 /* font size, default 12 */
+    const cui_diff_anchor *anchors;  /* read during the call; invalid pairs show an error and no rows */
+    int anchor_count;           /* 0 for the ordinary diff */
 } cui_diff_opts;
 typedef struct cui_diff_result {
     int added, removed;         /* lines */
@@ -1894,7 +1901,7 @@ typedef struct cui_diff_result {
     bool current_changed;       /* this frame, by the keys, a click or .current */
     cui_diff_mode mode;         /* what is shown: inline when split did not fit */
     int folds, hidden;          /* folded rows shown, and the unchanged lines they hide */
-    bool recomputed;            /* a text changed and was diffed this frame */
+    bool recomputed;            /* the diff was recomputed this frame */
     bool approximate;           /* the search hit its limit: correct, maybe not the shortest */
 } cui_diff_result;
 CUI_API cui_diff_result cui_diff_view_ex(cui_ctx *ui, const char *id, const char *old_text, const char *new_text, const cui_diff_opts *opts);
@@ -1930,6 +1937,11 @@ typedef struct cui_diff_stats {
 enum { CUI_DIFF_IGNORE_EOL = 1 };   /* flags */
 CUI_API int cui_diff_compute(const char *old_text, size_t old_len, const char *new_text, size_t new_len, unsigned flags,
                              cui_diff_hunk *hunks, int cap, cui_diff_stats *stats);
+/* As above with forced pairs. Zero anchors gives the ordinary diff. Returns
+ * -1 and clears stats on invalid anchors (including a negative count or a
+ * missing array for a positive count) or allocation failure. */
+CUI_API int cui_diff_compute_anchored(const char *old_text, size_t old_len, const char *new_text, size_t new_len, unsigned flags,
+                                      const cui_diff_anchor *anchors, int anchor_count, cui_diff_hunk *hunks, int cap, cui_diff_stats *stats);
 /* Word marks between two versions of one line, as byte ranges (a length of -1
  * reads up to the terminator). Returns false when the lines have too little in
  * common for marks to help, or a line is very long (over 2000 bytes). */

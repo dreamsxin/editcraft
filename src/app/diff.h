@@ -16,7 +16,14 @@ typedef struct ec_diff_line {
     int row;           /* zero-based viewer row, -1 when filtered out */
 } ec_diff_line;
 
+enum { EC_DIFF_ANCHORS = 32 };
+typedef struct ec_diff_alignment {
+    cui_diff_anchor pairs[EC_DIFF_ANCHORS];
+    int count;
+} ec_diff_alignment;
+
 typedef struct ec_diff_data {
+    ec_diff_alignment viewer; /* mapped anchors in the coordinates of text[] */
     char *text[2]; /* pass to cui_diff_view with the same rules.ignore_eol */
     cui_diff_hunk *hunks; /* zero-based lines of text[], not original lines */
     int count;
@@ -36,6 +43,9 @@ typedef struct ec_diff_data {
  * the regex. Filtering is for inspection only: never merge filtered text. */
 bool ec_diff_build(ec_diff_data *out, const char *left, const char *right,
                    const ec_diff_rules *rules, char *error, size_t cap);
+/* Original zero-based line pairs. Reject rules that would hide an anchor. */
+bool ec_diff_build_aligned(ec_diff_data *out, const char *left, const char *right, const ec_diff_rules *rules,
+                           const ec_diff_alignment *alignment, char *error, size_t cap);
 void ec_diff_free(ec_diff_data *data);
 bool ec_diff_filtered(const ec_diff_rules *rules); /* excludes Ignore EOL */
 

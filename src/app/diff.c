@@ -179,6 +179,28 @@ static const char *normalize(ec_diff_data *data, int side, const char *input, di
 
 bool ec_diff_build(ec_diff_data *out, const char *left, const char *right,
                    const ec_diff_rules *rules, char *error, size_t cap) {
+    return ec_diff_build_aligned(out, left, right, rules, NULL, error, cap);
+}
+
+static const char *map_alignment(ec_diff_data *out, const ec_diff_alignment *alignment) {
+    if (!alignment) return NULL;
+    if (alignment->count < 0 || alignment->count > EC_DIFF_ANCHORS) return "Invalid alignment count.";
+    int a = -1, b = -1;
+    for (int i = 0; i < alignment->count; i++) {
+        cui_diff_anchor pair = alignment->pairs[i];
+        if (pair.old_line <= a || pair.new_line <= b || pair.old_line >= out->lines[0] || pair.new_line >= out->lines[1])
+            return "Alignment lines must be in range and strictly increasing on both sides.";
+        a = pair.old_line;
+        b = pair.new_line;
+        cui_diff_anchor row = {out->map[0][a].row, out->map[1][b].row};
+        if (row.old_line < 0 || row.new_line < 0) return "A rule hides an aligned line. Remove the pair or change the rules.";
+        out->viewer.pairs[out->viewer.count++] = row;
+    }
+    return NULL;
+}
+
+bool ec_diff_build_aligned(ec_diff_data *out, const char *left, const char *right, const ec_diff_rules *rules,
+                           const ec_diff_alignment *alignment, char *error, size_t cap) {
     static const ec_diff_rules exact = {0};
     diff_filter filter = {0};
     filter.rules = rules ? rules : &exact;
@@ -187,17 +209,17 @@ bool ec_diff_build(ec_diff_data *out, const char *left, const char *right,
     const char *failure = !out || !left || !right ? "Two text inputs are required." : check_pattern(&filter);
     if (!failure) failure = normalize(out, 0, left, &filter);
     if (!failure) failure = normalize(out, 1, right, &filter);
+    if (!failure) failure = map_alignment(out, alignment);
     if (!failure) {
-        /* Every pair of changes has at least one unchanged line between
-         * them. The larger line count therefore bounds the number of hunks. */
+        /* Unequal anchors can separate adjacent insertion and deletion blocks. */
         int a = out->lines[0] - out->ignored[0], b = out->lines[1] - out->ignored[1];
-        int limit = a > b ? a : b;
+        int limit = out->viewer.count ? a + b : (a > b ? a : b);
         if (limit) out->hunks = malloc((size_t)limit * sizeof *out->hunks);
         if (limit && !out->hunks) failure = no_memory;
         else {
             unsigned flags = filter.rules->ignore_eol ? CUI_DIFF_IGNORE_EOL : 0;
-            out->count = cui_diff_compute(out->text[0], strlen(out->text[0]), out->text[1], strlen(out->text[1]),
-                                          flags, out->hunks, limit, &out->stats);
+            out->count = cui_diff_compute_anchored(out->text[0], strlen(out->text[0]), out->text[1], strlen(out->text[1]),
+                                                   flags, out->viewer.pairs, out->viewer.count, out->hunks, limit, &out->stats);
             if (out->count < 0) failure = no_memory;
             else if (out->count > limit || a != out->stats.old_lines || b != out->stats.new_lines)
                 failure = "Comparison does not match the viewer's line index.";

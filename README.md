@@ -11,8 +11,9 @@ EditCraft 是一个用 C99 和 [CUI](https://github.com/yappologistic/CUI) 编�
 | [Windows x64 Beta 1](https://github.com/dreamsxin/editcraft/releases/tag/v0.1.0-beta.1) | 基础编辑、查找替换、折叠、打印预览、用户工具、FTP / 显式 FTPS。CLI 仅有 `--version` 和 `inspect`。 |
 | [开发分支基线 `07f49a1`](https://github.com/dreamsxin/editcraft/tree/07f49a14998bf4a1b13ce4e8d1644843ffb336ff) | 增加 Agent 文件编辑 CLI、项目、Ctags、HTML 工具、系统 Git、拼写检查和只读的 Compare Files。下文的 Agent 示例适用于此基线及后续版本。 |
 | WP-24 首批开发版 | 增加差异块双向复制、Search Web 和 Context Help，补齐源码与自检文件，使用新的 EditCraft 程序图标。 |
-| WP-24 第二批工作区 | Preferences 三组导航、标准工具栏定制、Compare Files 比较规则和 `editcraft-cli diff`。 |
-| WP-24 第三批工作区 | 修复从文件管理器拖入文件无法打开的问题，支持多文件和已打开页签复用。 |
+| WP-24 第二批 | Preferences 三组导航、标准工具栏定制、Compare Files 比较规则和 `editcraft-cli diff`。 |
+| [WP-24 第三批 `59d40c6`](https://github.com/dreamsxin/editcraft/tree/59d40c67e08b9db084aad4dd9b82c751a2de87a0) | 修复从文件管理器拖入文件无法打开的问题，支持多文件和已打开页签复用。 |
+| WP-24 第四批工作区 | Compare Files 支持手动行对齐与可点击的差异导航条。 |
 
 [功能规格 §9](docs/02-功能规格.md#9-后续功能与验收条件) 列出后续需求及验收条件。[实施路线 §3](docs/07-实施路线.md#3-工作包) 记录交付范围和验证结果。
 
@@ -153,7 +154,7 @@ Tools > Preferences 提供 General、File、Tools 三个可折叠分组，共 13
 
 桌面菜单直接调用系统 Git。Agent 可先用 `editcraft-cli` 修改文件，再在仓库中运行 `git diff -- 文件名` 审查结果。
 
-### 比较和合并两个页签（WP-24 首批）
+### 比较和合并两个页签（WP-24）
 
 打开两份文本后，选择 **File > Git/SVN > Compare Files**。这里比较的是内存中的文本，不要求文件已经保存，也不要求安装 Git 或 Beyond Compare。
 
@@ -163,6 +164,10 @@ Tools > Preferences 提供 General、File、Tools 三个可折叠分组，共 13
 4. 点击 Undo Copy 撤销最近一次复制，或关闭比较窗口，在目标页签按 `Ctrl+Z`。检查结果后再保存。只读目标及近似差异不允许合并。
 
 第二批增加 Rules，与 CLI 的 `diff` 共用规则。启用空白、大小写、空行或正则过滤时，简化视图显示过滤后的文本和行号，暂停双向复制。点击 Show Original 可回到原文继续合并。仅勾选 Ignore EOL 时可以复制。
+
+**手动对齐（第四批工作区）**。例如右侧在 `host` 前插入了一行，自动比较把 `host` 和 `port` 合成了一个大块。点 Align，输入左侧第 2 行、右侧第 3 行，核对原文预览后点 Add Pair → Apply。现在可以单独复制 `host`，保留右边新增的行和 `port`。点右侧导航条的色块可直接跳转，点空白处跳到最近的差异。
+
+行号从 1 开始，最多配对 32 组。选中一组点 Remove，或用 Clear All → Apply 恢复自动对齐。取消、切换页签和编辑后的行为见[比较界面](docs/03-界面设计.md#81-比较界面与后续设计)。
 
 ### 查找与帮助（WP-24 首批）
 
@@ -175,7 +180,7 @@ Tools > Spell Check 检查当前文档。Windows 默认使用系统拼写 API。
 
 ## 后续功能（尚未实现）
 
-- **文件比较**。计划增加手动对齐、差异导航条和大文件比较。目录递归比较与三方合并单独验收。
+- **文件比较**。计划增加可取消的大文件比较。目录递归比较与三方合并单独验收。
 - **Agent CLI**。`compare-dir`、`merge`、按行编辑、正则替换与批量文件预览仍在规划中。
 - **编辑和迁移**。任意位置的多光标、自动换行下的列选区、Emmet、设置导入向导和 SFTP 仍有待开发。真实打印和完整的 macOS/Linux 验证仍待进行。
 

@@ -436,8 +436,9 @@ typedef struct {
     char *text[2]; size_t len[2];          /* copies of the texts */
     cui__dline *lines[2]; int n[2];
     cui__dblock *blocks; int nblocks;
+    cui_diff_anchor *anchors; int anchor_count;   /* owned by the view cache */
     int added, removed;
-    bool approx, failed, ignore_eol;
+    bool approx, failed, ignore_eol, invalid_anchors;
     /* word marks: line i of a side has ranges [rfirst, rfirst + rcount) */
     int *rfirst[2]; uint8_t *rcount[2];
     cui__drange *ranges; int nranges, rcap;
@@ -456,6 +457,7 @@ static void cui__df_clear(cui__diff *D) {
         cui__df_free(A, D->inblock[s]);
     }
     cui__df_free(A, D->blocks);
+    cui__df_free(A, D->anchors);
     cui__df_free(A, D->ranges);
     memset(D, 0, sizeof *D);
     D->A = A;
@@ -471,60 +473,139 @@ static int cui__df_columns(const char *s, uint32_t n) {
     return col;
 }
 
-/* Lines with no equal line anywhere in the other text are in no common
- * subsequence: they are marked changed up front and the search runs on the
- * rest, which keeps the diff the shortest and makes most large diffs (where
- * changed lines are new) small problems. */
-static bool cui__df_myers_lines(cui__dmyers *M, int *const ids[2], const int n[2], uint8_t *const chg[2]) {
+static bool cui__df_valid_anchors(const cui_diff_anchor *anchors, int count, const int n[2]) {
+    if (count < 0 || count > n[0] || count > n[1] || (count && !anchors)) return false;
+    int a = -1, b = -1;
+    for (int i = 0; i < count; i++) {
+        if (anchors[i].old_line <= a || anchors[i].old_line >= n[0] ||
+            anchors[i].new_line <= b || anchors[i].new_line >= n[1]) return false;
+        a = anchors[i].old_line;
+        b = anchors[i].new_line;
+    }
+    return true;
+}
+
+/* Gap g excludes both anchors. The final gap ends at the input lengths. */
+static cui__dblock cui__df_gap(const cui__diff *D, int g) {
+    int a = g ? D->anchors[g - 1].old_line + 1 : 0;
+    int b = g ? D->anchors[g - 1].new_line + 1 : 0;
+    int ae = g < D->anchor_count ? D->anchors[g].old_line : D->n[0];
+    int be = g < D->anchor_count ? D->anchors[g].new_line : D->n[1];
+    return (cui__dblock){ a, ae - a, b, be - b };
+}
+
+/* Lines with no equal line in the opposite gap are marked changed up front.
+ * Reuse the filter storage, Myers frontiers and work budget across all gaps. */
+static bool cui__df_myers_lines(cui__dmyers *M, const cui__diff *D, int *const ids[2], uint8_t *const chg[2]) {
     const cui_allocator *A = M->A;
+    const int *n = D->n;
     int nid = 0;
     for (int s = 0; s < 2; s++) for (int i = 0; i < n[s]; i++) if (ids[s][i] >= nid) nid = ids[s][i] + 1;
     uint8_t *seen = cui__df_calloc(A, (size_t)nid);
-    int *f[2] = { NULL, NULL }, *map[2] = { NULL, NULL }, k[2] = { 0, 0 };
+    int *f[2] = { NULL, NULL }, *map[2] = { NULL, NULL };
     uint8_t *fc[2] = { NULL, NULL };
     bool ok = seen != NULL;
     for (int s = 0; s < 2 && ok; s++) {
-        for (int i = 0; i < n[s]; i++) seen[ids[s][i]] |= (uint8_t)(1 << s);
         f[s] = cui__df_alloc(A, sizeof(int) * (size_t)n[s]);
         map[s] = cui__df_alloc(A, sizeof(int) * (size_t)n[s]);
-        fc[s] = cui__df_calloc(A, (size_t)n[s]);
+        fc[s] = cui__df_alloc(A, (size_t)n[s]);
         ok = f[s] && map[s] && fc[s];
     }
-    if (ok) {
+    for (int g = 0; ok && g <= D->anchor_count; g++) {
+        cui__dblock gap = cui__df_gap(D, g);
+        int start[2] = { gap.a0, gap.b0 }, end[2] = { gap.a0 + gap.na, gap.b0 + gap.nb }, k[2] = { 0, 0 };
         for (int s = 0; s < 2; s++)
-            for (int i = 0; i < n[s]; i++) {
+            for (int i = start[s]; i < end[s]; i++) seen[ids[s][i]] |= (uint8_t)(1 << s);
+        for (int s = 0; s < 2; s++) {
+            for (int i = start[s]; i < end[s]; i++) {
                 if (seen[ids[s][i]] == 3) { f[s][k[s]] = ids[s][i]; map[s][k[s]] = i; k[s]++; }
                 else chg[s][i] = 1;
             }
-        ok = cui__df_myers(M, f[0], k[0], f[1], k[1], fc[0], fc[1]);
-        for (int s = 0; s < 2 && ok; s++) for (int t = 0; t < k[s]; t++) if (fc[s][t]) chg[s][map[s][t]] = 1;
+            memset(fc[s], 0, (size_t)k[s]);
+        }
+        if (k[0]) ok = cui__df_myers(M, f[0], k[0], f[1], k[1], fc[0], fc[1]);
+        for (int s = 0; s < 2 && ok; s++) {
+            for (int t = 0; t < k[s]; t++) if (fc[s][t]) chg[s][map[s][t]] = 1;
+            if (g < D->anchor_count) for (int i = start[s]; i < end[s]; i++) seen[ids[s][i]] = 0;
+        }
     }
     cui__df_free(A, seen);
     for (int s = 0; s < 2; s++) { cui__df_free(A, f[s]); cui__df_free(A, map[s]); cui__df_free(A, fc[s]); }
     return ok;
 }
 
-/* Diffs a and b into D (cleared first). False only when out of memory. */
-static bool cui__df_compute(cui__diff *D, const char *a, size_t an, const char *b, size_t bn, bool ignore_eol, bool words) {
+/* Count first (out == NULL), then slide and merge only within each gap.
+ * Sliding can reduce the count. Unequal anchors are always their own blocks. */
+static int cui__df_line_blocks(const cui__diff *D, int *const ids[2], uint8_t *const blank[2],
+                               uint8_t *const chg[2], cui__dblock *out) {
+    int count = 0;
+    for (int g = 0; g <= D->anchor_count; g++) {
+        cui__dblock gap = cui__df_gap(D, g);
+        uint8_t *ca = chg[0] + gap.a0, *cb = chg[1] + gap.b0;
+        cui__dblock *bl = out ? out + count : NULL;
+        int nb = cui__df_blocks(ca, gap.na, cb, gap.nb, bl);
+        if (bl && nb) {
+            const int *cid[2] = { ids[0] + gap.a0, ids[1] + gap.b0 };
+            const uint8_t *cbl[2] = { blank[0] + gap.a0, blank[1] + gap.b0 };
+            cui__df_slide(bl, nb, cid, cbl, gap.na);
+            memset(ca, 0, (size_t)gap.na);
+            memset(cb, 0, (size_t)gap.nb);
+            for (int k = 0; k < nb; k++) {
+                if (bl[k].na) memset(ca + bl[k].a0, 1, (size_t)bl[k].na);
+                if (bl[k].nb) memset(cb + bl[k].b0, 1, (size_t)bl[k].nb);
+            }
+            nb = cui__df_blocks(ca, gap.na, cb, gap.nb, bl);
+            for (int k = 0; k < nb; k++) { bl[k].a0 += gap.a0; bl[k].b0 += gap.b0; }
+        }
+        count += nb;
+        if (g < D->anchor_count) {
+            int a = D->anchors[g].old_line, b = D->anchors[g].new_line;
+            if (ids[0][a] != ids[1][b]) {
+                if (out) out[count] = (cui__dblock){ a, 1, b, 1 };
+                count++;
+            }
+        }
+    }
+    return count;
+}
+
+/* Diffs a and b into D (cleared first). */
+static bool cui__df_compute(cui__diff *D, const char *a, size_t an, const char *b, size_t bn, bool ignore_eol, bool words,
+                            const cui_diff_anchor *anchors, int anchor_count) {
     cui__df_clear(D);
     const cui_allocator *A = D->A;
     D->ignore_eol = ignore_eol;
     const char *src[2] = { a ? a : "", b ? b : "" };
     size_t sl[2] = { a ? an : 0, b ? bn : 0 };
+    int lines[2];
+    for (int s = 0; s < 2; s++) {
+        if (sl[s] > CUI__DIFF_MAX_LEN) sl[s] = CUI__DIFF_MAX_LEN;
+        lines[s] = cui__df_count_lines(src[s], sl[s]);
+    }
+    if (!cui__df_valid_anchors(anchors, anchor_count, lines)) {
+        D->invalid_anchors = true;
+        return false;
+    }
     bool ok = true;
+    if (anchor_count) {
+        size_t bytes = (size_t)anchor_count * sizeof *anchors;
+        D->anchors = cui__df_alloc(A, bytes);
+        if (D->anchors) memcpy(D->anchors, anchors, bytes);
+        else ok = false;
+        D->anchor_count = anchor_count;
+    }
     int *ids[2] = { NULL, NULL };
     uint8_t *chg[2] = { NULL, NULL }, *blank[2] = { NULL, NULL };
     cui__dmyers M;
     memset(&M, 0, sizeof M);
     M.A = A;
     for (int s = 0; s < 2 && ok; s++) {
-        if (sl[s] > CUI__DIFF_MAX_LEN) sl[s] = CUI__DIFF_MAX_LEN;
         D->len[s] = sl[s];
         D->text[s] = cui__df_alloc(A, sl[s] + 1);
         if (!D->text[s]) { ok = false; break; }
         memcpy(D->text[s], src[s], sl[s]);
         D->text[s][sl[s]] = 0;
-        D->n[s] = cui__df_count_lines(D->text[s], sl[s]);
+        D->n[s] = lines[s];
         int n = D->n[s];
         D->lines[s] = cui__df_alloc(A, sizeof(cui__dline) * (size_t)n);
         ids[s] = cui__df_alloc(A, sizeof(int) * (size_t)n);
@@ -547,26 +628,15 @@ static bool cui__df_compute(cui__diff *D, const char *a, size_t an, const char *
     if (ok) ok = cui__df_intern(A, tt, ll, D->n, ignore_eol, ids);
     if (ok) {
         M.budget = CUI__DIFF_BUDGET;
-        ok = cui__df_myers_lines(&M, ids, D->n, chg);
+        ok = cui__df_myers_lines(&M, D, ids, chg);
         D->approx = M.approx;
     }
     if (ok) {
-        int nb = cui__df_blocks(chg[0], D->n[0], chg[1], D->n[1], NULL);
+        int nb = cui__df_line_blocks(D, ids, blank, chg, NULL);
         D->blocks = cui__df_alloc(A, sizeof(cui__dblock) * (size_t)nb);
         if (!D->blocks) ok = false;
         else {
-            cui__df_blocks(chg[0], D->n[0], chg[1], D->n[1], D->blocks);
-            const int *cid[2] = { ids[0], ids[1] };
-            const uint8_t *cbl[2] = { blank[0], blank[1] };
-            cui__df_slide(D->blocks, nb, cid, cbl, D->n[0]);
-            /* slid blocks may now touch: mark again and merge */
-            memset(chg[0], 0, (size_t)D->n[0]);
-            memset(chg[1], 0, (size_t)D->n[1]);
-            for (int k = 0; k < nb; k++) {
-                if (D->blocks[k].na) memset(chg[0] + D->blocks[k].a0, 1, (size_t)D->blocks[k].na);
-                if (D->blocks[k].nb) memset(chg[1] + D->blocks[k].b0, 1, (size_t)D->blocks[k].nb);
-            }
-            D->nblocks = cui__df_blocks(chg[0], D->n[0], chg[1], D->n[1], D->blocks);
+            D->nblocks = cui__df_line_blocks(D, ids, blank, chg, D->blocks);
             for (int k = 0; k < D->nblocks; k++) { D->removed += D->blocks[k].na; D->added += D->blocks[k].nb; }
         }
     }
@@ -618,11 +688,16 @@ static bool cui__df_compute(cui__diff *D, const char *a, size_t an, const char *
 
 int cui_diff_compute(const char *old_text, size_t old_len, const char *new_text, size_t new_len, unsigned flags,
                      cui_diff_hunk *hunks, int cap, cui_diff_stats *stats) {
+    return cui_diff_compute_anchored(old_text, old_len, new_text, new_len, flags, NULL, 0, hunks, cap, stats);
+}
+
+int cui_diff_compute_anchored(const char *old_text, size_t old_len, const char *new_text, size_t new_len, unsigned flags,
+                              const cui_diff_anchor *anchors, int anchor_count, cui_diff_hunk *hunks, int cap, cui_diff_stats *stats) {
     cui__diff D;
     memset(&D, 0, sizeof D);
     D.A = &cui__df_std;
     if (stats) memset(stats, 0, sizeof *stats);
-    if (!cui__df_compute(&D, old_text, old_len, new_text, new_len, (flags & CUI_DIFF_IGNORE_EOL) != 0, false)) return -1;
+    if (!cui__df_compute(&D, old_text, old_len, new_text, new_len, (flags & CUI_DIFF_IGNORE_EOL) != 0, false, anchors, anchor_count)) return -1;
     for (int k = 0; k < D.nblocks && k < cap && hunks; k++) {
         hunks[k].old_start = D.blocks[k].a0; hunks[k].old_count = D.blocks[k].na;
         hunks[k].new_start = D.blocks[k].b0; hunks[k].new_count = D.blocks[k].nb;
@@ -1113,10 +1188,15 @@ static void cui__dvf_rediff(cui__dvf *f, const char *old_text, const char *new_t
     size_t ol = strlen(old_text), nl = strlen(new_text);
     if (ol > CUI__DIFF_MAX_LEN) ol = CUI__DIFF_MAX_LEN;
     if (nl > CUI__DIFF_MAX_LEN) nl = CUI__DIFF_MAX_LEN;
+    const cui_diff_anchor *anchors = f->o->anchors;
+    int count = f->o->anchor_count;
     bool same = D->text[0] && D->text[1] && D->len[0] == ol && D->len[1] == nl && D->ignore_eol == f->o->ignore_eol &&
+                D->anchor_count == count && (!count || anchors) &&
                 memcmp(D->text[0], old_text, ol) == 0 && memcmp(D->text[1], new_text, nl) == 0;
+    for (int i = 0; same && i < count; i++)
+        same = D->anchors[i].old_line == anchors[i].old_line && D->anchors[i].new_line == anchors[i].new_line;
     if (same) return;
-    cui__df_compute(D, old_text, ol, new_text, nl, f->o->ignore_eol, true);
+    cui__df_compute(D, old_text, ol, new_text, nl, f->o->ignore_eol, true, anchors, count);
     f->res->recomputed = true;
     c->rows_valid = false;
     cui__free(ui, c->expanded);
@@ -1374,7 +1454,8 @@ static void cui__dvf_build_body(cui__dvf *f, cui__diff_common *cm) {
         ui->nodes[e].w = CUI_FILL; ui->nodes[e].h = CUI_FILL;
         ui->nodes[e].align = CUI_ALIGN_CENTER; ui->nodes[e].justify = CUI_JUSTIFY_CENTER;
         cui__open(ui, e);
-        const char *msg = f->D->failed ? "Not enough memory to compare these texts" : "Both texts are empty";
+        const char *msg = f->D->invalid_anchors ? "Invalid diff anchors" :
+                          f->D->failed ? "Not enough memory to compare these texts" : "Both texts are empty";
         cui__text_node(ui, msg, -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_body), CUI_C(ui, TEXT_MUTED), false);
         cui__close(ui);
     } else {
